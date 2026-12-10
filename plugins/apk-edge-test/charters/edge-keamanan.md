@@ -1,7 +1,7 @@
 # Charter: Ketahanan keamanan sesi dan validasi
 
 ## Tujuan
-Uji apakah app milik tim menjaga sesi login dan validasi data dengan benar dari sisi user, memakai akun uji di server staging.
+Uji apakah app milik tim menjaga sesi login dan validasi data dengan benar dari sisi user, memakai akun uji.
 
 ## Yang dicoba
 - Logout lalu tekan back berulang: layar yang butuh login tidak boleh tampil lagi atau masih memuat data.

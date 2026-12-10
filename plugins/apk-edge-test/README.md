@@ -55,10 +55,10 @@ claude --plugin-dir /path/ke/apk-edge-test
 
 Saat akun untuk app itu belum tersimpan, Claude bertanya di terminal:
 
-- **Pakai akun uji**: pilih "Other", ketik email dan password akun **staging** yang valid dengan format `email password`, mis. `qa.njs@contoh.id Rahasia123`.
+- **Pakai akun uji**: pilih "Other", ketik email dan password akun uji yang valid (staging atau production, sesuai APK) dengan format `email password`, mis. `qa.njs@contoh.id Rahasia123`.
 - **Tanpa login**: Claude hanya menguji layar login.
 
-Akun disimpan di `~/.apk-edge-test/akun/<package>.json` dan dipakai lagi di tes berikutnya tanpa ditanya. Password tidak ditulis di log, temuan, maupun laporan (diganti `***`). Pakai akun khusus testing, jangan akun pribadi/produksi.
+Akun disimpan di `~/.apk-edge-test/akun/<package>.json` dan dipakai lagi di tes berikutnya tanpa ditanya. Password tidak ditulis di log, temuan, maupun laporan (diganti `***`). Pakai akun khusus testing, jangan akun pribadi.
 
 Ganti atau hapus akun:
 
@@ -124,7 +124,7 @@ Data kerja Claude (log aksi, temuan mentah `findings.jsonl`/`cases.jsonl`/`audit
 - Belum ada inspeksi trafik HTTPS (proxy/sertifikat).
 - Scan QR/kamera fisik tidak didukung: langkah itu dicatat `blocked`.
 - `adb input text` tidak bisa mengetik emoji/karakter non-ASCII.
-- Hanya untuk APK milik tim, server staging, dan akun uji.
+- Semua APK yang dikirim diuji, staging maupun production, dengan aksi yang sama.
 
 ## Pengembangan
 
