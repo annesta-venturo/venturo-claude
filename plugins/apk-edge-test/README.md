@@ -30,7 +30,7 @@ Setelah digabung ke marketplace `venturo-tools`: `/plugin install apk-edge-test@
    /apk-edge-test:apk-edge-test njs.apk
    ```
    Bisa juga dengan kalimat biasa: "tes edge case APK njs.apk, kategori jaringan dan destruktif saja".
-3. Form "Akun uji" muncul di layar: isi email + password akun staging yang **valid** (password tersamar, tidak lewat chat Claude), atau pilih "Lewati" untuk uji tanpa login. Akun disimpan di `~/.apk-edge-test/akun/<package>.json` dan dipakai lagi berikutnya. Ganti akun: `python3 scripts/akun.py --paket <package>`; hapus: tambah `--hapus`. Tanpa layar grafis, form ditanyakan di terminal.
+3. Claude menanyakan akun uji di terminal Claude: jawab email + password akun staging yang **valid**, atau pilih tanpa login. Akun disimpan di `~/.apk-edge-test/akun/<package>.json` dan dipakai lagi berikutnya (password tidak ditulis di log/laporan). Ganti akun: `python3 scripts/akun.py --paket <package> --email .. --password ..`; hapus: `--hapus`.
 4. Tunggu. Claude akan menginstall app, menjalankan kategori satu per satu (maks 15 menit per kategori), mengaudit keamanan, lalu memberi path PDF.
 
 Berhenti di tengah: tekan Esc. Jalankan lagi di hari yang sama dengan APK yang sama, kategori yang sudah selesai dilewati.

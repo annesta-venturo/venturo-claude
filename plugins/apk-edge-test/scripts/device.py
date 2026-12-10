@@ -17,8 +17,8 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from akun import minta_akun, samar
-from common import (HASIL_DIR, POINTER, Device, Gagal, Sesi, aapt_path, akun_path, main, now_wib,
+from akun import samar
+from common import (HASIL_DIR, POINTER, Device, Gagal, Sesi, aapt_path, main, now_wib,
                     parse_badging, pick_device, run, slug)
 
 LAUNCH_WAIT = 5  # detik tunggu app selesai membuka layar pertama
@@ -65,8 +65,6 @@ def cmd_setup(a):
                 android=dev.shell("getprop ro.build.version.release"))
     if a.akun:
         data["account_file"] = str(Path(a.akun).resolve())
-    elif not a.tanpa_akun and not akun_path(info["package"]).exists() and not data.get("tanpa_akun"):
-        data["tanpa_akun"] = minta_akun(info["package"]) is None  # form akun untuk user
     w, h = dev.screen_size()
     data.update(width=w, height=h)
     session.write_text(json.dumps(data, indent=2, ensure_ascii=False), "utf-8")
@@ -85,7 +83,7 @@ def cmd_setup(a):
           f"{data['android']}, layar {w}x{h}\nScreenshot: {sesi.shot_path('000-buka')}\n{sesi.alive_note(dev)}")
     akun = sesi.account()
     print(f"Akun uji: {samar(akun['email'])} (login: ketik --akun email / --akun password)" if akun
-          else "Akun uji: tidak ada (uji layar login saja)")
+          else "Akun uji: BELUM ADA. Tanya user di chat, lalu: akun.py --email .. --password .. (atau lanjut tanpa login)")
     done = [k for k, v in sesi.progress().items() if v.get("selesai")]
     if done:
         print(f"Lanjutan sesi: kategori selesai = {', '.join(done)}")
@@ -280,8 +278,7 @@ def build_parser():
     sub.add_parser("cek").set_defaults(fn=cmd_cek)
     s = sub.add_parser("setup")
     s.add_argument("apk")
-    s.add_argument("--akun", help="file JSON {\"email\":..,\"password\":..} di luar folder hasil (default: form akun.py)")
-    s.add_argument("--tanpa-akun", action="store_true", help="jangan tampilkan form akun uji")
+    s.add_argument("--akun", help="file JSON {\"email\":..,\"password\":..} di luar folder hasil (default: akun.py)")
     s.add_argument("--hapus-versi-lama", action="store_true")
     s.set_defaults(fn=cmd_setup)
     s = sub.add_parser("layar")
