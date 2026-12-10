@@ -2,7 +2,7 @@
 
 Plugin Claude Code untuk menguji APK Android milik tim: Claude memakai app di HP sungguhan dan mencari bug lewat kondisi tak wajar (negative/destructive test), mengaudit keamanan APK (OWASP MASVS), lalu membuat laporan PDF.
 
-Pengganti APK AI Tester versi web + backend Go: tidak perlu Postgres, Redis, API, web, maupun MCP server. Semua berjalan di sesi Claude Code milik user.
+Semua berjalan di sesi Claude Code milik user: tidak perlu server, database, maupun MCP server.
 
 ## Syarat
 
