@@ -19,10 +19,10 @@ class DeviceParsing(unittest.TestCase):
             common.parse_wm_size("error")
 
     def test_badging(self):
-        out = ("package: name='to.njs.njs_qc' versionCode='5'\napplication-label:'NJS QC'\n"
+        out = ("package: name='to.njs.njs_qc' versionCode='5' versionName='1.0.7'\napplication-label:'NJS QC'\n"
                "launchable-activity: name='to.njs.njs_qc.MainActivity'  label=''\n")
         self.assertEqual(common.parse_badging(out),
-                         {"package": "to.njs.njs_qc", "activity": "to.njs.njs_qc.MainActivity", "app": "NJS QC"})
+                         {"package": "to.njs.njs_qc", "activity": "to.njs.njs_qc.MainActivity", "app": "NJS QC", "versi": "1.0.7"})
         with self.assertRaises(common.Gagal):
             common.parse_badging("bukan apk")
 

@@ -1,6 +1,6 @@
 """Laporan sesi apk-edge-test: findings.jsonl + cases.jsonl + audit.json -> HTML -> PDF.
 
-  report.py [--sesi <folder>]    tulis <sesi>/laporan.html dan laporan.pdf
+  report.py [--sesi <folder>]    tulis ./hasil/Laporan-Pengujian-<App>-v<versi>-<tanggal>.html dan .pdf
 
 PDF dicetak Edge/Chrome headless (env REPORT_PDF_BROWSER untuk path lain).
 Tanpa browser, HTML tetap disimpan. Template dan CSS dari pdfreport BE.
@@ -10,6 +10,7 @@ import base64
 import datetime
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -53,7 +54,7 @@ def header(s, findings, audit, cases):
     for i in audit:
         counts[i["severity"]] = counts.get(i["severity"], 0) + 1
     by = {k: sum(1 for c in cases if c["hasil"] == k) for k in CASE_LABEL}
-    meta = [("Package", s["package"]), ("APK", Path(s["apk"]).name), ("Tanggal", tanggal(s.get("mulai"))),
+    meta = [("Package", s["package"]), ("Versi", s.get("versi") or "-"), ("APK", Path(s["apk"]).name), ("Tanggal", tanggal(s.get("mulai"))),
             ("HP", f"{s.get('model', '-')} Android {s.get('android', '-')}")]
     meta2 = [("Kategori", s["_kategori"]), ("Durasi", f"{s['_menit']:.0f} menit"),
              ("Test case", f"{len(cases)} ({by['pass']} aman, {by['fail']} bermasalah, {by['blocked']} tidak bisa diuji)")]
@@ -116,7 +117,7 @@ def render(sesi):
                    for n, i in enumerate(audit, 1)]
     css = CSS.replace("@@APP@@", e(s["app"]).replace('"', "")).replace("@@PKG@@", e(s["package"]))
     return f"""<!DOCTYPE html><html lang="id"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>{e(s['app'])} - Laporan Edge Case APK</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Laporan Pengujian {e(s['app'])} {e(s.get('versi', ''))}</title>
 <style>{css}</style></head><body><div class="page-wrap">{header(s, findings, audit, cases)}
 <h2 class="section-title">Edge Case per Kategori</h2>{kategori_section(progress, cases, findings)}
 <h2 class="section-title">Temuan Edge Case</h2><main class="findings-list">{"".join(cards) or '<p class="empty-note">Tidak ada temuan.</p>'}</main>
@@ -140,12 +141,23 @@ def print_pdf(exe, html_path, pdf_path):
         raise Gagal(f"browser tidak menghasilkan PDF; buka {html_path} lalu Print > Save as PDF")
 
 
+def nama_file(s):
+    """Laporan-Pengujian-NJS-QC-v1.0.7-2026-12-10 (tanpa spasi agar mudah dikirim/diketik)."""
+    app = re.sub(r"[^A-Za-z0-9]+", "-", s["app"]).strip("-") or "App"
+    versi = f"-v{s['versi']}" if s.get("versi") else ""
+    tgl = (s.get("mulai") or now_wib().isoformat())[:10]
+    return f"Laporan-Pengujian-{app}{versi}-{tgl}"
+
+
 def cli(argv):
     p = argparse.ArgumentParser(prog="report.py")
     p.add_argument("--sesi")
     sesi = Sesi.aktif(p.parse_args(argv).sesi)
     html = sesi.mask(render(sesi))
-    html_path, pdf_path = sesi.dir / "laporan.html", sesi.dir / "laporan.pdf"
+    out = Path(sesi.data.get("out_dir") or "hasil")
+    out.mkdir(parents=True, exist_ok=True)
+    html_path = out / f"{nama_file(sesi.data)}.html"
+    pdf_path = html_path.with_suffix(".pdf")
     html_path.write_text(html, "utf-8")
     print(f"HTML: {html_path}")
     exe = browser()

@@ -1,6 +1,6 @@
 """Persiapan HP dan aksi dasar untuk skill apk-edge-test.
 
-Pemakaian (dari folder kerja user, hasil ditulis ke ./hasil/<app>-<tanggal>/):
+Pemakaian (dari folder kerja user; laporan ke ./hasil/, data kerja ke ~/.apk-edge-test/sesi/<app>-<tanggal>/):
   device.py cek                         cek adb, aapt, HP tersambung
   device.py setup <apk> [--akun f.json] [--hapus-versi-lama]
   device.py layar [nama]                screenshot + daftar elemen UI
@@ -18,7 +18,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from akun import samar
-from common import (HASIL_DIR, POINTER, Device, Gagal, Sesi, aapt_path, main, now_wib,
+from common import (HASIL_DIR, POINTER, SESI_DIR, Device, Gagal, Sesi, aapt_path, main, now_wib,
                     parse_badging, pick_device, run, slug)
 
 LAUNCH_WAIT = 5  # detik tunggu app selesai membuka layar pertama
@@ -57,11 +57,11 @@ def cmd_setup(a):
     info = apk_info(apk)
     serial = pick_device()
     dev = Device(serial)
-    folder = HASIL_DIR / f"{slug(info['app'])}-{now_wib():%Y-%m-%d}"
+    folder = SESI_DIR / f"{slug(info['app'])}-{now_wib():%Y-%m-%d}"
     (folder / "shots").mkdir(parents=True, exist_ok=True)
     session = folder / "session.json"
     data = json.loads(session.read_text("utf-8")) if session.exists() else {"mulai": now_wib().isoformat()}
-    data.update(info, apk=str(apk), serial=serial, model=dev.shell("getprop ro.product.model"),
+    data.update(info, apk=str(apk), serial=serial, out_dir=str(HASIL_DIR.resolve()), model=dev.shell("getprop ro.product.model"),
                 android=dev.shell("getprop ro.build.version.release"))
     if a.akun:
         data["account_file"] = str(Path(a.akun).resolve())

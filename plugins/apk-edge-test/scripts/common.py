@@ -13,8 +13,9 @@ import sys
 import time
 from pathlib import Path
 
-HASIL_DIR = Path("hasil")
-POINTER = HASIL_DIR / ".sesi-aktif"
+HASIL_DIR = Path("hasil")  # di folder kerja user: hanya laporan PDF + HTML
+SESI_DIR = Path.home() / ".apk-edge-test" / "sesi"  # data kerja: log, temuan, screenshot
+POINTER = SESI_DIR / ".sesi-aktif"
 LIMIT_MENIT = 15  # batas waktu per kategori edge case
 WIB = datetime.timezone(datetime.timedelta(hours=7))
 
@@ -170,6 +171,7 @@ def parse_wm_size(out):
 RE_PKG = re.compile(r"^package: name='([^']+)'", re.M)
 RE_ACT = re.compile(r"^launchable-activity: name='([^']+)'", re.M)
 RE_LABEL = re.compile(r"^application-label(?:-[a-zA-Z_]+)?:'([^']*)'", re.M)
+RE_VER = re.compile(r"versionName='([^']*)'")
 
 
 def parse_badging(out):
@@ -177,9 +179,10 @@ def parse_badging(out):
     pkg = RE_PKG.search(out)
     if not pkg:
         raise Gagal("package name tidak ditemukan di APK")
-    act, label = RE_ACT.search(out), RE_LABEL.search(out)
+    act, label, ver = RE_ACT.search(out), RE_LABEL.search(out), RE_VER.search(out)
     return {"package": pkg.group(1), "activity": act.group(1) if act else "",
-            "app": label.group(1) if label and label.group(1) else pkg.group(1)}
+            "app": label.group(1) if label and label.group(1) else pkg.group(1),
+            "versi": ver.group(1) if ver else ""}
 
 
 def akun_path(pkg):

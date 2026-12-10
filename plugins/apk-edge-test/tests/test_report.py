@@ -30,6 +30,10 @@ class Report(unittest.TestCase):
         self.assertIn("T-01", html)
         self.assertNotIn("Rahasia123", html)
 
+    def test_nama_file(self):
+        s = {"app": "NJS QC", "versi": "1.0.7", "mulai": "2026-12-10T09:00:00+07:00"}
+        self.assertEqual(report.nama_file(s), "Laporan-Pengujian-NJS-QC-v1.0.7-2026-12-10")
+
 
 if __name__ == "__main__":
     unittest.main()

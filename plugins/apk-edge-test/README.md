@@ -40,7 +40,7 @@ claude --plugin-dir /path/ke/apk-edge-test
 
 ### 2. Jalankan tes
 
-1. Buka terminal di folder yang berisi APK (laporan akan ditulis di folder ini), jalankan `claude`.
+1. Buka terminal di folder yang berisi APK (laporan ditulis ke `./hasil/` di folder ini), jalankan `claude`.
 2. Ketik:
    ```
    /apk-edge-test:apk-edge-test njs.apk
@@ -73,13 +73,13 @@ python3 scripts/akun.py --paket to.njs.njs_qc --hapus
 
 Claude menjalankan kategori satu per satu (maks 15 menit per kategori, total ±1-2 jam untuk 7 kategori), lalu audit keamanan dan laporan. Selama tes, jangan pakai HP dan jangan cabut kabel: Claude menyalakan/mematikan mode pesawat, memutar layar, dan mencabut izin app. Setelah selesai HP dikembalikan normal (jaringan nyala, potret).
 
-Di akhir, Claude memberi path `laporan.pdf`, jumlah temuan per tingkat, dan 3 temuan terpenting.
+Di akhir, Claude memberi path PDF di `./hasil/`, jumlah temuan per tingkat, dan 3 temuan terpenting.
 
 ### 5. Berhenti dan lanjut
 
 - Berhenti kapan saja: tekan **Esc**. Kembalikan HP normal: minta Claude "reset HP" (atau `python3 scripts/device.py reset`).
 - Lanjut: jalankan perintah yang sama dengan APK yang sama di hari yang sama. Kategori yang sudah selesai dilewati.
-- Tes ulang dari awal: hapus folder `hasil/<app>-<tanggal>/`.
+- Tes ulang dari awal: hapus folder `~/.apk-edge-test/sesi/<app>-<tanggal>/`.
 
 ### Masalah umum
 
@@ -93,16 +93,17 @@ Di akhir, Claude memberi path `laporan.pdf`, jumlah temuan per tingkat, dan 3 te
 
 ## Hasil
 
-`./hasil/<app>-<tanggal>/`:
+Di folder kerja, `./hasil/` hanya berisi laporan untuk dikirim ke user/klien:
 
-| File | Isi |
-|---|---|
-| `laporan.pdf`, `laporan.html` | ringkasan, edge case per kategori, temuan + screenshot, audit keamanan |
-| `findings.jsonl` | temuan edge case: kategori, judul, tingkat, layar, langkah, expected, actual, screenshot |
-| `cases.jsonl` | test case per kategori: pass / fail / blocked |
-| `audit.json` | temuan audit keamanan: severity, bukti, rekomendasi, langkah cek ulang |
-| `progress.json` | kategori mulai/selesai, durasi, ringkasan |
-| `shots/`, `log.txt` | screenshot dan log aksi (password disamarkan `***`) |
+```
+hasil/
+  Laporan-Pengujian-NJS-QC-v1.0.7-2026-12-10.pdf
+  Laporan-Pengujian-NJS-QC-v1.0.7-2026-12-10.html
+```
+
+Isi laporan: ringkasan, edge case per kategori, temuan + screenshot, audit keamanan. HTML berdiri sendiri (screenshot tertanam), bisa dibuka di browser mana pun.
+
+Data kerja Claude (log aksi, temuan mentah `findings.jsonl`/`cases.jsonl`/`audit.json`, screenshot) disimpan terpisah di `~/.apk-edge-test/sesi/<app>-<tanggal>/`, tidak perlu dibuka kecuali untuk debugging.
 
 ## Kategori edge case
 

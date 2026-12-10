@@ -7,7 +7,7 @@ description: Use when the user runs /apk-edge-test:apk-edge-test <file.apk>, or 
 
 User cukup memberi file APK. Kamu (Claude) mengoperasikan app di HP Android lewat skrip, mencari bug lewat kondisi tak wajar (bukan happy path), mengaudit keamanan APK, lalu membuat laporan PDF.
 
-Skrip: `${CLAUDE_PLUGIN_ROOT}/scripts/` (dev checkout: dua tingkat di atas file ini). Kategori: `${CLAUDE_PLUGIN_ROOT}/charters/edge-*.md`. Di bawah, `S/device.py ...` berarti `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/device.py" ...` (Windows: `python` bila `python3` tidak ada); nama skrip tanpa `S/` di tabel juga begitu. Jalankan semua skrip dari folder kerja yang sama: hasil ditulis ke `./hasil/<app>-<tanggal>/`.
+Skrip: `${CLAUDE_PLUGIN_ROOT}/scripts/` (dev checkout: dua tingkat di atas file ini). Kategori: `${CLAUDE_PLUGIN_ROOT}/charters/edge-*.md`. Di bawah, `S/device.py ...` berarti `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/device.py" ...` (Windows: `python` bila `python3` tidak ada); nama skrip tanpa `S/` di tabel juga begitu. Jalankan semua skrip dari folder kerja yang sama: laporan PDF + HTML ditulis ke `./hasil/`; data kerja (log, temuan, screenshot) ke `~/.apk-edge-test/sesi/<app>-<tanggal>/`. Jangan menulis file lain ke folder kerja user.
 
 ## Batasan (wajib)
 
@@ -41,7 +41,7 @@ Skrip: `${CLAUDE_PLUGIN_ROOT}/scripts/` (dev checkout: dua tingkat di atas file 
    7. Output skrip berisi `APP TIDAK BERJALAN` setelah aksi biasa → temuan high, lalu `device.py buka`.
    8. Muncul `BATAS WAKTU` atau ±40 aksi → tutup: `S/record.py selesai <kategori> "<ringkasan 1-3 kalimat>"` (HP direset).
 3. **Audit keamanan.** Setelah kategori selesai (app masih terpasang, sudah login bila ada akun): `S/security_audit.py` → `audit.json`.
-4. **Laporan.** `S/report.py` → `laporan.html` + `laporan.pdf`. Beri user path PDF, jumlah temuan per tingkat, dan 3 temuan terpenting.
+4. **Laporan.** `S/report.py` → `./hasil/Laporan-Pengujian-<App>-v<versi>-<tanggal>.pdf` + `.html`. Beri user path PDF, jumlah temuan per tingkat, dan 3 temuan terpenting.
 5. **Akhir.** `S/device.py reset`. Jangan uninstall app tanpa izin user.
 
 ## Perintah
