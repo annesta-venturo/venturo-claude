@@ -1,0 +1,314 @@
+"""Persiapan HP dan aksi dasar untuk skill apk-edge-test.
+
+Pemakaian (dari folder kerja user, hasil ditulis ke ./hasil/<app>-<tanggal>/):
+  device.py cek                         cek adb, aapt, HP tersambung
+  device.py setup <apk> [--akun f.json] [--hapus-versi-lama]
+  device.py layar [nama]                screenshot + daftar elemen UI
+  device.py tap <x> <y> | tap #<n>      tap koordinat / elemen nomor n dari `layar`
+  device.py ketik <teks> | ketik --akun email|password
+  device.py hapus-teks | back | buka | reset
+  device.py swipe up|down|left|right | swipe <x1> <y1> <x2> <y2>
+  device.py crash [--clear]             baris crash/ANR/error Flutter sejak clear terakhir
+"""
+import argparse
+import json
+import re
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+from akun import minta_akun, samar
+from common import (HASIL_DIR, POINTER, Device, Gagal, Sesi, aapt_path, akun_path, main, now_wib,
+                    parse_badging, pick_device, run, slug)
+
+LAUNCH_WAIT = 5  # detik tunggu app selesai membuka layar pertama
+CLEAR_KEYS = 64  # jumlah DEL untuk mengosongkan field
+SWIPE_MS = 300
+RE_INSTALL_FAIL = re.compile(r"Failure \[[^\]]+\]|INSTALL_[A-Z_]+")
+NEED_UNINSTALL = ("INSTALL_FAILED_UPDATE_INCOMPATIBLE", "INSTALL_FAILED_VERSION_DOWNGRADE")
+
+
+# ---------- setup ----------
+
+def apk_info(apk):
+    out = run([aapt_path(), "dump", "badging", str(apk)]).decode("utf-8", "replace")
+    return parse_badging(out)
+
+
+def install(dev, apk, pkg, hapus_lama):
+    out = dev.run("install", "-r", "-g", str(apk), timeout=600, check=False).decode("utf-8", "replace")
+    if "Success" in out:
+        return
+    reason = RE_INSTALL_FAIL.search(out)
+    reason = reason.group(0) if reason else out.strip()[-300:]
+    if any(k in reason for k in NEED_UNINSTALL):
+        if not hapus_lama:
+            raise Gagal(f"versi {pkg} di HP tidak bisa ditimpa ({reason}). Versi lama harus di-uninstall dan "
+                        "datanya di HP ikut terhapus. Minta konfirmasi user, lalu ulangi dengan --hapus-versi-lama.")
+        dev.run("uninstall", pkg, check=False)
+        return install(dev, apk, pkg, False)
+    raise Gagal(f"install APK gagal: {reason}")
+
+
+def cmd_setup(a):
+    apk = Path(a.apk).resolve()
+    if not apk.is_file():
+        raise Gagal(f"file APK tidak ada: {apk}")
+    info = apk_info(apk)
+    serial = pick_device()
+    dev = Device(serial)
+    folder = HASIL_DIR / f"{slug(info['app'])}-{now_wib():%Y-%m-%d}"
+    (folder / "shots").mkdir(parents=True, exist_ok=True)
+    session = folder / "session.json"
+    data = json.loads(session.read_text("utf-8")) if session.exists() else {"mulai": now_wib().isoformat()}
+    data.update(info, apk=str(apk), serial=serial, model=dev.shell("getprop ro.product.model"),
+                android=dev.shell("getprop ro.build.version.release"))
+    if a.akun:
+        data["account_file"] = str(Path(a.akun).resolve())
+    elif not a.tanpa_akun and not akun_path(info["package"]).exists() and not data.get("tanpa_akun"):
+        data["tanpa_akun"] = minta_akun(info["package"]) is None  # form akun untuk user
+    w, h = dev.screen_size()
+    data.update(width=w, height=h)
+    session.write_text(json.dumps(data, indent=2, ensure_ascii=False), "utf-8")
+    POINTER.write_text(str(folder.resolve()), "utf-8")
+    sesi = Sesi(folder)
+    sesi.log(f"setup {apk.name} di {data['model']} ({serial})")
+    dev.shell("settings put global stay_on_while_plugged_in 7; settings put global hide_error_dialogs 1", check=False)
+    dev.reset_state()
+    install(dev, apk, info["package"], a.hapus_versi_lama)
+    dev.run("logcat", "-c", check=False)
+    dev.launch(info["package"], info["activity"])
+    time.sleep(LAUNCH_WAIT)
+    dev.screenshot(sesi.shot_path("000-buka"))
+    sesi.log("app terpasang dan dibuka")
+    print(f"Sesi: {folder}\nApp: {info['app']} ({info['package']})\nHP: {data['model']} Android "
+          f"{data['android']}, layar {w}x{h}\nScreenshot: {sesi.shot_path('000-buka')}\n{sesi.alive_note(dev)}")
+    akun = sesi.account()
+    print(f"Akun uji: {samar(akun['email'])} (login: ketik --akun email / --akun password)" if akun
+          else "Akun uji: tidak ada (uji layar login saja)")
+    done = [k for k, v in sesi.progress().items() if v.get("selesai")]
+    if done:
+        print(f"Lanjutan sesi: kategori selesai = {', '.join(done)}")
+
+
+# ---------- layar ----------
+
+RE_BOUNDS = re.compile(r"^\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]$")
+
+
+def parse_hierarchy(xml_text):
+    """Elemen bermakna (teks/desc/id/clickable/editable) dari XML uiautomator."""
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError as e:
+        raise Gagal(f"UI hierarchy tidak valid: {e}")
+    out = []
+    for n in root.iter("node"):
+        g = n.get
+        clickable, editable = g("clickable") == "true", "EditText" in g("class", "")
+        m = RE_BOUNDS.match(g("bounds", ""))
+        if not m or not (g("text") or g("content-desc") or g("resource-id") or clickable or editable):
+            continue
+        x1, y1, x2, y2 = map(int, m.groups())
+        if x2 > x1 and y2 > y1:
+            out.append({"n": len(out) + 1, "text": g("text", ""), "desc": g("content-desc", ""),
+                        "id": g("resource-id", ""), "class": g("class", "").rsplit(".", 1)[-1],
+                        "clickable": clickable, "editable": editable, "password": g("password") == "true",
+                        "x": (x1 + x2) // 2, "y": (y1 + y2) // 2})
+    return out
+
+
+def summary(elements):
+    if not elements:
+        return "(tidak ada elemen terbaca: mungkin loading, atau UI tanpa label aksesibilitas; lihat screenshot)"
+    lines = []
+    for e in elements:
+        s = f"#{e['n']} {e['class']}"
+        if e["text"] and not e["password"]:  # isi field password tidak pernah ditampilkan
+            s += f" text={e['text']!r}"
+        if e["desc"]:
+            s += f" desc={e['desc']!r}"
+        if e["id"]:
+            s += f" id={e['id']}"
+        s += f" ({e['x']},{e['y']})"
+        s += "".join(f" {k}" for k in ("clickable", "editable", "password") if e[k])
+        lines.append(s)
+    return "\n".join(lines)
+
+
+def cmd_layar(a):
+    sesi = Sesi.aktif()
+    dev = sesi.device()
+    name = a.nama or f"{now_wib():%H%M%S}"
+    path = sesi.shot_path(slug(name))
+    dev.screenshot(path)
+    xml_text = ""
+    if dev.shell("uiautomator dump /sdcard/window_dump.xml", check=False).find("dumped") >= 0:
+        xml_text = dev.run("exec-out", "cat", "/sdcard/window_dump.xml").decode("utf-8", "replace")
+    elements = parse_hierarchy(xml_text) if xml_text.strip() else []
+    (sesi.dir / "ui-terakhir.json").write_text(json.dumps(elements, ensure_ascii=False), "utf-8")
+    sesi.log(f"layar {path.name}")
+    print(f"Screenshot: {path}\n{sesi.alive_note(dev)}\n{sesi.mask(summary(elements))}")
+
+
+# ---------- aksi ----------
+
+def escape_input(text):
+    """Teks untuk `input text`: spasi jadi %s, karakter shell di-escape."""
+    special = "\\'\"&|<>;()$`*?~!#[]{}%"
+    return "".join("%s" if c == " " else ("\\" + c if c in special else c) for c in text)
+
+
+def element_xy(sesi, ref):
+    elements = json.loads((sesi.dir / "ui-terakhir.json").read_text("utf-8"))
+    n = int(ref.lstrip("#"))
+    for e in elements:
+        if e["n"] == n:
+            return e["x"], e["y"]
+    raise Gagal(f"elemen #{n} tidak ada di layar terakhir; jalankan `device.py layar` dulu")
+
+
+def act(sesi, label, shell_cmd):
+    dev = sesi.device()
+    dev.shell(shell_cmd)
+    sesi.log(label)
+    print(f"OK {label} | {sesi.alive_note(dev)}")
+
+
+def cmd_tap(a):
+    sesi = Sesi.aktif()
+    x, y = element_xy(sesi, a.pos[0]) if a.pos[0].startswith("#") else map(int, a.pos[:2])
+    act(sesi, f"tap {x},{y}", f"input tap {x} {y}")
+
+
+def cmd_ketik(a):
+    sesi = Sesi.aktif()
+    if a.akun:
+        text = sesi.account().get(a.akun)
+        if not text:
+            raise Gagal(f"field {a.akun} tidak ada di file akun uji (setup --akun)")
+        label = f"ketik <{a.akun} akun uji>"
+    else:
+        text, label = a.teks, f"ketik {a.teks!r}"
+    if not text:
+        raise Gagal("teks kosong")
+    act(sesi, label, f"input text {escape_input(text)}")
+
+
+def cmd_hapus_teks(_):
+    act(Sesi.aktif(), "hapus-teks", "input keyevent 123 " + " ".join(["67"] * CLEAR_KEYS))
+
+
+def swipe_coords(direction, w, h):
+    """Swipe terskala ukuran layar: 'up' = geser konten ke atas (scroll ke bawah)."""
+    cx, cy = w // 2, h // 2
+    dy, dx = int(h * 0.3), int(w * 0.35)
+    return {"up": (cx, cy + dy, cx, cy - dy), "down": (cx, cy - dy, cx, cy + dy),
+            "left": (cx + dx, cy, cx - dx, cy), "right": (cx - dx, cy, cx + dx, cy)}[direction]
+
+
+def cmd_swipe(a):
+    sesi = Sesi.aktif()
+    if len(a.args) == 1 and a.args[0] in ("up", "down", "left", "right"):
+        x1, y1, x2, y2 = swipe_coords(a.args[0], sesi.data["width"], sesi.data["height"])
+    elif len(a.args) == 4:
+        x1, y1, x2, y2 = map(int, a.args)
+    else:
+        raise Gagal("pakai: swipe up|down|left|right atau swipe x1 y1 x2 y2")
+    act(sesi, f"swipe {x1},{y1}->{x2},{y2}", f"input swipe {x1} {y1} {x2} {y2} {SWIPE_MS}")
+
+
+def cmd_back(_):
+    act(Sesi.aktif(), "back", "input keyevent 4")
+
+
+def cmd_buka(_):
+    sesi = Sesi.aktif()
+    dev = sesi.device()
+    dev.launch(sesi.pkg, sesi.data.get("activity", ""))
+    time.sleep(2)
+    sesi.log("buka app")
+    print(f"OK buka app | {sesi.alive_note(dev)}")
+
+
+def cmd_reset(_):
+    sesi = Sesi.aktif()
+    sesi.device().reset_state()
+    sesi.log("reset HP (jaringan nyala, potret)")
+    print("OK HP direset: mode pesawat mati, WiFi/data nyala, layar potret")
+
+
+def filter_crash(logcat, pkg, limit=30):
+    """Baris crash/ANR milik pkg dan error Flutter dari output logcat."""
+    out, fatal = [], False
+    flutter = re.compile(r"Unhandled Exception|EXCEPTION CAUGHT BY|overflowed by")
+    for line in logcat.splitlines():
+        if "FATAL EXCEPTION" in line:
+            fatal = True
+            out.append(line)
+        elif fatal and f"Process: {pkg}" in line:
+            out.append(line)
+            fatal = False
+        elif f"ANR in {pkg}" in line or ("flutter" in line and flutter.search(line)):
+            out.append(line)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def cmd_crash(a):
+    sesi = Sesi.aktif()
+    dev = sesi.device()
+    raw = dev.run("logcat", "-d", "-v", "time", "-b", "crash", "-b", "main", "-b", "system")
+    lines = filter_crash(raw.decode("utf-8", "replace"), sesi.pkg)
+    if a.clear:
+        dev.run("logcat", "-c", check=False)
+    print(sesi.mask("\n".join(lines)) if lines else "Tidak ada crash/ANR/error Flutter di logcat.")
+
+
+def cmd_cek(_):
+    print(f"aapt: {aapt_path()}")
+    serial = pick_device()
+    dev = Device(serial)
+    print(f"adb: {dev.adb}\nHP: {dev.shell('getprop ro.product.model')} ({serial}), "
+          f"layar {'x'.join(map(str, dev.screen_size()))}")
+
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="device.py")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("cek").set_defaults(fn=cmd_cek)
+    s = sub.add_parser("setup")
+    s.add_argument("apk")
+    s.add_argument("--akun", help="file JSON {\"email\":..,\"password\":..} di luar folder hasil (default: form akun.py)")
+    s.add_argument("--tanpa-akun", action="store_true", help="jangan tampilkan form akun uji")
+    s.add_argument("--hapus-versi-lama", action="store_true")
+    s.set_defaults(fn=cmd_setup)
+    s = sub.add_parser("layar")
+    s.add_argument("nama", nargs="?")
+    s.set_defaults(fn=cmd_layar)
+    s = sub.add_parser("tap")
+    s.add_argument("pos", nargs="+")
+    s.set_defaults(fn=cmd_tap)
+    s = sub.add_parser("ketik")
+    s.add_argument("teks", nargs="?")
+    s.add_argument("--akun", choices=["email", "password"])
+    s.set_defaults(fn=cmd_ketik)
+    s = sub.add_parser("swipe")
+    s.add_argument("args", nargs="+")
+    s.set_defaults(fn=cmd_swipe)
+    s = sub.add_parser("crash")
+    s.add_argument("--clear", action="store_true")
+    s.set_defaults(fn=cmd_crash)
+    for name, fn in (("hapus-teks", cmd_hapus_teks), ("back", cmd_back), ("buka", cmd_buka), ("reset", cmd_reset)):
+        sub.add_parser(name).set_defaults(fn=fn)
+    return p
+
+
+def cli(argv):
+    a = build_parser().parse_args(argv)
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main(cli)

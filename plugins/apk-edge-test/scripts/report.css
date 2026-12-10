@@ -1,0 +1,97 @@
+@page {
+  size: A4;
+  margin: 15mm 14mm 17mm 14mm;
+  @top-right { content: "@@APP@@ (@@PKG@@)"; font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; font-size: 7.5pt; color: #64748b; }
+  @bottom-left { content: "@@APP@@ · Laporan Hasil Run AI Testing"; font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; font-size: 7.5pt; color: #64748b; }
+  @bottom-right { content: "Halaman " counter(page) " dari " counter(pages); font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; font-size: 7.5pt; color: #64748b; }
+}
+@page :first { @top-right { content: none; } }
+* { box-sizing: border-box; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #1e293b; background: #f8fafc; font-size: 8.9pt; line-height: 1.46; margin: 0; padding: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.page-wrap { max-width: 960px; margin: 0 auto; padding: 28px 32px 44px 32px; }
+@media (max-width: 640px) { .page-wrap { padding: 16px 16px 28px 16px; } body { font-size: 10pt; } }
+
+.report-header { border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; margin-bottom: 14px; break-inside: avoid; }
+.header-banner { background: linear-gradient(145deg, #133963 0%, #154d84 58%, #1c5f9b 100%); color: #ffffff; padding: 14px 18px 13px 18px; }
+.header-eyebrow { font-size: 7.2pt; font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase; color: #b7cde4; margin-bottom: 4px; }
+.header-title-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+h1.report-title { font-size: 17.5pt; font-weight: 700; color: #ffffff; margin: 0; line-height: 1.18; word-break: break-word; }
+.header-accent { width: 34px; height: 2.5px; background: #67aee8; margin: 7px 0; }
+.header-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; font-size: 8pt; color: #dbeafe; line-height: 1.4; }
+.header-meta.second { margin-top: 3px; }
+.meta-item { white-space: normal; }
+.header-meta strong { color: #ffffff; font-weight: 600; }
+
+.summary-strip { background: #f5f7fa; padding: 8px 18px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; border-top: 1px solid #dbe4ee; font-size: 8.2pt; }
+.summary-total { font-weight: 700; color: #133963; }
+.summary-counts { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.cnt-item { display: inline-flex; align-items: center; gap: 5px; color: #334155; font-weight: 500; }
+.cnt-item strong { color: #0f172a; font-weight: 700; }
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.dot-high { background: #b91c1c; } .dot-medium { background: #c2410c; } .dot-low { background: #1d4ed8; } .dot-info { background: #475569; }
+
+.finding-card { border: 1px solid #dbe4ee; border-radius: 6px; overflow: hidden; margin-bottom: 12px; background: #ffffff; break-inside: avoid; }
+.finding-head { background: #f5f7fa; border-bottom: 1px solid #dbe4ee; padding: 9px 13px 8px 13px; display: flex; flex-direction: column; gap: 6px; }
+.finding-head-top { display: flex; align-items: baseline; gap: 8px; width: 100%; }
+.finding-head-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.fnd-id { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 8pt; font-weight: 700; color: #154d84; flex-shrink: 0; }
+h2.finding-title { font-size: 9.7pt; font-weight: 700; color: #0f172a; margin: 0; line-height: 1.28; }
+.badge { display: inline-block; font-size: 6.8pt; font-weight: 700; padding: 2px 7px; border-radius: 3px; color: #ffffff; letter-spacing: 0.05em; text-transform: uppercase; flex-shrink: 0; }
+.badge-high { background: #b91c1c; } .badge-medium { background: #c2410c; } .badge-low { background: #1d4ed8; } .badge-info { background: #475569; }
+.meta-chip { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 7.2pt; color: #334155; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 3px; padding: 1px 5px; white-space: nowrap; }
+.status-pill { font-size: 7.2pt; font-weight: 600; padding: 1px 6px; border-radius: 3px; white-space: nowrap; }
+.status-open { color: #991b1b; background: #fef2f2; border: 1px solid #fecaca; }
+.status-verify { color: #9a3412; background: #fff7ed; border: 1px solid #fed7aa; }
+
+.finding-body { padding: 9px 13px 11px 13px; }
+.finding-loc { font-size: 7.6pt; color: #475569; margin-bottom: 7px; padding-bottom: 6px; border-bottom: 1px solid #f1f5f9; display: flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; overflow-wrap: anywhere; }
+.loc-label { font-weight: 600; color: #154d84; }
+.loc-sep { color: #94a3b8; }
+.loc-rule { font-size: 7.4pt; color: #64748b; }
+table.detail-grid { width: 100%; border-collapse: collapse; font-size: 8.6pt; }
+table.detail-grid th { width: 23%; text-align: left; vertical-align: top; padding: 3px 10px 4px 0; color: #154d84; font-weight: 700; font-size: 8.1pt; }
+table.detail-grid td { vertical-align: top; padding: 3px 0 4px 0; color: #1e293b; }
+ol.steps { margin: 0; padding-left: 16px; }
+ol.steps li { margin: 0 0 1px; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 7.7pt; background: #f1f5f9; padding: 1px 4px; border-radius: 3px; color: #0f172a; overflow-wrap: anywhere; }
+
+.finding-tech { margin-top: 7px; background: #f5f7fa; border: 1px solid #dbe4ee; border-left: 3px solid #154d84; border-radius: 4px; padding: 6px 10px; }
+.evidence-line { font-size: 7.8pt; color: #334155; margin-bottom: 4px; overflow-wrap: anywhere; }
+.tech-label { font-weight: 700; color: #133963; }
+.snippet-wrap { margin-top: 6px; }
+.snippet-label { font-size: 7pt; font-weight: 700; letter-spacing: 0.04em; color: #475569; margin-bottom: 3px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+pre.snippet-box { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 7.4pt; line-height: 1.4; color: #0f172a; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
+mark.hl { background: #fef08a; color: #713f12; padding: 0 2px; border-radius: 2px; font-weight: 600; }
+
+.shots { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
+.shots figure { margin: 0; width: 132px; }
+.shots img { width: 100%; height: auto; border: 1px solid #cbd5e1; border-radius: 4px; display: block; }
+.shots figcaption { font-size: 6.8pt; color: #64748b; margin-top: 2px; overflow-wrap: anywhere; }
+.foot { font-size: 7.6pt; color: #64748b; margin-top: 10px; }
+
+/* Ringkasan per skenario (laporan otomatis dari server). */
+.section-title { font-size: 10.5pt; font-weight: 700; color: #133963; margin: 14px 0 7px 0; }
+.charter-card { background: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 9px 13px; margin-bottom: 8px; }
+.charter-head, .charter-note, table.case-table tr { break-inside: avoid; }
+.charter-head { break-after: avoid; }
+.charter-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 10px; align-items: baseline; }
+.charter-name { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-weight: 700; color: #0f172a; }
+.charter-meta { font-size: 7.6pt; color: #475569; }
+.charter-note { font-size: 8.1pt; color: #334155; margin-top: 4px; }
+table.case-table { width: 100%; border-collapse: collapse; font-size: 8.2pt; margin-top: 6px; }
+table.case-table td { border-top: 1px solid #f1f5f9; padding: 3px 6px 3px 0; vertical-align: top; }
+.case-result { font-size: 7.2pt; font-weight: 700; padding: 1px 6px; border-radius: 3px; white-space: nowrap; }
+.case-pass { color: #166534; background: #f0fdf4; border: 1px solid #bbf7d0; }
+.case-fail { color: #991b1b; background: #fef2f2; border: 1px solid #fecaca; }
+.case-blocked { color: #475569; background: #f1f5f9; border: 1px solid #cbd5e1; }
+.empty-note { font-size: 8.4pt; color: #64748b; }
+
+/* Cetak: kartu boleh terpotong antar-halaman, bagian kecilnya tetap utuh. Harus di akhir file. */
+@media print {
+  body { background: #ffffff; }
+  .page-wrap { max-width: none; margin: 0; padding: 0; }
+  .finding-card { break-inside: auto; }
+  .finding-head { break-after: avoid; }
+  .finding-head, tr, .snippet-wrap, .shots, .finding-loc { break-inside: avoid; }
+  .shots figure { width: 112px; }
+}

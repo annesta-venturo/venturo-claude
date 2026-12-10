@@ -1,0 +1,121 @@
+"""Catat kemajuan, test case, dan temuan sesi apk-edge-test.
+
+  record.py status                       kategori selesai / berjalan / belum
+  record.py mulai <kategori>             tandai kategori mulai (batas waktu dihitung dari sini)
+  record.py case <kategori> pass|fail|blocked "<judul>" [--catatan ..]
+  record.py temuan --kategori K --judul J --tingkat high|medium|low|info --layar L
+                   --langkah "1" --langkah "2" --expected E --actual A [--shot path]
+  record.py selesai <kategori> "<ringkasan 1-3 kalimat>"
+"""
+import argparse
+import time
+from pathlib import Path
+
+from common import LIMIT_MENIT, Gagal, Sesi, main, now_wib
+
+KATEGORI = ["edge-input", "edge-interaksi", "edge-jaringan", "edge-navigasi",
+            "edge-siklus", "edge-destruktif", "edge-keamanan"]
+
+
+def check_kategori(name):
+    if name not in KATEGORI:
+        raise Gagal(f"kategori tidak dikenal: {name}. Pilihan: {', '.join(KATEGORI)}")
+
+
+def cmd_status(sesi, _):
+    prog = sesi.progress()
+    for k in KATEGORI:
+        p = prog.get(k, {})
+        if p.get("selesai"):
+            state = "selesai"
+        elif p.get("mulai"):
+            state = f"berjalan {(time.time() - p['mulai']) / 60:.0f}/{LIMIT_MENIT} menit"
+        else:
+            state = "belum"
+        print(f"{k}: {state}")
+    print(f"temuan: {len(sesi.read_jsonl('findings.jsonl'))}, test case: {len(sesi.read_jsonl('cases.jsonl'))}")
+
+
+def cmd_mulai(sesi, a):
+    check_kategori(a.kategori)
+    sesi.device().reset_state()  # tiap kategori mulai dari HP normal
+    prog = sesi.progress()
+    prog.setdefault(a.kategori, {})["mulai"] = time.time()
+    prog[a.kategori].pop("selesai", None)
+    sesi.save_progress(prog)
+    sesi.log(f"mulai {a.kategori}")
+    print(f"OK mulai {a.kategori} (HP direset, batas {LIMIT_MENIT} menit)")
+
+
+def cmd_case(sesi, a):
+    check_kategori(a.kategori)
+    sesi.append_jsonl("cases.jsonl", {"kategori": a.kategori, "hasil": a.hasil, "judul": sesi.mask(a.judul),
+                                      "catatan": sesi.mask(a.catatan or "")})
+    sesi.log(f"case {a.kategori} {a.hasil}: {a.judul}")
+    print(f"OK case dicatat ({a.hasil})")
+
+
+def cmd_temuan(sesi, a):
+    check_kategori(a.kategori)
+    n = len(sesi.read_jsonl("findings.jsonl")) + 1
+    shot = a.shot
+    if not shot:
+        path = sesi.shot_path(f"temuan-{n:02d}")
+        sesi.device().screenshot(path)
+        shot = str(path)
+    rec = {"kode": f"T-{n:02d}", "kategori": a.kategori, "judul": a.judul, "tingkat": a.tingkat,
+           "layar": a.layar, "langkah": a.langkah, "expected": a.expected, "actual": a.actual,
+           "screenshot": str(Path(shot).resolve()), "waktu": now_wib().isoformat(timespec="seconds")}
+    rec["langkah"] = [sesi.mask(s) for s in rec["langkah"]]
+    sesi.append_jsonl("findings.jsonl", {k: sesi.mask(v) if isinstance(v, str) else v for k, v in rec.items()})
+    sesi.log(f"temuan {rec['kode']} [{a.tingkat}] {a.judul}")
+    print(f"OK temuan {rec['kode']} dicatat, screenshot {shot}")
+
+
+def cmd_selesai(sesi, a):
+    check_kategori(a.kategori)
+    sesi.device().reset_state()  # jaringan nyala, potret
+    prog = sesi.progress()
+    p = prog.setdefault(a.kategori, {})
+    p.update(selesai=time.time(), ringkasan=sesi.mask(a.ringkasan))
+    p["menit"] = round((p["selesai"] - p.get("mulai", p["selesai"])) / 60, 1)
+    sesi.save_progress(prog)
+    sesi.log(f"selesai {a.kategori}: {a.ringkasan}")
+    sisa = [k for k in KATEGORI if not prog.get(k, {}).get("selesai")]
+    print(f"OK {a.kategori} selesai ({p['menit']} menit), HP direset. Belum: {', '.join(sisa) or '-'}")
+
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="record.py")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("status").set_defaults(fn=cmd_status)
+    s = sub.add_parser("mulai")
+    s.add_argument("kategori")
+    s.set_defaults(fn=cmd_mulai)
+    s = sub.add_parser("case")
+    s.add_argument("kategori")
+    s.add_argument("hasil", choices=["pass", "fail", "blocked"])
+    s.add_argument("judul")
+    s.add_argument("--catatan")
+    s.set_defaults(fn=cmd_case)
+    s = sub.add_parser("temuan")
+    for name in ("kategori", "judul", "layar", "expected", "actual"):
+        s.add_argument(f"--{name}", required=True)
+    s.add_argument("--tingkat", required=True, choices=["high", "medium", "low", "info"])
+    s.add_argument("--langkah", action="append", required=True)
+    s.add_argument("--shot")
+    s.set_defaults(fn=cmd_temuan)
+    s = sub.add_parser("selesai")
+    s.add_argument("kategori")
+    s.add_argument("ringkasan")
+    s.set_defaults(fn=cmd_selesai)
+    return p
+
+
+def cli(argv):
+    a = build_parser().parse_args(argv)
+    a.fn(Sesi.aktif(), a)
+
+
+if __name__ == "__main__":
+    main(cli)

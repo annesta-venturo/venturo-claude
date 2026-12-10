@@ -1,0 +1,333 @@
+"""Audit keamanan defensif APK milik tim (acuan OWASP MASVS).
+
+Port dari apk-ai-tester-be (security/*.go, worker/security_audit.go).
+  security_audit.py                 audit APK sesi aktif -> <sesi>/audit.json
+  security_audit.py --statis <apk>  hanya cek file APK (tanpa HP), cetak JSON
+
+Cek: manifest (debuggable, allowBackup, cleartext, komponen exported), secret
+tertanam, shared_prefs (bila debuggable), log app, FLAG_SECURE. Password akun
+uji hanya dipakai untuk mencocokkan kebocoran, tidak pernah ditulis.
+"""
+import argparse
+import json
+import re
+import struct
+import sys
+import zipfile
+import zlib
+from pathlib import Path
+
+from common import Gagal, Sesi, aapt_path, main, now_wib, run
+
+# ---------- manifest ----------
+
+RE_ELEMENT = re.compile(r"^\s*E: ([\w-]+)")
+RE_ATTR = re.compile(r"^\s*A: (?:android:)?(\w+)\([^)]*\)=(.*)$")
+RE_STR = re.compile(r'^"([^"]*)"')
+RE_HEX = re.compile(r"0x([0-9a-f]+)$")
+COMPONENTS = {"activity", "activity-alias", "service", "receiver", "provider"}
+IMPLICIT_EXPORT_SDK = 31  # sebelum Android 12, komponen ber-intent-filter otomatis exported
+
+
+def attr_bool(raw):
+    m = RE_HEX.search(raw)
+    return bool(m) and m.group(1) != "0"
+
+
+def attr_str(raw):
+    m = RE_STR.match(raw)
+    return m.group(1) if m else raw
+
+
+def parse_manifest(xmltree):
+    """Atribut keamanan dari `aapt dump xmltree <apk> AndroidManifest.xml`."""
+    m = {"debuggable": False, "allowBackup": None, "cleartext": None, "targetSdk": 0, "components": []}
+    cur, element = None, ""
+    for line in xmltree.replace("\r", "").split("\n"):
+        e = RE_ELEMENT.match(line)
+        if e:
+            element = e.group(1)
+            if element in COMPONENTS:
+                cur = {"kind": element, "name": "", "permission": "", "exported": None, "filter": False, "launcher": False}
+                m["components"].append(cur)
+            elif element == "intent-filter" and cur:
+                cur["filter"] = True
+            continue
+        a = RE_ATTR.match(line)
+        if a:
+            apply_attr(m, cur, element, a.group(1), a.group(2))
+    return m
+
+
+def apply_attr(m, cur, element, name, raw):
+    if element == "uses-sdk" and name == "targetSdkVersion":
+        h = RE_HEX.search(raw)
+        m["targetSdk"] = int(h.group(1), 16) if h else 0
+    elif element == "application":
+        key = {"debuggable": "debuggable", "allowBackup": "allowBackup", "usesCleartextTraffic": "cleartext"}.get(name)
+        if key:
+            m[key] = attr_bool(raw)
+    elif cur is None:
+        return
+    elif element in COMPONENTS and name in ("name", "permission"):
+        cur[name] = attr_str(raw)
+    elif element in COMPONENTS and name == "exported":
+        cur["exported"] = attr_bool(raw)
+    elif element in ("action", "category") and name == "name":
+        cur["launcher"] |= attr_str(raw) in ("android.intent.action.MAIN", "android.intent.category.LAUNCHER")
+
+
+def open_components(m):
+    out = []
+    for c in m["components"]:
+        exported = c["exported"] is True or (c["exported"] is None and c["filter"] and m["targetSdk"] < IMPLICIT_EXPORT_SDK)
+        if exported and not c["permission"] and not c["launcher"]:
+            out.append(c)
+    return out
+
+
+def issue(severity, title, evidence, recommendation, steps):
+    return {"severity": severity, "title": title, "evidence": evidence, "recommendation": recommendation, "steps": steps}
+
+
+def manifest_issues(m):
+    out = []
+    if m["debuggable"]:
+        out.append(issue("high", "APK bisa di-debug (android:debuggable=true)",
+                         "Manifest: android:debuggable=true. Data app bisa dibaca dan diubah lewat adb run-as tanpa root.",
+                         "Pastikan build rilis/produksi debuggable=false. Abaikan hanya bila APK ini sengaja build debug/profile untuk testing.",
+                         ["aapt dump xmltree app.apk AndroidManifest.xml", "Cari android:debuggable pada elemen application"]))
+    if m["allowBackup"] is not False:
+        out.append(issue("medium", "Backup data app diizinkan (android:allowBackup)",
+                         "allowBackup tidak diset false: data app (termasuk token login) bisa ikut backup/transfer device.",
+                         'Set android:allowBackup="false" atau batasi isi backup dengan dataExtractionRules/fullBackupContent.',
+                         ["Cek atribut android:allowBackup pada elemen application di manifest"]))
+    if m["cleartext"]:
+        out.append(issue("medium", "App mengizinkan koneksi HTTP tanpa enkripsi", "Manifest: android:usesCleartextTraffic=true.",
+                         "Matikan cleartext traffic dan pakai HTTPS saja; bila perlu pengecualian, batasi per domain lewat networkSecurityConfig.",
+                         ["Cek android:usesCleartextTraffic pada elemen application"]))
+    opened = open_components(m)
+    if opened:
+        names = "; ".join(f"{c['kind']} {c['name']}" for c in opened)
+        out.append(issue("medium", f"{len(opened)} komponen app bisa dibuka app lain tanpa izin",
+                         "Exported tanpa android:permission: " + names,
+                         'Set android:exported="false" bila tidak perlu dipanggil app lain, atau lindungi dengan permission dan validasi data intent.',
+                         ["Cek android:exported dan android:permission tiap activity/service/receiver/provider"]))
+    return out
+
+
+# ---------- secret tertanam ----------
+
+HTTP_KIND = "Endpoint HTTP tanpa enkripsi"
+SECRET_PATTERNS = [
+    ("Kunci privat (private key)", "high", rb"-----BEGIN (?:RSA |EC |OPENSSH |)PRIVATE KEY-----"),
+    ("AWS access key", "high", rb"AKIA[0-9A-Z]{16}"),
+    ("Token GitHub", "high", rb"gh[pousr]_[A-Za-z0-9]{36}"),
+    ("Token Slack", "high", rb"xox[baprs]-[A-Za-z0-9-]{10,}"),
+    ("JWT/token tertanam", "medium", rb"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
+    ("Google API key", "info", rb"AIza[0-9A-Za-z_-]{35}"),
+    (HTTP_KIND, "low", rb"http://[a-zA-Z0-9.-]+\.[a-z]{2,}[^\s\"'<>\x00]*"),
+]
+HTTP_IGNORED = ("schemas.android.com", "www.w3.org", "ns.adobe.com", "xmlpull.org", "apache.org",
+                "schemas.microsoft.com", "purl.org", "xml.org", "www.apple.com", "json-schema.org", "www.example.com",
+                "localhost", "unicode.org", "www.google.com", "goo.gl", "github.com", "openssl.org", "mozilla.org", "ietf.org")
+SKIP_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".ttf", ".otf", ".mp3", ".ogg", ".wav", ".mp4"}
+MAX_ENTRY = 64 << 20
+MAX_PER_KIND = 5
+MASK_KEEP = 6
+
+
+def mask(value, kind):
+    """Secret disamarkan 6 karakter + ***; URL tetap utuh (perlu untuk perbaikan)."""
+    return value if kind == HTTP_KIND or len(value) <= MASK_KEEP else value[:MASK_KEEP] + "***"
+
+
+def find_secrets(name, data):
+    out = []
+    for kind, sev, pat in SECRET_PATTERNS:
+        for i, m in enumerate(re.finditer(pat, data)):
+            if i >= MAX_PER_KIND * 2:
+                break
+            v = m.group(0).decode("latin-1")
+            if kind == HTTP_KIND and any(d in v for d in HTTP_IGNORED):
+                continue
+            out.append({"kind": kind, "severity": sev, "file": name, "value": mask(v, kind)})
+    return out
+
+
+def scan_apk(apk):
+    found = {}
+    with zipfile.ZipFile(apk) as z:
+        for info in z.infolist():
+            if Path(info.filename).suffix.lower() in SKIP_EXT or info.file_size > MAX_ENTRY:
+                continue
+            for s in find_secrets(info.filename, z.read(info)):
+                found[s["kind"] + s["value"]] = s
+    per_kind, out = {}, []
+    for s in sorted(found.values(), key=lambda s: s["kind"] + s["value"]):
+        if per_kind.get(s["kind"], 0) < MAX_PER_KIND:
+            per_kind[s["kind"]] = per_kind.get(s["kind"], 0) + 1
+            out.append(s)
+    return out
+
+
+def secret_issues(secrets):
+    by_kind = {}
+    for s in secrets:
+        by_kind.setdefault(s["kind"], []).append(s)
+    out = []
+    for kind, items in by_kind.items():
+        sev = items[0]["severity"]
+        advice = ("Wajar untuk app Firebase, tetapi pastikan key dibatasi (application restriction + API restriction) di Google Cloud Console."
+                  if sev == "info" else
+                  "Jangan simpan secret di app: pindahkan ke server, ganti (rotate) nilai yang terlanjur ada di APK, dan pakai HTTPS untuk semua endpoint.")
+        out.append(issue(sev, f"{kind} ditemukan di dalam APK", "; ".join(f"{s['value']} ({s['file']})" for s in items),
+                         advice, ["Ekstrak APK (unzip) lalu cari nilai di file yang disebut"]))
+    return out
+
+
+# ---------- runtime: penyimpanan, log, FLAG_SECURE ----------
+
+RE_TOKEN = re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|(?i:bearer\s+[A-Za-z0-9._-]{20,})")
+DARK_LUMA = 8
+
+
+def storage_issues(prefs, password, readable):
+    if not readable:
+        return []
+    steps = ["Login di app", "adb shell run-as <package> cat shared_prefs/*.xml"]
+    out = []
+    if password and password in prefs:
+        out.append(issue("high", "Password akun tersimpan polos di penyimpanan app",
+                         "Password akun uji ditemukan apa adanya di shared_preferences (nilai tidak ditampilkan).",
+                         "Jangan simpan password. Simpan token saja di penyimpanan terenkripsi (flutter_secure_storage / Android Keystore).", steps))
+    if RE_TOKEN.search(prefs):
+        out.append(issue("medium", "Token login tersimpan polos di shared_preferences",
+                         "Ditemukan token berformat JWT/Bearer di shared_preferences tanpa enkripsi.",
+                         "Simpan token di flutter_secure_storage (Android Keystore), bukan SharedPreferences biasa.", steps))
+    return out
+
+
+def log_issues(app_log, password):
+    out = []
+    if password and password in app_log:
+        out.append(issue("high", "Password akun tercetak di log HP", "Password akun uji muncul di logcat (nilai tidak ditampilkan).",
+                         "Hapus print/log body request login; nonaktifkan logging request di build rilis.",
+                         ["Login di app", "adb logcat -d, cari baris flutter/package app"]))
+    if RE_TOKEN.search(app_log):
+        out.append(issue("medium", "Token login tercetak di log HP",
+                         "Token berformat JWT/Bearer muncul di logcat app; siapa pun dengan akses log/adb bisa membacanya.",
+                         "Matikan log interceptor (mis. Dio LogInterceptor/print header) di build rilis, atau samarkan header Authorization.",
+                         ["Login lalu buka beberapa layar", "adb logcat -d, cari 'Bearer' atau 'eyJ'"]))
+    return out
+
+
+def app_log_lines(logcat, pkg):
+    return "\n".join(l for l in logcat.splitlines() if "/flutter" in l or pkg in l)
+
+
+def png_mean_luma(png, step=16):
+    """Kecerahan rata-rata 0-255 dari PNG 8-bit RGB/RGBA (format screencap)."""
+    if png[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("bukan PNG")
+    pos, idat, ihdr = 8, b"", None
+    while pos < len(png):
+        size, kind = struct.unpack(">I4s", png[pos:pos + 8])
+        body = png[pos + 8:pos + 8 + size]
+        if kind == b"IHDR":
+            ihdr = struct.unpack(">IIBB", body[:10])
+        elif kind == b"IDAT":
+            idat += body
+        pos += 12 + size
+    w, h, depth, ctype = ihdr
+    if depth != 8 or ctype not in (2, 6):
+        raise ValueError("format PNG tidak didukung")
+    bpp = 3 if ctype == 2 else 4
+    rows = unfilter(zlib.decompress(idat), w * bpp, h, bpp)
+    total = n = 0
+    for y in range(0, h, step):
+        row = rows[y]
+        for x in range(0, w, step):
+            i = x * bpp
+            total += (row[i] + row[i + 1] + row[i + 2]) // 3
+            n += 1
+    return total // n if n else 0
+
+
+def unfilter(raw, stride, h, bpp):
+    rows, prev, pos = [], bytearray(stride), 0
+    for _ in range(h):
+        ftype, line = raw[pos], bytearray(raw[pos + 1:pos + 1 + stride])
+        pos += 1 + stride
+        for i in range(stride):
+            a = line[i - bpp] if i >= bpp else 0
+            b, c = prev[i], prev[i - bpp] if i >= bpp else 0
+            if ftype == 1:
+                line[i] = (line[i] + a) & 0xFF
+            elif ftype == 2:
+                line[i] = (line[i] + b) & 0xFF
+            elif ftype == 3:
+                line[i] = (line[i] + (a + b) // 2) & 0xFF
+            elif ftype == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 0xFF
+        rows.append(line)
+        prev = line
+    return rows
+
+
+def screenshot_issues(png):
+    try:
+        if png_mean_luma(png) < DARK_LUMA:
+            return []
+    except (ValueError, zlib.error, struct.error, TypeError):
+        return []
+    return [issue("low", "Layar app bisa di-screenshot dan terlihat di daftar app terbaru",
+                  "Screenshot layar app berhasil diambil (tidak hitam): FLAG_SECURE tidak dipakai.",
+                  "Pasang FLAG_SECURE di layar sensitif (login, data pribadi, nomor dokumen), mis. lewat package secure_application.",
+                  ["Buka layar login", "adb exec-out screencap -p > layar.png"])]
+
+
+# ---------- alur ----------
+
+def static_issues(apk):
+    tree = run([aapt_path(), "dump", "xmltree", str(apk), "AndroidManifest.xml"]).decode("utf-8", "replace")
+    return manifest_issues(parse_manifest(tree)) + secret_issues(scan_apk(apk))
+
+
+def runtime_issues(sesi):
+    dev = sesi.device()
+    password = sesi.account().get("password", "")
+    prefs = dev.shell(f"run-as {sesi.pkg} sh -c 'cat shared_prefs/*.xml'", check=False)
+    out = storage_issues(prefs, password, "<map" in prefs)
+    logcat = dev.run("logcat", "-d", "-v", "brief", check=False).decode("utf-8", "replace")
+    out += log_issues(app_log_lines(logcat, sesi.pkg), password)
+    first = sesi.shot_path("000-buka")
+    if first.exists():
+        out += screenshot_issues(first.read_bytes())
+    return out
+
+
+def cli(argv):
+    p = argparse.ArgumentParser(prog="security_audit.py")
+    p.add_argument("--statis", metavar="APK", help="hanya cek file APK, tanpa HP")
+    a = p.parse_args(argv)
+    if a.statis:
+        print(json.dumps(static_issues(a.statis), indent=2, ensure_ascii=False))
+        return
+    sesi = Sesi.aktif()
+    issues = static_issues(sesi.data["apk"]) + runtime_issues(sesi)
+    password = sesi.account().get("password")
+    text = json.dumps({"waktu": now_wib().isoformat(timespec="seconds"), "issues": issues}, indent=2, ensure_ascii=False)
+    if password and password in text:  # sabuk pengaman: password tidak pernah ditulis
+        raise Gagal("password akun uji terdeteksi di hasil audit; audit.json tidak ditulis")
+    (sesi.dir / "audit.json").write_text(text, "utf-8")
+    sesi.log(f"audit keamanan: {len(issues)} temuan")
+    for i in issues:
+        print(f"[{i['severity']}] {i['title']}")
+    print(f"{len(issues)} temuan audit -> {sesi.dir / 'audit.json'}")
+
+
+if __name__ == "__main__":
+    sys.exit(main(cli))
