@@ -14,26 +14,82 @@ Pengganti APK AI Tester versi web + backend Go: tidak perlu Postgres, Redis, API
 
 ## Pasang
 
-Uji lokal tanpa marketplace:
+Sekali saja, di Claude Code:
+
+```
+/plugin marketplace add venturo-id/venturo-claude
+/plugin install apk-edge-test@venturo-tools
+```
+
+Restart Claude Code setelah install. Update versi baru: `/plugin marketplace update venturo-tools`.
+
+Uji lokal tanpa marketplace (untuk pengembang plugin):
 
 ```bash
 claude --plugin-dir /path/ke/apk-edge-test
 ```
 
-Setelah digabung ke marketplace `venturo-tools`: `/plugin install apk-edge-test@venturo-tools`.
+## Cara pakai
 
-## Pakai
+### 1. Siapkan HP
 
-1. Sambungkan HP. Cek: `python3 scripts/device.py cek`.
-2. Di folder kerja mana pun, jalankan Claude Code lalu:
+1. Aktifkan **Opsi pengembang** (Setelan > Tentang ponsel > ketuk "Nomor build" 7x), lalu nyalakan **USB debugging**.
+2. Sambungkan HP ke laptop dengan kabel USB, setujui dialog "Izinkan USB debugging?" di HP (centang "Selalu izinkan").
+3. Cek dari terminal: `adb devices` harus menampilkan serial HP dengan status `device` (bukan `unauthorized`).
+4. Lebih dari satu HP tersambung: set `ANDROID_SERIAL=<serial>` sebelum menjalankan Claude Code.
+
+### 2. Jalankan tes
+
+1. Buka terminal di folder yang berisi APK (laporan akan ditulis di folder ini), jalankan `claude`.
+2. Ketik:
    ```
    /apk-edge-test:apk-edge-test njs.apk
    ```
-   Bisa juga dengan kalimat biasa: "tes edge case APK njs.apk, kategori jaringan dan destruktif saja".
-3. Claude menanyakan akun uji di terminal Claude: jawab email + password akun staging yang **valid**, atau pilih tanpa login. Akun disimpan di `~/.apk-edge-test/akun/<package>.json` dan dipakai lagi berikutnya (password tidak ditulis di log/laporan). Ganti akun: `python3 scripts/akun.py --paket <package> --email .. --password ..`; hapus: `--hapus`.
-4. Tunggu. Claude akan menginstall app, menjalankan kategori satu per satu (maks 15 menit per kategori), mengaudit keamanan, lalu memberi path PDF.
+   Bisa juga dengan kalimat biasa, sekaligus memilih kategori atau layar:
+   - "tes edge case APK njs.apk"
+   - "tes njs.apk, kategori jaringan dan destruktif saja"
+   - "tes njs.apk, fokus di halaman Scan QR"
+3. Claude menginstall APK dan membuka app di HP. Bila HP sudah punya versi app yang tidak cocok (beda signature/versi lebih baru), Claude bertanya dulu sebelum menghapus versi lama (data app lama ikut terhapus).
 
-Berhenti di tengah: tekan Esc. Jalankan lagi di hari yang sama dengan APK yang sama, kategori yang sudah selesai dilewati.
+### 3. Isi akun uji
+
+Saat akun untuk app itu belum tersimpan, Claude bertanya di terminal:
+
+- **Pakai akun uji**: pilih "Other", ketik email dan password akun **staging** yang valid dengan format `email password`, mis. `qa.njs@contoh.id Rahasia123`.
+- **Tanpa login**: Claude hanya menguji layar login.
+
+Akun disimpan di `~/.apk-edge-test/akun/<package>.json` dan dipakai lagi di tes berikutnya tanpa ditanya. Password tidak ditulis di log, temuan, maupun laporan (diganti `***`). Pakai akun khusus testing, jangan akun pribadi/produksi.
+
+Ganti atau hapus akun:
+
+```bash
+python3 scripts/akun.py --paket to.njs.njs_qc --email qa@contoh.id --password <password-baru>
+python3 scripts/akun.py --paket to.njs.njs_qc --hapus
+```
+
+(`scripts/` ada di folder plugin; atau minta saja ke Claude: "ganti akun uji njs".)
+
+### 4. Tunggu dan biarkan HP
+
+Claude menjalankan kategori satu per satu (maks 15 menit per kategori, total ±1-2 jam untuk 7 kategori), lalu audit keamanan dan laporan. Selama tes, jangan pakai HP dan jangan cabut kabel: Claude menyalakan/mematikan mode pesawat, memutar layar, dan mencabut izin app. Setelah selesai HP dikembalikan normal (jaringan nyala, potret).
+
+Di akhir, Claude memberi path `laporan.pdf`, jumlah temuan per tingkat, dan 3 temuan terpenting.
+
+### 5. Berhenti dan lanjut
+
+- Berhenti kapan saja: tekan **Esc**. Kembalikan HP normal: minta Claude "reset HP" (atau `python3 scripts/device.py reset`).
+- Lanjut: jalankan perintah yang sama dengan APK yang sama di hari yang sama. Kategori yang sudah selesai dilewati.
+- Tes ulang dari awal: hapus folder `hasil/<app>-<tanggal>/`.
+
+### Masalah umum
+
+| Pesan | Solusi |
+|---|---|
+| `GAGAL: tidak ada HP Android tersambung` | cek kabel (pakai kabel data), USB debugging, `adb devices` |
+| status `unauthorized` | buka kunci HP, setujui dialog USB debugging |
+| `aapt tidak ditemukan` | install Android SDK build-tools, atau set env `AAPT` ke path `aapt` |
+| Login ditolak app | akun salah/tidak aktif: Claude akan meminta akun baru |
+| Laporan hanya HTML | Edge/Chrome tidak ditemukan; set env `REPORT_PDF_BROWSER` ke path browser |
 
 ## Hasil
 
