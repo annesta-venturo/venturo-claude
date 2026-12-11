@@ -37,7 +37,7 @@ Skrip: `${CLAUDE_PLUGIN_ROOT}/scripts/` (dev checkout: dua tingkat di atas file 
    1. `S/record.py mulai <kategori>` (HP direset: jaringan nyala, potret, izin yang dicabut diberikan lagi; batas 15 menit dihitung).
    2. Baca `charters/<kategori>.md`.
    3. Loop: `S/device.py layar` → pilih edge case → aksi → `layar` lagi untuk melihat hasil. Login normal hanya untuk mencapai layar uji, bukan test case.
-   4. Tiap edge case selesai: `S/record.py case <kategori> pass|fail|blocked "<kondisi tak wajar>" --catatan "<yang terlihat>"`. Judul menyebut kondisinya, mis. "Kirim form dengan nama 300 karakter".
+   4. Tiap edge case selesai: `S/record.py case <kategori> pass|fail|blocked "<kondisi tak wajar>" --layar "<layar>" --langkah "<langkah 1>" --langkah "<langkah 2>" --expected "<seharusnya>" --actual "<yang terlihat>"`. Judul menyebut kondisinya, mis. "Kirim form dengan nama 300 karakter". Langkah ditulis dalam bahasa user (menu/tombol yang ditekan, isian), bukan perintah adb: semua case tampil di bagian Detail Test Case laporan. Case `blocked`: `--actual` berisi alasannya.
    5. Tiap masalah: `S/record.py temuan --kategori .. --judul .. --tingkat high|medium|low|info --layar .. --langkah "..." --langkah "..." --expected .. --actual ..` (screenshot otomatis). Hanya yang benar-benar terlihat; jangan mengarang.
    6. Setelah aksi berisiko, `S/device.py crash --clear`: FATAL/ANR/Unhandled Exception = temuan high, KECUALI app mati tepat sesudah `destruct.py kill` atau `deny-permissions` (itu disengaja).
    7. Output skrip berisi `APP TIDAK BERJALAN` setelah aksi biasa → temuan high, lalu `device.py buka`.

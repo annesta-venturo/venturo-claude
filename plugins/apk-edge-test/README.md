@@ -102,7 +102,7 @@ hasil/
   Laporan-Pengujian-NJS-QC-v1.0.7-Staging-2026-12-10.html
 ```
 
-Isi laporan: ringkasan, edge case per kategori, temuan + screenshot, audit keamanan. HTML berdiri sendiri (screenshot tertanam), bisa dibuka di browser mana pun.
+Isi laporan: ringkasan, edge case per kategori, detail semua test case (langkah, hasil yang seharusnya, yang terjadi, status), temuan + screenshot, audit keamanan. HTML berdiri sendiri (screenshot tertanam), bisa dibuka di browser mana pun.
 
 Data kerja Claude (log aksi, temuan mentah `findings.jsonl`/`cases.jsonl`/`audit.json`, screenshot) disimpan terpisah di `~/.apk-edge-test/sesi/<package>-v<versi>-<staging|production>-<tanggal>/`, tidak perlu dibuka kecuali untuk debugging.
 

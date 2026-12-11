@@ -116,6 +116,25 @@ def kategori_section(progress, cases, findings):
     return "".join(parts) or '<p class="empty-note">Belum ada kategori edge case yang dijalankan.</p>'
 
 
+def tc_row(n, c):
+    """Satu baris Detail Test Case (tanpa screenshot: 40+ PNG penuh membuat HTML > 10 MB; screenshot ada di
+    kartu temuan). Case lama tanpa langkah/expected memakai catatan sebagai hasil."""
+    layar = f'<br><span class="tc-meta">Layar: {e(c["layar"])}</span>' if c.get("layar") else ""
+    return (f'<tr><td class="tc-id">{e(c.get("kode") or f"TC-{n:02d}")}</td>'
+            f'<td><strong>{e(c["judul"])}</strong><br><span class="tc-meta">{e(c["kategori"])}</span>{layar}</td>'
+            f'<td>{steps_html(c.get("langkah")) or "-"}</td><td>{e(c.get("expected")) or "-"}</td>'
+            f'<td>{e(c.get("actual") or c.get("catatan")) or "-"}</td>'
+            f'<td><span class="case-result case-{e(c["hasil"])}">{CASE_LABEL[c["hasil"]]}</span></td></tr>')
+
+
+def test_case_section(cases):
+    if not cases:
+        return '<p class="empty-note">Belum ada test case.</p>'
+    rows = "".join(tc_row(n, c) for n, c in enumerate(cases, 1))
+    return ('<table class="tc-table"><thead><tr><th>No</th><th>Test Case</th><th>Langkah</th><th>Seharusnya</th>'
+            f'<th>Yang Terjadi</th><th>Hasil</th></tr></thead><tbody>{rows}</tbody></table>')
+
+
 def card(head, rows, shot="", status=("status-verify", "Perlu Verifikasi")):
     """head = (kode, judul, tingkat, chips); rows = [(label, html)]."""
     code, title, severity, chips = head
@@ -153,6 +172,7 @@ def render(sesi):
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Laporan Pengujian {e(s['app'])} {e(s.get('versi', ''))}</title>
 <style>{css}</style></head><body><div class="page-wrap">{header(s, findings, audit, cases)}
 <h2 class="section-title">Edge Case per Kategori</h2>{kategori_section(progress, cases, findings)}
+<h2 class="section-title">Detail Test Case ({len(cases)})</h2>{test_case_section(cases)}
 <h2 class="section-title">Temuan Edge Case</h2><main class="findings-list">{"".join(cards) or '<p class="empty-note">Tidak ada temuan.</p>'}</main>
 <h2 class="section-title">Audit Keamanan (OWASP MASVS)</h2>{"".join(audit_cards) or '<p class="empty-note">Audit keamanan belum dijalankan atau tanpa temuan.</p>'}
 <p class="foot">Temuan edge case dicatat agen AI saat memakai aplikasi di HP uji; "Perlu Verifikasi" wajib dicek manusia sebelum dibuat tiket.

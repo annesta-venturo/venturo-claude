@@ -86,6 +86,19 @@ table.case-table td { border-top: 1px solid #f1f5f9; padding: 3px 6px 3px 0; ver
 .case-blocked { color: #475569; background: #f1f5f9; border: 1px solid #cbd5e1; }
 .empty-note { font-size: 8.4pt; color: #64748b; }
 
+/* Detail Test Case: semua case yang dicoba, termasuk yang aman. */
+table.tc-table { width: 100%; border-collapse: collapse; font-size: 7.8pt; background: #ffffff; border: 1px solid #cbd5e1; }
+table.tc-table th { background: #133963; color: #ffffff; text-align: left; padding: 4px 5px; font-weight: 600; }
+table.tc-table td { border-top: 1px solid #e2e8f0; padding: 4px 5px; vertical-align: top; overflow-wrap: anywhere; }
+table.tc-table tbody tr:nth-child(even) td { background: #f8fafc; }
+table.tc-table th:nth-child(1) { width: 40px; }
+table.tc-table th:nth-child(2) { width: 22%; }
+table.tc-table th:nth-child(6) { width: 74px; }
+table.tc-table tr { break-inside: avoid; }
+table.tc-table thead { display: table-header-group; }
+.tc-id { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-weight: 700; white-space: nowrap; }
+.tc-meta { font-size: 7pt; color: #64748b; }
+
 /* Cetak: kartu boleh terpotong antar-halaman, bagian kecilnya tetap utuh. Harus di akhir file. */
 @media print {
   body { background: #ffffff; }

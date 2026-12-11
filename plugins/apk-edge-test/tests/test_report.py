@@ -1,8 +1,10 @@
 """Cek report.py: laporan terisi, password tersamar: python -m unittest discover tests"""
+import io
 import json
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
@@ -66,6 +68,20 @@ class Report(unittest.TestCase):
             for bad in (luar, sesi.dir / "shots" / ".." / ".." / "id_rsa"):
                 with self.assertRaises(common.Gagal):
                     record.cek_shot(sesi, str(bad))
+
+    def test_detail_test_case(self):
+        baru = {"kode": "TC-01", "kategori": "edge-input", "hasil": "fail", "judul": "Login 300 karakter", "layar": "Login",
+                "langkah": ["Buka Login", "Isi email 300 karakter"], "expected": "Pesan validasi", "actual": "Dialog <error>"}
+        lama = {"kategori": "edge-input", "hasil": "pass", "judul": "Cari kosong", "catatan": "Semua data tampil"}
+        html = report.test_case_section([baru, lama])
+        for teks in ("TC-01", "<li>Isi email 300 karakter</li>", "Pesan validasi", "Dialog &lt;error&gt;", "Layar: Login",
+                     "TC-02", "Semua data tampil", "Bermasalah", "Aman"):
+            self.assertIn(teks, html)
+        args = record.build_parser().parse_args(["case", "edge-input", "pass", "x", "--langkah", "a", "--expected", "b",
+                                                 "--actual", "c"])
+        self.assertEqual((args.langkah, args.expected, args.actual), (["a"], "b", "c"))
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+            record.build_parser().parse_args(["case", "edge-input", "pass", "x"])
 
     def test_nama_file(self):
         s = {"app": "NJS QC", "versi": "1.0.7", "mulai": "2026-12-10T09:00:00+07:00"}

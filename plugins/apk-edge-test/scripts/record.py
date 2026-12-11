@@ -2,7 +2,8 @@
 
   record.py status                       kategori selesai / berjalan / belum
   record.py mulai <kategori>             tandai kategori mulai (batas waktu dihitung dari sini)
-  record.py case <kategori> pass|fail|blocked "<judul>" [--catatan ..]
+  record.py case <kategori> pass|fail|blocked "<judul>" --langkah "1" --langkah "2" --expected E --actual A
+                 [--layar L] [--catatan ..]
   record.py temuan --kategori K --judul J --tingkat high|medium|low|info --layar L
                    --langkah "1" --langkah "2" --expected E --actual A [--shot path]
   record.py selesai <kategori> "<ringkasan 1-3 kalimat>"
@@ -59,11 +60,16 @@ def cmd_mulai(sesi, a):
 
 
 def cmd_case(sesi, a):
+    """Test case lengkap (langkah, seharusnya, yang terjadi) untuk bagian Detail Test Case di laporan."""
     check_kategori(a.kategori)
-    sesi.append_jsonl("cases.jsonl", {"kategori": a.kategori, "hasil": a.hasil, "judul": sesi.mask(a.judul),
-                                      "catatan": sesi.mask(a.catatan or "")})
-    sesi.log(f"case {a.kategori} {a.hasil}: {a.judul}")
-    print(f"OK case dicatat ({a.hasil})")
+    kode = f"TC-{len(sesi.read_jsonl('cases.jsonl')) + 1:02d}"
+    rec = {"kode": kode, "kategori": a.kategori, "hasil": a.hasil, "judul": a.judul, "layar": a.layar or "",
+           "expected": a.expected, "actual": a.actual, "catatan": a.catatan or ""}
+    rec = {k: sesi.mask(v) if isinstance(v, str) else v for k, v in rec.items()}
+    rec["langkah"] = [sesi.mask(s) for s in a.langkah]
+    sesi.append_jsonl("cases.jsonl", rec)
+    sesi.log(f"case {kode} {a.kategori} {a.hasil}: {a.judul}")
+    print(f"OK case {kode} dicatat ({a.hasil})")
 
 
 def cek_shot(sesi, shot):
@@ -125,6 +131,10 @@ def build_parser():
     s.add_argument("kategori")
     s.add_argument("hasil", choices=["pass", "fail", "blocked"])
     s.add_argument("judul")
+    s.add_argument("--langkah", action="append", required=True)
+    s.add_argument("--expected", required=True)
+    s.add_argument("--actual", required=True)
+    s.add_argument("--layar")
     s.add_argument("--catatan")
     s.set_defaults(fn=cmd_case)
     s = sub.add_parser("temuan")
