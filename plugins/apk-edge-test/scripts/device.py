@@ -243,7 +243,7 @@ def cmd_tap(a):
     sesi = Sesi.aktif()
     if a.pos[0].startswith("#") and len(a.pos) == 1:
         x, y = element_xy(sesi, a.pos[0])
-    elif len(a.pos) == 2:
+    elif len(a.pos) == 2 and not a.pos[0].startswith("#"):
         x, y = (to_int(v, "koordinat") for v in a.pos)
     else:
         raise Gagal("pakai: tap #n atau tap x y")
