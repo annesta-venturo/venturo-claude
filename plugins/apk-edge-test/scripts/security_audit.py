@@ -126,11 +126,15 @@ SECRET_PATTERNS = [
     ("Token Slack", "high", rb"xox[baprs]-[A-Za-z0-9-]{10,}"),
     ("JWT/token tertanam", "medium", rb"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
     ("Google API key", "info", rb"AIza[0-9A-Za-z_-]{35}"),
-    (HTTP_KIND, "low", rb"http://[a-zA-Z0-9.-]+\.[a-z]{2,}[^\s\"'<>\x00]*"),
+    (HTTP_KIND, "low", rb"http://([A-Za-z0-9.-]+)(:\d{1,5})?"),
 ]
-HTTP_IGNORED = ("schemas.android.com", "www.w3.org", "ns.adobe.com", "xmlpull.org", "apache.org",
-                "schemas.microsoft.com", "purl.org", "xml.org", "www.apple.com", "json-schema.org", "www.example.com",
-                "localhost", "unicode.org", "www.google.com", "goo.gl", "github.com", "openssl.org", "mozilla.org", "ietf.org")
+# Namespace XML/schema dan URL dokumentasi library: bukan server app (dicocokkan per akhiran host).
+HTTP_IGNORED = ("android.com", "w3.org", "adobe.com", "xmlpull.org", "apache.org", "microsoft.com", "purl.org",
+                "xml.org", "xmlsoap.org", "apple.com", "json-schema.org", "example.com", "unicode.org", "google.com",
+                "goo.gl", "g.co", "github.com", "openssl.org", "mozilla.org", "ietf.org", "whatwg.org", "semver.org",
+                "sourceforge.net", "caltech.edu", "attribution.com", "localhost")
+HTTP_LIB_DEFAULTS = {"http://10.0.2.2:8969"}  # Sentry Spotlight (sentry-android), ikut di semua app ber-Sentry
+RE_IPV4 =re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")
 SKIP_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".ttf", ".otf", ".mp3", ".ogg", ".wav", ".mp4"}
 MAX_ENTRY = 64 << 20
 MAX_PER_KIND = 5
@@ -142,16 +146,33 @@ def mask(value, kind):
     return value if kind == HTTP_KIND or len(value) <= MASK_KEEP else value[:MASK_KEEP] + "***"
 
 
+def http_server(m):
+    """'http://host[:port]' bila match mengarah ke server; None untuk namespace, dokumentasi, atau potongan string."""
+    host = m.group(1).decode("latin-1").strip(".")
+    labels = host.split(".")
+    if RE_IPV4.fullmatch(host):
+        ok = not host.startswith(("127.", "0."))
+    else:
+        ok = (host.islower() and len(labels) >= 2 + (labels[0] == "www") and labels[-1].isalpha()
+              and not any(host == d or host.endswith("." + d) for d in HTTP_IGNORED))
+    url = "http://" + host + (m.group(2) or b"").decode()
+    return url if ok and url not in HTTP_LIB_DEFAULTS else None
+
+
 def find_secrets(name, data):
     out = []
     for kind, sev, pat in SECRET_PATTERNS:
-        for i, m in enumerate(re.finditer(pat, data)):
-            if i >= MAX_PER_KIND * 2:
-                break
-            v = m.group(0).decode("latin-1")
-            if kind == HTTP_KIND and any(d in v for d in HTTP_IGNORED):
+        if kind == HTTP_KIND and (name.endswith(".proto") or name.startswith("META-INF/")):
+            continue  # lisensi/dokumentasi library, bukan kode app
+        n = 0
+        for m in re.finditer(pat, data):
+            v = http_server(m) if kind == HTTP_KIND else m.group(0).decode("latin-1")
+            if v is None:
                 continue
             out.append({"kind": kind, "severity": sev, "file": name, "value": mask(v, kind)})
+            n += 1
+            if n >= MAX_PER_KIND * 2:
+                break
     return out
 
 

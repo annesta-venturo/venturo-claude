@@ -63,7 +63,16 @@ class SecurityAudit(unittest.TestCase):
     def test_secrets_masked(self):
         found = sa.find_secrets("lib/libapp.so", b"key=AKIAABCDEFGHIJKLMNOP url=http://api.contoh.id/v1 ns=http://schemas.android.com/x")
         self.assertEqual({(s["kind"], s["value"]) for s in found},
-                         {("AWS access key", "AKIAAB***"), (sa.HTTP_KIND, "http://api.contoh.id/v1")})
+                         {("AWS access key", "AKIAAB***"), (sa.HTTP_KIND, "http://api.contoh.id")})
+
+    def test_http_hanya_server(self):
+        noise = (b"http://schemas.android.com/apk/res/android http://pest.w3.org/ http://schemas.xmlsoap.org/soap/ "
+                 b"http://www.css http://javax.xml.XMLConstants/feature http://g.co/dev/x http://127.0.0.1:8080 "
+                 b"http://10.0.2.2:8969/stream ") * 20
+        data = noise + b"http://api.contoh.id/v1?token=abc http://api.contoh.id/v2 http://192.168.1.10:8000/api"
+        found = [s["value"] for s in sa.find_secrets("lib/arm64-v8a/libapp.so", data)]
+        self.assertEqual(found, ["http://api.contoh.id", "http://api.contoh.id", "http://192.168.1.10:8000"])
+        self.assertEqual(sa.find_secrets("META-INF/NOTICE", b"http://api.contoh.id"), [])
 
     def test_password_never_leaks(self):
         prefs = '<map><string name="pw">Rahasia123</string><string name="t">eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.abcdefghijklmno</string></map>'
