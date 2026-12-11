@@ -72,7 +72,7 @@ python3 scripts/akun.py --paket to.njs.njs_qc --hapus
 
 ### 4. Tunggu dan biarkan HP
 
-Claude menjalankan kategori satu per satu (maks 15 menit per kategori, total ±1-2 jam untuk 7 kategori), lalu audit keamanan dan laporan. Selama tes, jangan pakai HP dan jangan cabut kabel: Claude menyalakan/mematikan mode pesawat, memutar layar, dan mencabut izin app. Setelah selesai, setelan HP (rotasi, WiFi/data, mode pesawat, layar tetap menyala, dialog crash) dikembalikan seperti sebelum sesi pertama di HP itu, dan izin yang dicabut saat uji diberikan lagi (juga di awal tiap kategori). Pakai kabel USB: lewat adb WiFi, uji putus jaringan ditolak karena mode pesawat akan memutus adb.
+Claude menjalankan kategori satu per satu (maks 15 menit per kategori, total ±1-2 jam untuk 7 kategori), lalu audit keamanan dan laporan. Selama tes, jangan pakai HP dan jangan cabut kabel: Claude menyalakan/mematikan mode pesawat, memutar layar, dan mencabut izin app. Setelah selesai, setelan HP (rotasi, WiFi/data, mode pesawat, layar tetap menyala, dialog crash) dikembalikan seperti sebelum tes (snapshot diambil saat `setup`; bila sesi sebelumnya belum di-`reset`, snapshot lama itu yang dipakai dan `setup` mencetak tanggalnya), dan izin yang dicabut saat uji diberikan lagi (juga di awal tiap kategori). Pakai kabel USB: lewat adb WiFi, uji putus jaringan ditolak karena mode pesawat akan memutus adb.
 
 Di akhir, Claude memberi path PDF di `./hasil/`, jumlah temuan per tingkat, dan 3 temuan terpenting.
 
@@ -125,7 +125,8 @@ Data kerja Claude (log aksi, temuan mentah `findings.jsonl`/`cases.jsonl`/`audit
 - Belum ada inspeksi trafik HTTPS (proxy/sertifikat).
 - Scan QR/kamera fisik tidak didukung: langkah itu dicatat `blocked`.
 - `adb input text` tidak bisa mengetik emoji/karakter non-ASCII dan urutan `%s`; `ketik` menolaknya (case dicatat `blocked`).
-- APK production tanpa izin destruktif diuji baca-saja (tanpa kirim/simpan/hapus, monkey, kill).
+- APK production tanpa izin destruktif diuji baca-saja. Skrip menolak monkey, kill, dan kategori edge-destruktif; larangan menekan Simpan/Kirim/Hapus adalah instruksi untuk Claude, bukan blok di kode (skrip tidak tahu arti tombol yang di-tap). Skrip juga tidak mendeteksi lingkungan APK: APK production yang dijawab "staging" diuji tanpa proteksi ini.
+- `hapus-teks` di Android < 13 menghapus maksimal 500 karakter (tanpa `input keycombination`).
 - Uji putus jaringan butuh kabel USB (adb WiFi ikut putus) dan dianggap berhasil hanya bila radio HP mati dan ping 8.8.8.8 gagal; selain itu case dicatat `blocked`.
 - Screenshot tidak disamarkan; field password Android sudah tampil sebagai titik, tapi data pribadi lain di layar ikut masuk laporan. Pakai akun khusus testing.
 - Dua HP sekaligus: set `ANDROID_SERIAL` berbeda di tiap terminal; tiap HP punya sesi aktif sendiri.

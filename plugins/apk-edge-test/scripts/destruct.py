@@ -114,7 +114,9 @@ def rotate(sesi, dev, a):
     if a.arg not in ROTATION:
         raise Gagal("pakai: rotate landscape|portrait")
     dev.shell(f"settings put system accelerometer_rotation 0; settings put system user_rotation {ROTATION[a.arg]}")
-    return f"layar diputar ke {a.arg}"
+    sesi.data.pop("layar_wh", None)  # swipe menunggu `device.py layar` membaca ukuran layar baru
+    sesi.save()
+    return f"layar diputar ke {a.arg}; jalankan `device.py layar` sebelum swipe"
 
 
 def deny_permissions(sesi, dev, _):
@@ -122,11 +124,13 @@ def deny_permissions(sesi, dev, _):
     perms = granted_permissions(dev.shell(f"dumpsys package {pkg}"))
     revoked = []
     if perms:
+        # dicatat SEBELUM revoke: interupsi di tengah loop tidak menghilangkan daftar yang harus dikembalikan.
+        # Diberikan lagi saat kategori berikutnya mulai/selesai dan saat `device.py reset` (grant izin yang
+        # ternyata tidak sempat dicabut tidak mengubah apa pun).
+        sesi.data["izin_dicabut"] = sorted(set(sesi.data.get("izin_dicabut", [])) | set(perms))
+        sesi.save()
         script = f"for p in {' '.join(perms)}; do pm revoke {pkg} $p 2>/dev/null && echo $p; done"
         revoked = dev.shell(script, check=False).split()
-        # diberikan lagi saat kategori berikutnya mulai/selesai dan saat `device.py reset`
-        sesi.data["izin_dicabut"] = sorted(set(sesi.data.get("izin_dicabut", [])) | set(revoked))
-        sesi.save()
     relaunch(sesi, dev)
     names = ", ".join(p.rsplit(".", 1)[-1] for p in revoked) or "tidak ada izin runtime"
     return f"izin dicabut: {names}; app dibuka lagi (app mati di sini bukan crash)"

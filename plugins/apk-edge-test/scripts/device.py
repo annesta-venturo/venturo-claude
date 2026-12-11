@@ -5,8 +5,8 @@ Pemakaian (dari folder kerja user; laporan ke ./hasil/, data kerja ke ~/.apk-edg
   device.py setup <apk> --lingkungan staging|production [--izin-destruktif] [--timpa-app-terpasang]
                    [--akun f.json] [--hapus-versi-lama]
   device.py layar [nama]                screenshot + daftar elemen UI
-  device.py tap <x> <y> | tap #<n>      tap koordinat / elemen nomor n dari `layar`
-  device.py ketik <teks> | ketik --akun email|password
+  device.py tap <x> <y> | tap <n>       tap koordinat / elemen nomor n dari `layar` (tanpa '#')
+  device.py ketik <teks> | ketik -- <-teks> | ketik --akun email|password
   device.py hapus-teks | back | buka
   device.py reset                       akhir sesi: setelan HP dan izin app dikembalikan seperti sebelum setup
   device.py swipe up|down|left|right | swipe <x1> <y1> <x2> <y2>
@@ -14,9 +14,12 @@ Pemakaian (dari folder kerja user; laporan ke ./hasil/, data kerja ke ~/.apk-edg
 """
 import argparse
 import json
+import os
 import re
 import shlex
+import struct
 import xml.etree.ElementTree as ET
+from datetime import datetime
 from pathlib import Path
 
 from akun import samar
@@ -24,7 +27,9 @@ from common import (HASIL_DIR, SESI_DIR, Device, Gagal, Sesi, aapt_path, hp_asli
                     parse_badging, pick_device, pointer_path, run, slug, to_int, untypeable)
 
 LAUNCH_WAIT = 5  # detik tunggu app selesai membuka layar pertama
-CLEAR_KEYS = 64  # jumlah DEL untuk mengosongkan field
+CLEAR_KEYS = 500  # jumlah DEL pengosong field di Android < 13 (tanpa `input keycombination`)
+SDK_KEYCOMBINATION = 33  # Android 13: `input keycombination` (Ctrl+A) tersedia
+PNG_SIZE = slice(16, 24)  # lebar, tinggi di header IHDR PNG
 SWIPE_MS = 300
 SWIPE_FRACTION_Y, SWIPE_FRACTION_X = 0.3, 0.35  # jarak swipe relatif tinggi/lebar layar
 SWIPE_COORDS = 4  # x1 y1 x2 y2
@@ -32,7 +37,6 @@ ERROR_TAIL = 300  # karakter terakhir output adb yang ditampilkan saat install g
 STAY_ON_ALL_SOURCES = 7  # layar tetap menyala saat dicas lewat AC/USB/wireless
 KEY_MOVE_END, KEY_DEL, KEY_BACK, KEY_CTRL_LEFT, KEY_A = 123, 67, 4, 113, 29  # keycode Android
 DIRECTIONS = ("up", "down", "left", "right")
-LANDSCAPE_ROTATIONS = ("1", "3")  # nilai settings system user_rotation
 RE_INSTALL_FAIL = re.compile(r"Failure \[[^\]]+\]|INSTALL_[A-Z_]+")
 NEED_UNINSTALL = ("INSTALL_FAILED_UPDATE_INCOMPATIBLE", "INSTALL_FAILED_VERSION_DOWNGRADE")
 
@@ -66,12 +70,28 @@ def sesi_folder(info, lingkungan):
     return SESI_DIR / f"{slug(info['package'])}{versi}-{lingkungan}-{now_wib():%Y-%m-%d}"
 
 
+def baca_hp_asli(path):
+    """Snapshot setelan asli HP; None bila tidak ada atau rusak (mis. file terpotong)."""
+    try:
+        return json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
 def simpan_hp_asli(dev):
-    """Setelan asli HP disimpan sekali per HP (bukan per sesi): sesi yang lupa `reset` tidak menimpanya."""
+    """Dipanggil tepat sebelum skrip mengubah setelan HP. Snapshot lama dipakai lagi hanya bila HP masih
+    dalam mode uji (sesi sebelumnya belum `reset`); selain itu snapshot basi/rusak diganti setelan sekarang."""
     path = hp_asli_path(dev.serial)
-    if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(dev.snapshot_settings()), "utf-8")
+    now = dev.snapshot_settings()
+    if baca_hp_asli(path) and now["stay_on_while_plugged_in"] == str(STAY_ON_ALL_SOURCES):
+        waktu = datetime.fromtimestamp(path.stat().st_mtime)
+        print(f"Catatan: HP masih dalam mode uji dari sesi sebelumnya; `reset` akan mengembalikan setelan asli "
+              f"dari snapshot {waktu:%Y-%m-%d %H:%M}.")
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(now), "utf-8")
+    os.replace(tmp, path)  # atomik: file tidak pernah setengah tertulis
 
 
 def cek_terpasang(dev, pkg, a, baru):
@@ -89,7 +109,6 @@ def tulis_sesi(a, apk, info, dev):
     session = folder / "session.json"
     baru = not session.exists()
     cek_terpasang(dev, info["package"], a, baru)
-    simpan_hp_asli(dev)
     (folder / "shots").mkdir(parents=True, exist_ok=True)
     data = {"mulai": now_wib().isoformat()} if baru else json.loads(session.read_text("utf-8"))
     data.update(info, apk=str(apk), serial=dev.serial, out_dir=str(HASIL_DIR.resolve()), model=dev.shell("getprop ro.product.model"),
@@ -107,6 +126,7 @@ def tulis_sesi(a, apk, info, dev):
 
 
 def pasang_dan_buka(dev, sesi, apk, hapus_lama):
+    simpan_hp_asli(dev)
     dev.shell(f"settings put global stay_on_while_plugged_in {STAY_ON_ALL_SOURCES}; "
               "settings put global hide_error_dialogs 1", check=False)
     dev.reset_state()
@@ -114,7 +134,7 @@ def pasang_dan_buka(dev, sesi, apk, hapus_lama):
     dev.run("logcat", "-c", check=False)
     dev.launch(sesi.pkg, sesi.data["activity"])
     dev.wait(LAUNCH_WAIT)
-    dev.screenshot(sesi.shot_path("000-buka"))
+    simpan_ukuran_layar(sesi, dev.screenshot(sesi.shot_path("000-buka")))
     sesi.log("app terpasang dan dibuka")
 
 
@@ -189,16 +209,24 @@ def summary(elements):
     return "\n".join(lines)
 
 
+def simpan_ukuran_layar(sesi, png):
+    """Ukuran layar yang benar-benar tampil (setelah rotasi; app terkunci portrait tetap portrait) untuk swipe."""
+    sesi.data["layar_wh"] = list(struct.unpack(">II", png[PNG_SIZE]))
+    sesi.save()
+
+
 def cmd_layar(a):
     sesi = Sesi.aktif()
     dev = sesi.device()
     name = a.nama or f"{now_wib():%H%M%S}"
     path = sesi.shot_path(slug(name))
-    dev.screenshot(path)
+    simpan_ukuran_layar(sesi, dev.screenshot(path))
     xml_text = ""
     if dev.shell("uiautomator dump /sdcard/window_dump.xml", check=False).find("dumped") >= 0:
-        xml_text = dev.run("exec-out", "cat", "/sdcard/window_dump.xml").decode("utf-8", "replace")
-        dev.shell("rm -f /sdcard/window_dump.xml", check=False)
+        try:
+            xml_text = dev.run("exec-out", "cat", "/sdcard/window_dump.xml").decode("utf-8", "replace")
+        finally:
+            dev.shell("rm -f /sdcard/window_dump.xml", check=False)
     elements = parse_hierarchy(xml_text) if xml_text.strip() else []
     (sesi.dir / "ui-terakhir.json").write_text(json.dumps(elements, ensure_ascii=False), "utf-8")
     sesi.log(f"layar {path.name}")
@@ -241,12 +269,12 @@ def act(sesi, label, shell_cmd):
 
 def cmd_tap(a):
     sesi = Sesi.aktif()
-    if a.pos[0].startswith("#") and len(a.pos) == 1:
+    if len(a.pos) == 1:  # `tap 3` atau `tap '#3'` (# tanpa kutip dibuang shell sebagai komentar)
         x, y = element_xy(sesi, a.pos[0])
     elif len(a.pos) == 2 and not a.pos[0].startswith("#"):
         x, y = (to_int(v, "koordinat") for v in a.pos)
     else:
-        raise Gagal("pakai: tap #n atau tap x y")
+        raise Gagal("pakai: tap n (elemen dari `layar`) atau tap x y")
     act(sesi, f"tap {x},{y}", f"input tap {x} {y}")
 
 
@@ -254,8 +282,8 @@ def cmd_ketik(a):
     sesi = Sesi.aktif()
     if a.akun:
         text = sesi.account().get(a.akun)
-        if not text:
-            raise Gagal(f"field {a.akun} tidak ada di file akun uji (setup --akun)")
+        if not isinstance(text, str) or not text:
+            raise Gagal(f"field {a.akun} tidak ada/bukan teks di file akun uji (setup --akun)")
         label = f"ketik <{a.akun} akun uji>"
     else:
         text, label = a.teks, f"ketik '{a.teks}'"  # bukan repr: backslash ganda lolos dari masking password
@@ -265,10 +293,12 @@ def cmd_ketik(a):
 
 
 def hapus_teks_cmd():
-    """Ctrl+A lalu DEL (Android 13+, teks sepanjang apa pun); DEL berulang dari akhir sebagai cadangan Android lama."""
+    """Android 13+: Ctrl+A lalu DEL (teks sepanjang apa pun). Android lama tanpa `input keycombination`:
+    DEL berulang dari akhir teks, maksimal CLEAR_KEYS karakter."""
     dels = " ".join([str(KEY_DEL)] * CLEAR_KEYS)
-    return (f"input keycombination {KEY_CTRL_LEFT} {KEY_A} 2>/dev/null; input keyevent {KEY_DEL}; "
-            f"input keyevent {KEY_MOVE_END} {dels}")
+    return (f'if [ "$(getprop ro.build.version.sdk)" -ge {SDK_KEYCOMBINATION} ]; then '
+            f"input keycombination {KEY_CTRL_LEFT} {KEY_A}; input keyevent {KEY_DEL}; "
+            f"else input keyevent {KEY_MOVE_END} {dels}; fi")
 
 
 def cmd_hapus_teks(_):
@@ -286,9 +316,9 @@ def swipe_coords(direction, w, h):
 def cmd_swipe(a):
     sesi = Sesi.aktif()
     if len(a.args) == 1 and a.args[0] in DIRECTIONS:
-        w, h = sesi.data["width"], sesi.data["height"]
-        if sesi.device().shell("settings get system user_rotation", check=False) in LANDSCAPE_ROTATIONS:
-            w, h = h, w  # landscape setelah destruct.py rotate
+        if "layar_wh" not in sesi.data:
+            raise Gagal("ukuran layar belum diketahui (layar baru diputar); jalankan `device.py layar` dulu")
+        w, h = sesi.data["layar_wh"]
         x1, y1, x2, y2 = swipe_coords(a.args[0], w, h)
     elif len(a.args) == SWIPE_COORDS:
         x1, y1, x2, y2 = (to_int(v, "koordinat") for v in a.args)
@@ -318,11 +348,14 @@ def cmd_reset(_):
     dev.shell("true")  # adb putus = GAGAL di sini, sebelum daftar izin/setelan asli dibuang
     perms = sesi.grant_back(dev)
     path = hp_asli_path(dev.serial)
-    if path.exists():
-        dev.restore_settings(json.loads(path.read_text("utf-8")))
-        path.unlink()
+    asli = baca_hp_asli(path)
+    if asli:
+        dev.restore_settings(asli)
     else:
         dev.reset_state()
+        if path.exists():
+            print("Peringatan: snapshot setelan asli HP rusak; hanya rotasi/WiFi/data/mode pesawat yang dinormalkan.")
+    path.unlink(missing_ok=True)
     sesi.log("reset HP (setelan awal dikembalikan)")
     print(f"OK HP direset: setelan sebelum sesi dikembalikan, {perms} izin app diberikan lagi")
 

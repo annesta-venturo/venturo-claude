@@ -1,9 +1,11 @@
 """Cek parsing device.py, destruct.py, common.py (tanpa HP): python -m unittest discover tests"""
+import io
 import json
 import os
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -43,8 +45,29 @@ class DeviceParsing(unittest.TestCase):
 
     def test_hapus_teks_select_all_lalu_cadangan_del(self):
         cmd = device.hapus_teks_cmd()
-        self.assertTrue(cmd.startswith("input keycombination 113 29"))
-        self.assertEqual(cmd.split("input keyevent 123 ")[1].split(), ["67"] * device.CLEAR_KEYS)
+        self.assertIn("-ge 33 ]; then input keycombination 113 29; input keyevent 67; else", cmd)
+        self.assertEqual(cmd.split("input keyevent 123 ")[1].split(";")[0].split(), ["67"] * device.CLEAR_KEYS)
+
+    def test_ketik_teks_diawali_strip(self):
+        self.assertEqual(device.build_parser().parse_args(["ketik", "--", "-x"]).teks, "-x")
+
+    def test_snapshot_hp_asli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "hp-asli.json"
+            dev = mock.Mock(serial="s")
+            with mock.patch.object(device, "hp_asli_path", return_value=path):
+                path.write_text('{"stay_on_while_plugged_in": "0"')  # terpotong
+                self.assertIsNone(device.baca_hp_asli(path))
+                dev.snapshot_settings.return_value = {"stay_on_while_plugged_in": "2"}
+                device.simpan_hp_asli(dev)  # snapshot rusak diganti
+                self.assertEqual(device.baca_hp_asli(path), {"stay_on_while_plugged_in": "2"})
+                dev.snapshot_settings.return_value = {"stay_on_while_plugged_in": "7"}
+                with redirect_stdout(io.StringIO()):
+                    device.simpan_hp_asli(dev)  # HP masih mode uji: snapshot lama dipertahankan
+                self.assertEqual(device.baca_hp_asli(path), {"stay_on_while_plugged_in": "2"})
+                dev.snapshot_settings.return_value = {"stay_on_while_plugged_in": "1"}
+                device.simpan_hp_asli(dev)  # sudah normal lagi (diubah user): snapshot basi diganti
+                self.assertEqual(device.baca_hp_asli(path), {"stay_on_while_plugged_in": "1"})
 
     def test_nama_aneh_ditolak(self):
         with self.assertRaises(common.Gagal):

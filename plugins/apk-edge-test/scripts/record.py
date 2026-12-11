@@ -26,6 +26,8 @@ def normal_hp(sesi):
     """Jaringan nyala, potret, dan izin yang dicabut deny-permissions diberikan lagi."""
     dev = sesi.device()
     dev.reset_state()
+    sesi.data.pop("layar_wh", None)  # rotasi kembali potret: swipe menunggu `device.py layar` berikutnya
+    sesi.save()
     sesi.grant_back(dev)
 
 
