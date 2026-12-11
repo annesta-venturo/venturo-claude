@@ -30,7 +30,7 @@ SWIPE_FRACTION_Y, SWIPE_FRACTION_X = 0.3, 0.35  # jarak swipe relatif tinggi/leb
 SWIPE_COORDS = 4  # x1 y1 x2 y2
 ERROR_TAIL = 300  # karakter terakhir output adb yang ditampilkan saat install gagal
 STAY_ON_ALL_SOURCES = 7  # layar tetap menyala saat dicas lewat AC/USB/wireless
-KEY_HOME_FIELD, KEY_DEL, KEY_BACK = 123, 67, 4  # keycode Android: MOVE_END, DEL, BACK
+KEY_MOVE_END, KEY_DEL, KEY_BACK, KEY_CTRL_LEFT, KEY_A = 123, 67, 4, 113, 29  # keycode Android
 DIRECTIONS = ("up", "down", "left", "right")
 LANDSCAPE_ROTATIONS = ("1", "3")  # nilai settings system user_rotation
 RE_INSTALL_FAIL = re.compile(r"Failure \[[^\]]+\]|INSTALL_[A-Z_]+")
@@ -264,8 +264,15 @@ def cmd_ketik(a):
     act(sesi, label, f"input text {escape_input(text)}")
 
 
+def hapus_teks_cmd():
+    """Ctrl+A lalu DEL (Android 13+, teks sepanjang apa pun); DEL berulang dari akhir sebagai cadangan Android lama."""
+    dels = " ".join([str(KEY_DEL)] * CLEAR_KEYS)
+    return (f"input keycombination {KEY_CTRL_LEFT} {KEY_A} 2>/dev/null; input keyevent {KEY_DEL}; "
+            f"input keyevent {KEY_MOVE_END} {dels}")
+
+
 def cmd_hapus_teks(_):
-    act(Sesi.aktif(), "hapus-teks", f"input keyevent {KEY_HOME_FIELD} " + " ".join([str(KEY_DEL)] * CLEAR_KEYS))
+    act(Sesi.aktif(), "hapus-teks", hapus_teks_cmd())
 
 
 def swipe_coords(direction, w, h):

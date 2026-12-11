@@ -41,6 +41,11 @@ class DeviceParsing(unittest.TestCase):
                 device.escape_input(bad)
         self.assertEqual(device.swipe_coords("up", 1000, 2000), (500, 1600, 500, 400))
 
+    def test_hapus_teks_select_all_lalu_cadangan_del(self):
+        cmd = device.hapus_teks_cmd()
+        self.assertTrue(cmd.startswith("input keycombination 113 29"))
+        self.assertEqual(cmd.split("input keyevent 123 ")[1].split(), ["67"] * device.CLEAR_KEYS)
+
     def test_nama_aneh_ditolak(self):
         with self.assertRaises(common.Gagal):
             common.parse_badging("package: name='a.b;reboot'\n")
