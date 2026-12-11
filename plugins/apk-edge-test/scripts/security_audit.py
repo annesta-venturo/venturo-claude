@@ -11,13 +11,14 @@ uji hanya dipakai untuk mencocokkan kebocoran, tidak pernah ditulis.
 import argparse
 import json
 import re
+import shlex
 import struct
 import sys
 import zipfile
 import zlib
 from pathlib import Path
 
-from common import Gagal, Sesi, aapt_path, main, now_wib, run
+from common import PNG_MAGIC, Gagal, Sesi, aapt_path, main, now_wib, run
 
 # ---------- manifest ----------
 
@@ -27,6 +28,9 @@ RE_STR = re.compile(r'^"([^"]*)"')
 RE_HEX = re.compile(r"0x([0-9a-f]+)$")
 COMPONENTS = {"activity", "activity-alias", "service", "receiver", "provider"}
 IMPLICIT_EXPORT_SDK = 31  # sebelum Android 12, komponen ber-intent-filter otomatis exported
+HEX_BASE = 16
+APP_ATTRS = {"debuggable": "debuggable", "allowBackup": "allowBackup", "usesCleartextTraffic": "cleartext"}
+LAUNCHER_NAMES = ("android.intent.action.MAIN", "android.intent.category.LAUNCHER")
 
 
 def attr_bool(raw):
@@ -62,19 +66,20 @@ def parse_manifest(xmltree):
 def apply_attr(m, cur, element, name, raw):
     if element == "uses-sdk" and name == "targetSdkVersion":
         h = RE_HEX.search(raw)
-        m["targetSdk"] = int(h.group(1), 16) if h else 0
-    elif element == "application":
-        key = {"debuggable": "debuggable", "allowBackup": "allowBackup", "usesCleartextTraffic": "cleartext"}.get(name)
-        if key:
-            m[key] = attr_bool(raw)
-    elif cur is None:
-        return
-    elif element in COMPONENTS and name in ("name", "permission"):
+        m["targetSdk"] = int(h.group(1), HEX_BASE) if h else 0
+    elif element == "application" and name in APP_ATTRS:
+        m[APP_ATTRS[name]] = attr_bool(raw)
+    elif cur is not None:
+        apply_component_attr(cur, element, name, raw)
+
+
+def apply_component_attr(cur, element, name, raw):
+    if element in COMPONENTS and name in ("name", "permission"):
         cur[name] = attr_str(raw)
     elif element in COMPONENTS and name == "exported":
         cur["exported"] = attr_bool(raw)
     elif element in ("action", "category") and name == "name":
-        cur["launcher"] |= attr_str(raw) in ("android.intent.action.MAIN", "android.intent.category.LAUNCHER")
+        cur["launcher"] |= attr_str(raw) in LAUNCHER_NAMES
 
 
 def open_components(m):
@@ -137,6 +142,7 @@ HTTP_LIB_DEFAULTS = {"http://10.0.2.2:8969"}  # Sentry Spotlight (sentry-android
 RE_IPV4 =re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")
 SKIP_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".ttf", ".otf", ".mp3", ".ogg", ".wav", ".mp4"}
 MAX_ENTRY = 64 << 20
+MAX_TOTAL = 1 << 30  # zip bomb: total isi yang dibaca dibatasi 1 GB
 MAX_PER_KIND = 5
 MASK_KEEP = 6
 
@@ -177,11 +183,14 @@ def find_secrets(name, data):
 
 
 def scan_apk(apk):
-    found = {}
+    found, total = {}, 0
     with zipfile.ZipFile(apk) as z:
         for info in z.infolist():
             if Path(info.filename).suffix.lower() in SKIP_EXT or info.file_size > MAX_ENTRY:
                 continue
+            total += info.file_size
+            if total > MAX_TOTAL:
+                raise Gagal(f"isi APK lebih dari {MAX_TOTAL >> 20} MB setelah diekstrak; cek secret dilewati karena terlalu besar")
             for s in find_secrets(info.filename, z.read(info)):
                 found[s["kind"] + s["value"]] = s
     per_kind, out = {}, []
@@ -243,36 +252,77 @@ def log_issues(app_log, password):
     return out
 
 
-def app_log_lines(logcat, pkg):
-    return "\n".join(l for l in logcat.splitlines() if "/flutter" in l or pkg in l)
+RE_LOG_PID = re.compile(r"^\w/[^(]*\(\s*(\d+)\)")  # format `logcat -v brief`: I/flutter ( 1234): ...
+
+
+def app_log_lines(logcat, pkg, running_pids=()):
+    """Baris log milik app: menyebut package, atau baris flutter dari PID app (bukan app Flutter lain)."""
+    pids = set(running_pids) | set(re.findall(rf"Start proc (\d+):{re.escape(pkg)}\b", logcat))
+    out = []
+    for line in logcat.splitlines():
+        m = RE_LOG_PID.match(line)
+        if pkg in line or ("/flutter" in line and m and m.group(1) in pids):
+            out.append(line)
+    return "\n".join(out)
+
+
+CHUNK_HEAD = struct.Struct(">I4s")  # panjang + tipe chunk PNG
+CHUNK_CRC_LEN = 4
+IHDR = struct.Struct(">IIBB")  # lebar, tinggi, bit depth, color type
+PNG_DEPTH = 8
+PNG_BPP = {2: 3, 6: 4}  # color type RGB / RGBA -> byte per piksel
+RGB_CHANNELS = 3
+BYTE_MASK = 0xFF
+FILTER_SUB, FILTER_UP, FILTER_AVERAGE, FILTER_PAETH = 1, 2, 3, 4
+
+
+def png_chunks(png):
+    """(tipe, isi) tiap chunk PNG; ValueError bila bukan PNG."""
+    if not png.startswith(PNG_MAGIC):
+        raise ValueError("bukan PNG")
+    pos = len(PNG_MAGIC)
+    while pos < len(png):
+        size, kind = CHUNK_HEAD.unpack(png[pos:pos + CHUNK_HEAD.size])
+        start = pos + CHUNK_HEAD.size
+        yield kind, png[start:start + size]
+        pos = start + size + CHUNK_CRC_LEN
 
 
 def png_mean_luma(png, step=16):
     """Kecerahan rata-rata 0-255 dari PNG 8-bit RGB/RGBA (format screencap)."""
-    if png[:8] != b"\x89PNG\r\n\x1a\n":
-        raise ValueError("bukan PNG")
-    pos, idat, ihdr = 8, b"", None
-    while pos < len(png):
-        size, kind = struct.unpack(">I4s", png[pos:pos + 8])
-        body = png[pos + 8:pos + 8 + size]
+    ihdr, idat = None, b""
+    for kind, body in png_chunks(png):
         if kind == b"IHDR":
-            ihdr = struct.unpack(">IIBB", body[:10])
+            ihdr = IHDR.unpack(body[:IHDR.size])
         elif kind == b"IDAT":
             idat += body
-        pos += 12 + size
     w, h, depth, ctype = ihdr
-    if depth != 8 or ctype not in (2, 6):
+    if depth != PNG_DEPTH or ctype not in PNG_BPP:
         raise ValueError("format PNG tidak didukung")
-    bpp = 3 if ctype == 2 else 4
+    bpp = PNG_BPP[ctype]
     rows = unfilter(zlib.decompress(idat), w * bpp, h, bpp)
-    total = n = 0
-    for y in range(0, h, step):
-        row = rows[y]
-        for x in range(0, w, step):
-            i = x * bpp
-            total += (row[i] + row[i + 1] + row[i + 2]) // 3
-            n += 1
-    return total // n if n else 0
+    lumas = [sum(rows[y][x * bpp:x * bpp + RGB_CHANNELS]) // RGB_CHANNELS
+             for y in range(0, h, step) for x in range(0, w, step)]
+    return sum(lumas) // len(lumas) if lumas else 0
+
+
+def paeth(a, b, c):
+    p = a + b - c
+    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+    return a if pa <= pb and pa <= pc else b if pb <= pc else c
+
+
+def predict(ftype, a, b, c):
+    """Nilai prediksi filter PNG: a = kiri, b = atas, c = kiri-atas; filter None = 0."""
+    if ftype == FILTER_SUB:
+        return a
+    if ftype == FILTER_UP:
+        return b
+    if ftype == FILTER_AVERAGE:
+        return (a + b) // 2
+    if ftype == FILTER_PAETH:
+        return paeth(a, b, c)
+    return 0
 
 
 def unfilter(raw, stride, h, bpp):
@@ -281,18 +331,8 @@ def unfilter(raw, stride, h, bpp):
         ftype, line = raw[pos], bytearray(raw[pos + 1:pos + 1 + stride])
         pos += 1 + stride
         for i in range(stride):
-            a = line[i - bpp] if i >= bpp else 0
-            b, c = prev[i], prev[i - bpp] if i >= bpp else 0
-            if ftype == 1:
-                line[i] = (line[i] + a) & 0xFF
-            elif ftype == 2:
-                line[i] = (line[i] + b) & 0xFF
-            elif ftype == 3:
-                line[i] = (line[i] + (a + b) // 2) & 0xFF
-            elif ftype == 4:
-                p = a + b - c
-                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
-                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 0xFF
+            a, c = (line[i - bpp], prev[i - bpp]) if i >= bpp else (0, 0)
+            line[i] = (line[i] + predict(ftype, a, prev[i], c)) & BYTE_MASK
         rows.append(line)
         prev = line
     return rows
@@ -320,10 +360,12 @@ def static_issues(apk):
 def runtime_issues(sesi):
     dev = sesi.device()
     password = sesi.account().get("password", "")
-    prefs = dev.shell(f"run-as {sesi.pkg} sh -c 'cat shared_prefs/*.xml'", check=False)
+    pkg = shlex.quote(sesi.pkg)
+    prefs = dev.shell(f"run-as {pkg} sh -c 'cat shared_prefs/*.xml'", check=False)
     out = storage_issues(prefs, password, "<map" in prefs)
     logcat = dev.run("logcat", "-d", "-v", "brief", check=False).decode("utf-8", "replace")
-    out += log_issues(app_log_lines(logcat, sesi.pkg), password)
+    pids = dev.shell(f"pidof {pkg}", check=False).split()
+    out += log_issues(app_log_lines(logcat, sesi.pkg, pids), password)
     first = sesi.shot_path("000-buka")
     if first.exists():
         out += screenshot_issues(first.read_bytes())

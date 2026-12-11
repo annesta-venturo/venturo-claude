@@ -1,7 +1,11 @@
 """Cek parsing device.py, destruct.py, common.py (tanpa HP): python -m unittest discover tests"""
+import json
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
@@ -32,7 +36,49 @@ class DeviceParsing(unittest.TestCase):
 
     def test_escape_and_swipe(self):
         self.assertEqual(device.escape_input("a b&c'"), "a%sb\\&c\\'")
+        for bad in ("x\nreboot", "a\tb"):
+            with self.assertRaises(common.Gagal):
+                device.escape_input(bad)
         self.assertEqual(device.swipe_coords("up", 1000, 2000), (500, 1600, 500, 400))
+
+    def test_nama_aneh_ditolak(self):
+        with self.assertRaises(common.Gagal):
+            common.parse_badging("package: name='a.b;reboot'\n")
+        out = "package: name='a.b'\nlaunchable-activity: name='a.b.Main$Inner'  label=''\n"
+        self.assertEqual(common.parse_badging(out)["activity"], "a.b.Main$Inner")
+        with self.assertRaises(common.Gagal):
+            common.to_int("abc", "detik")
+
+    def test_restore_setelan_hp(self):
+        orig = {"stay_on_while_plugged_in": "0", "hide_error_dialogs": "null", "accelerometer_rotation": "1",
+                "user_rotation": "0", "wifi_on": "1", "mobile_data": "0", "airplane_mode_on": "0"}
+        cmd = common.restore_cmd(orig)
+        for want in ("settings put global stay_on_while_plugged_in 0", "settings delete global hide_error_dialogs",
+                     "settings put system accelerometer_rotation 1", "svc wifi enable", "svc data disable",
+                     "airplane-mode disable"):
+            self.assertIn(want, cmd)
+
+    def test_mask_password_tidak_merusak_teks(self):
+        self.assertEqual(common.mask_password("pin 1234 di 12345", "1234"), "pin *** di 12345")
+        self.assertEqual(common.mask_password("pw=Rahasia123,", "Rahasia123"), "pw=***,")
+        self.assertEqual(common.mask_password("teks", ""), "teks")
+
+    def test_production_baca_saja(self):
+        sesi = common.Sesi.__new__(common.Sesi)
+        sesi.data = {"lingkungan": "production"}
+        with self.assertRaises(common.Gagal):
+            sesi.cek_destruktif("monkey")
+        sesi.data["izin_destruktif"] = True
+        sesi.cek_destruktif("monkey")
+        sesi.data = {"lingkungan": "staging"}
+        sesi.cek_destruktif("monkey")
+
+    def test_wireless_serial(self):
+        dev = common.Device.__new__(common.Device)
+        for serial, want in (("14670405BJ014312", False), ("192.168.1.5:5555", True),
+                             ("adb-1467-x._adb-tls-connect._tcp", True)):
+            dev.serial = serial
+            self.assertEqual(dev.wireless, want)
 
     def test_hierarchy_hides_password(self):
         xml = ('<hierarchy><node class="android.widget.EditText" text="Rahasia1" password="true" '
@@ -44,6 +90,14 @@ class DeviceParsing(unittest.TestCase):
     def test_akun_samar_dan_path(self):
         self.assertEqual(akun.samar("qa.njs@contoh.id"), "qa***@contoh.id")
         self.assertTrue(str(common.akun_path("a.b")).endswith("a.b.json"))
+
+    def test_akun_file_baru_0600(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(akun, "akun_path", lambda pkg: Path(tmp) / f"{pkg}.json"):
+            path = akun.simpan_akun("a.b", "qa@x.id", "lama")
+            path = akun.simpan_akun("a.b", "qa@x.id", "Rahasia123\n")
+            self.assertEqual(json.loads(path.read_text("utf-8"))["password"], "Rahasia123")
+            if os.name == "posix":
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     def test_crash_and_monkey(self):
         log = ("E/AndroidRuntime: FATAL EXCEPTION: main\nE/AndroidRuntime: Process: a.b, PID: 1\n"

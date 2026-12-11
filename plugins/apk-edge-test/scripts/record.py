@@ -11,7 +11,7 @@ import argparse
 import time
 from pathlib import Path
 
-from common import LIMIT_MENIT, Gagal, Sesi, main, now_wib
+from common import DETIK_PER_MENIT, LIMIT_MENIT, PNG_MAGIC, Gagal, Sesi, main, now_wib
 
 KATEGORI = ["edge-input", "edge-interaksi", "edge-jaringan", "edge-navigasi",
             "edge-siklus", "edge-destruktif", "edge-keamanan"]
@@ -29,7 +29,7 @@ def cmd_status(sesi, _):
         if p.get("selesai"):
             state = "selesai"
         elif p.get("mulai"):
-            state = f"berjalan {(time.time() - p['mulai']) / 60:.0f}/{LIMIT_MENIT} menit"
+            state = f"berjalan {(time.time() - p['mulai']) / DETIK_PER_MENIT:.0f}/{LIMIT_MENIT} menit"
         else:
             state = "belum"
         print(f"{k}: {state}")
@@ -38,6 +38,8 @@ def cmd_status(sesi, _):
 
 def cmd_mulai(sesi, a):
     check_kategori(a.kategori)
+    if a.kategori == "edge-destruktif":
+        sesi.cek_destruktif("kategori edge-destruktif")
     sesi.device().reset_state()  # tiap kategori mulai dari HP normal
     prog = sesi.progress()
     prog.setdefault(a.kategori, {})["mulai"] = time.time()
@@ -55,11 +57,21 @@ def cmd_case(sesi, a):
     print(f"OK case dicatat ({a.hasil})")
 
 
+def cek_shot(sesi, shot):
+    """--shot hanya PNG di folder shots/ sesi (file lain tidak boleh ikut ke laporan)."""
+    path = Path(shot).resolve()
+    shots = (sesi.dir / "shots").resolve()
+    if shots not in path.parents or not path.is_file() or not path.read_bytes().startswith(PNG_MAGIC):
+        raise Gagal(f"--shot harus file PNG hasil `device.py layar` di {shots}")
+    return path
+
+
 def cmd_temuan(sesi, a):
     check_kategori(a.kategori)
     n = len(sesi.read_jsonl("findings.jsonl")) + 1
-    shot = a.shot
-    if not shot:
+    if a.shot:
+        shot = str(cek_shot(sesi, a.shot))
+    else:
         path = sesi.shot_path(f"temuan-{n:02d}")
         sesi.device().screenshot(path)
         shot = str(path)
@@ -78,7 +90,7 @@ def cmd_selesai(sesi, a):
     prog = sesi.progress()
     p = prog.setdefault(a.kategori, {})
     p.update(selesai=time.time(), ringkasan=sesi.mask(a.ringkasan))
-    p["menit"] = round((p["selesai"] - p.get("mulai", p["selesai"])) / 60, 1)
+    p["menit"] = round((p["selesai"] - p.get("mulai", p["selesai"])) / DETIK_PER_MENIT, 1)
     sesi.save_progress(prog)
     sesi.log(f"selesai {a.kategori}: {a.ringkasan}")
     sisa = [k for k in KATEGORI if not prog.get(k, {}).get("selesai")]

@@ -9,15 +9,23 @@
 """
 import argparse
 import re
+import shlex
 import time
 
-from common import Gagal, Sesi, main
+from common import Gagal, Sesi, main, to_int
 
 MONKEY_THROTTLE_MS = 150
+NETWORK_SETTLE = 3  # detik tunggu radio mati sebelum cek koneksi
+NETWORK_ON = "cmd connectivity airplane-mode disable; svc wifi enable; svc data enable"
 RE_GRANTED = re.compile(r"^\s*([a-zA-Z0-9_.]+\.permission\.[A-Z0-9_]+): granted=true", re.M)
 
 
-def clamp(value, default, lo, hi):
+BACKGROUND_DETIK = (5, 1, 60)  # (default, min, maks)
+MONKEY_EVENT = (200, 50, 500)
+
+
+def clamp(value, bounds):
+    default, lo, hi = bounds
     return max(lo, min(hi, value if value else default))
 
 
@@ -39,12 +47,24 @@ def relaunch(sesi, dev):
 def network(sesi, dev, a):
     if a.arg not in ("off", "on"):
         raise Gagal("pakai: network off|on")
-    dev.shell(f"cmd connectivity airplane-mode {'enable' if a.arg == 'off' else 'disable'}")
-    return "jaringan diputus (mode pesawat)" if a.arg == "off" else "jaringan disambungkan lagi"
+    if a.arg == "on":
+        dev.shell(NETWORK_ON, check=False)
+        return "jaringan disambungkan lagi"
+    if dev.wireless:
+        raise Gagal("HP tersambung lewat adb WiFi: mode pesawat akan memutus adb dan HP tertinggal offline. "
+                    "Pakai kabel USB, atau catat case jaringan sebagai blocked.")
+    # Android < 11 tidak punya `cmd connectivity airplane-mode`: WiFi + data dimatikan langsung
+    dev.shell("cmd connectivity airplane-mode enable || { svc wifi disable; svc data disable; }", check=False)
+    time.sleep(NETWORK_SETTLE)
+    # ponytail: cek lewat ping 8.8.8.8; jaringan yang memblok ICMP terbaca offline
+    if dev.online():
+        dev.shell(NETWORK_ON, check=False)
+        raise Gagal("jaringan tidak berhasil diputus di HP ini (masih bisa ping 8.8.8.8). Catat case jaringan sebagai blocked.")
+    return "jaringan diputus dan sudah dicek offline"
 
 
 def background(sesi, dev, a):
-    secs = clamp(int(a.arg or 0), 5, 1, 60)
+    secs = clamp(to_int(a.arg or 0, "detik"), BACKGROUND_DETIK)
     dev.shell("input keyevent 3")
     time.sleep(secs)
     relaunch(sesi, dev)
@@ -52,14 +72,16 @@ def background(sesi, dev, a):
 
 
 def kill(sesi, dev, _):
-    dev.shell(f"am force-stop {sesi.pkg}")
+    sesi.cek_destruktif("kill")
+    dev.shell(f"am force-stop {shlex.quote(sesi.pkg)}")
     relaunch(sesi, dev)
     return "app dimatikan paksa lalu dibuka lagi (app mati di sini bukan crash)"
 
 
 def monkey(sesi, dev, a):
-    n = clamp(int(a.arg or 0), 200, 50, 500)
-    out = dev.shell(f"monkey -p {sesi.pkg} --throttle {MONKEY_THROTTLE_MS} --pct-syskeys 0 "
+    sesi.cek_destruktif("monkey")
+    n = clamp(to_int(a.arg or 0, "jumlah event"), MONKEY_EVENT)
+    out = dev.shell(f"monkey -p {shlex.quote(sesi.pkg)} --throttle {MONKEY_THROTTLE_MS} --pct-syskeys 0 "
                     f"--pct-appswitch 0 -v {n}", timeout=600, check=False)
     problems = monkey_problems(out)
     if problems:
@@ -76,11 +98,15 @@ def rotate(sesi, dev, a):
 
 
 def deny_permissions(sesi, dev, _):
-    perms = granted_permissions(dev.shell(f"dumpsys package {sesi.pkg}"))
+    pkg = shlex.quote(sesi.pkg)
+    perms = granted_permissions(dev.shell(f"dumpsys package {pkg}"))
     revoked = []
     if perms:
-        script = f"for p in {' '.join(perms)}; do pm revoke {sesi.pkg} $p 2>/dev/null && echo $p; done"
+        script = f"for p in {' '.join(perms)}; do pm revoke {pkg} $p 2>/dev/null && echo $p; done"
         revoked = dev.shell(script, check=False).split()
+        # diberikan lagi oleh `device.py reset` di akhir sesi
+        sesi.data["izin_dicabut"] = sorted(set(sesi.data.get("izin_dicabut", [])) | set(revoked))
+        sesi.save()
     relaunch(sesi, dev)
     names = ", ".join(p.rsplit(".", 1)[-1] for p in revoked) or "tidak ada izin runtime"
     return f"izin dicabut: {names}; app dibuka lagi (app mati di sini bukan crash)"

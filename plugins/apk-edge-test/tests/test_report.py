@@ -8,6 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import common  # noqa: E402
+import record  # noqa: E402
 import report  # noqa: E402
 
 
@@ -29,6 +30,30 @@ class Report(unittest.TestCase):
         self.assertIn("Nama 300 karakter", html)
         self.assertIn("T-01", html)
         self.assertNotIn("Rahasia123", html)
+
+    def test_css_dan_gambar_aman(self):
+        self.assertEqual(report.css_text('A"b\'c\\d</style>'), "Abcd/style")
+        with tempfile.TemporaryDirectory() as tmp:
+            key = Path(tmp) / "id_rsa"
+            key.write_text("-----BEGIN PRIVATE KEY-----")
+            self.assertEqual(report.img_data(key), "")
+            png = Path(tmp) / "a.png"
+            png.write_bytes(common.PNG_MAGIC + b"x")
+            self.assertTrue(report.img_data(png).startswith("data:image/png;base64,"))
+
+    def test_shot_hanya_dari_folder_sesi(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sesi = common.Sesi.__new__(common.Sesi)
+            sesi.dir = Path(tmp) / "sesi"
+            (sesi.dir / "shots").mkdir(parents=True)
+            ok = sesi.dir / "shots" / "a.png"
+            ok.write_bytes(common.PNG_MAGIC)
+            self.assertEqual(record.cek_shot(sesi, str(ok)), ok.resolve())
+            luar = Path(tmp) / "id_rsa"
+            luar.write_bytes(common.PNG_MAGIC)
+            for bad in (luar, sesi.dir / "shots" / ".." / ".." / "id_rsa"):
+                with self.assertRaises(common.Gagal):
+                    record.cek_shot(sesi, str(bad))
 
     def test_nama_file(self):
         s = {"app": "NJS QC", "versi": "1.0.7", "mulai": "2026-12-10T09:00:00+07:00"}

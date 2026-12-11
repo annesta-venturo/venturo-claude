@@ -17,10 +17,12 @@ import tempfile
 from html import escape
 from pathlib import Path
 
-from common import WIB, Gagal, Sesi, main, now_wib
+from common import PNG_MAGIC, WIB, Gagal, Sesi, main, now_wib
 
 SEVERITY = [("high", "TINGGI"), ("medium", "SEDANG"), ("low", "RENDAH"), ("info", "INFO")]
-CASE_LABEL = {"pass": "Aman", "fail": "Bermasalah", "blocked": "Tidak bisa diuji"}
+PDF_MAGIC = b"%PDF"
+ISO_DATE_LEN = len("YYYY-MM-DD")
+CASE_LABEL ={"pass": "Aman", "fail": "Bermasalah", "blocked": "Tidak bisa diuji"}
 BROWSERS = [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
             r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
             r"C:\Program Files\Google\Chrome\Application\chrome.exe",
@@ -38,9 +40,15 @@ def tanggal(iso):
 
 def img_data(path):
     p = Path(path or "")
-    if not p.is_file():
+    data = p.read_bytes() if p.is_file() else b""
+    if not data.startswith(PNG_MAGIC):  # hanya screenshot PNG yang ikut ke laporan
         return ""
-    return "data:image/png;base64," + base64.b64encode(p.read_bytes()).decode()
+    return "data:image/png;base64," + base64.b64encode(data).decode()
+
+
+def css_text(text):
+    """Teks aman di dalam string CSS content:"..." (tanpa kutip, backslash, tag, baris baru)."""
+    return re.sub(r"[\"'\\<>\r\n]", "", str(text or ""))
 
 
 def e(text):
@@ -84,7 +92,9 @@ def kategori_section(progress, cases, findings):
     return "".join(parts) or '<p class="empty-note">Belum ada kategori edge case yang dijalankan.</p>'
 
 
-def card(code, title, severity, chips, rows, shot="", status=("status-verify", "Perlu Verifikasi")):
+def card(head, rows, shot="", status=("status-verify", "Perlu Verifikasi")):
+    """head = (kode, judul, tingkat, chips); rows = [(label, html)]."""
+    code, title, severity, chips = head
     label = dict(SEVERITY).get(severity, severity.upper())
     chip = "".join(f'<span class="meta-chip">{e(c)}</span>' for c in chips)
     body = "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in rows if v)
@@ -108,14 +118,14 @@ def render(sesi):
     progress = sesi.progress()
     s["_kategori"] = f"{sum(1 for p in progress.values() if p.get('selesai'))} selesai dari {len(progress)} dijalankan"
     s["_menit"] = sum(p.get("menit", 0) for p in progress.values())
-    cards = [card(f["kode"], f["judul"], f["tingkat"], ["Temuan AI", f["kategori"], f"Layar: {f['layar']}"],
+    cards = [card((f["kode"], f["judul"], f["tingkat"], ["Temuan AI", f["kategori"], f"Layar: {f['layar']}"]),
                   [("Langkah Reproduksi", steps_html(f["langkah"])), ("Seharusnya", e(f["expected"])),
                    ("Yang Terjadi", e(f["actual"]))], img_data(f.get("screenshot"))) for f in findings]
-    audit_cards = [card(f"S-{n:02d}", i["title"], i["severity"], ["Audit keamanan"],
+    audit_cards = [card((f"S-{n:02d}", i["title"], i["severity"], ["Audit keamanan"]),
                         [("Bukti", e(i["evidence"])), ("Rekomendasi", e(i["recommendation"])),
                          ("Langkah Cek Ulang", steps_html(i["steps"]))], status=("status-open", "Terdeteksi otomatis"))
                    for n, i in enumerate(audit, 1)]
-    css = CSS.replace("@@APP@@", e(s["app"]).replace('"', "")).replace("@@PKG@@", e(s["package"]))
+    css = CSS.replace("@@APP@@", css_text(s["app"])).replace("@@PKG@@", css_text(s["package"]))
     return f"""<!DOCTYPE html><html lang="id"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Laporan Pengujian {e(s['app'])} {e(s.get('versi', ''))}</title>
 <style>{css}</style></head><body><div class="page-wrap">{header(s, findings, audit, cases)}
@@ -136,8 +146,11 @@ def print_pdf(exe, html_path, pdf_path):
     with tempfile.TemporaryDirectory() as profile:
         cmd = [exe, "--headless", "--disable-gpu", "--no-pdf-header-footer", f"--user-data-dir={profile}",
                f"--print-to-pdf={pdf_path}", html_path.resolve().as_uri()]
-        subprocess.run(cmd, capture_output=True, timeout=180)
-    if not pdf_path.exists() or not pdf_path.read_bytes()[:4] == b"%PDF":
+        try:
+            subprocess.run(cmd, capture_output=True, timeout=180)
+        except subprocess.TimeoutExpired:
+            pass  # PDF dicek di bawah; pesan Gagal menyarankan print manual dari HTML
+    if not pdf_path.exists() or not pdf_path.read_bytes().startswith(PDF_MAGIC):
         raise Gagal(f"browser tidak menghasilkan PDF; buka {html_path} lalu Print > Save as PDF")
 
 
@@ -145,7 +158,7 @@ def nama_file(s):
     """Laporan-Pengujian-NJS-QC-v1.0.7-2026-12-10 (tanpa spasi agar mudah dikirim/diketik)."""
     app = re.sub(r"[^A-Za-z0-9]+", "-", s["app"]).strip("-") or "App"
     versi = f"-v{s['versi']}" if s.get("versi") else ""
-    tgl = (s.get("mulai") or now_wib().isoformat())[:10]
+    tgl = (s.get("mulai") or now_wib().isoformat())[:ISO_DATE_LEN]
     return f"Laporan-Pengujian-{app}{versi}-{tgl}"
 
 

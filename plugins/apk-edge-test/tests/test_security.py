@@ -81,6 +81,16 @@ class SecurityAudit(unittest.TestCase):
         self.assertNotIn("Rahasia123", json.dumps(issues))
         self.assertEqual(sa.storage_issues(prefs, "Rahasia123", False), [])
 
+    def test_log_hanya_pid_app(self):
+        log = ("I/ActivityManager(  900): Start proc 4321:a.b/u0a12 for activity\n"
+               "I/flutter ( 4321): Bearer milik-app-ini\n"
+               "I/flutter ( 5555): Bearer milik-app-flutter-lain\n"
+               "I/flutter ( 7777): masih jalan\n")
+        lines = sa.app_log_lines(log, "a.b", ["7777"])
+        self.assertIn("milik-app-ini", lines)
+        self.assertIn("masih jalan", lines)
+        self.assertNotIn("app-flutter-lain", lines)
+
     def test_flag_secure(self):
         self.assertEqual(sa.screenshot_issues(png_of((0, 0, 0))), [])
         self.assertEqual(len(sa.screenshot_issues(png_of((250, 250, 250)))), 1)

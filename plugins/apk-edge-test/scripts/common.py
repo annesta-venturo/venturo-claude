@@ -7,6 +7,7 @@ import datetime
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -17,7 +18,9 @@ HASIL_DIR = Path("hasil")  # di folder kerja user: hanya laporan PDF + HTML
 SESI_DIR = Path.home() / ".apk-edge-test" / "sesi"  # data kerja: log, temuan, screenshot
 POINTER = SESI_DIR / ".sesi-aktif"
 LIMIT_MENIT = 15  # batas waktu per kategori edge case
+DETIK_PER_MENIT = 60
 WIB = datetime.timezone(datetime.timedelta(hours=7))
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 
 class Gagal(Exception):
@@ -34,6 +37,13 @@ def main(fn):
     except Gagal as e:
         print(f"GAGAL: {e}", file=sys.stderr)
         sys.exit(2)
+
+
+def to_int(value, what):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise Gagal(f"{what} harus angka: {value!r}")
 
 
 def now_wib():
@@ -131,27 +141,65 @@ class Device:
 
     def screenshot(self, dst):
         png = self.run("exec-out", "screencap", "-p")
-        if not png.startswith(b"\x89PNG"):
+        if not png.startswith(PNG_MAGIC):
             raise Gagal("screencap tidak menghasilkan PNG")
         Path(dst).parent.mkdir(parents=True, exist_ok=True)
         Path(dst).write_bytes(png)
         return png
 
     def is_running(self, pkg):
-        return bool(self.shell(f"pidof {pkg}", check=False))
+        return bool(self.shell(f"pidof {shlex.quote(pkg)}", check=False))
 
     def launch(self, pkg, activity=""):
         if activity:
-            out = self.shell(f"am start -W -n {pkg}/{activity}")
+            out = self.shell(f"am start -W -n {shlex.quote(pkg + '/' + activity)}")
             if "Error" in out:
                 raise Gagal(f"app gagal dibuka: {out}")
         else:
-            self.shell(f"monkey -p {pkg} -c android.intent.category.LAUNCHER 1")
+            self.shell(f"monkey -p {shlex.quote(pkg)} -c android.intent.category.LAUNCHER 1")
+
+    @property
+    def wireless(self):
+        """adb lewat WiFi (ip:port / mDNS): mode pesawat akan memutus adb."""
+        return ":" in self.serial or "._adb-tls" in self.serial
+
+    def online(self):
+        return self.shell("ping -c 1 -W 3 8.8.8.8 >/dev/null 2>&1 && echo ONLINE || echo OFFLINE", check=False) == "ONLINE"
 
     def reset_state(self):
-        """Mode pesawat mati, WiFi + data nyala, layar potret."""
+        """Mode pesawat mati, WiFi + data nyala, layar potret (kondisi normal antar kategori)."""
         self.shell("cmd connectivity airplane-mode disable; svc wifi enable; svc data enable; "
-                   "settings put system accelerometer_rotation 0; settings put system user_rotation 0")
+                   "settings put system accelerometer_rotation 0; settings put system user_rotation 0", check=False)
+
+    def snapshot_settings(self):
+        """Setelan HP yang diubah skrip, dibaca saat setup agar bisa dikembalikan."""
+        cmd = "; ".join(f"settings get {ns} {key}" for ns, key in HP_SETTINGS)
+        values = self.shell(cmd, check=False).splitlines()
+        if len(values) != len(HP_SETTINGS):
+            raise Gagal(f"setelan HP tidak terbaca: {values!r}")
+        return {key: v.strip() for (_, key), v in zip(HP_SETTINGS, values)}
+
+    def restore_settings(self, orig):
+        self.shell(restore_cmd(orig), check=False)
+
+
+# (namespace, key) setelan HP yang diubah skrip apk-edge-test
+VALUE_SETTINGS = [("global", "stay_on_while_plugged_in"), ("global", "hide_error_dialogs"),
+                  ("system", "accelerometer_rotation"), ("system", "user_rotation")]
+NETWORK_SETTINGS = [("global", "wifi_on"), ("global", "mobile_data"), ("global", "airplane_mode_on")]
+HP_SETTINGS = VALUE_SETTINGS + NETWORK_SETTINGS
+
+
+def restore_cmd(orig):
+    """Perintah shell untuk mengembalikan setelan HP ke nilai sebelum sesi."""
+    cmds = []
+    for ns, key in VALUE_SETTINGS:
+        v = orig.get(key, "null")
+        cmds.append(f"settings delete {ns} {key}" if v == "null" else f"settings put {ns} {key} {shlex.quote(v)}")
+    cmds.append(f"svc wifi {'disable' if orig.get('wifi_on') == '0' else 'enable'}")
+    cmds.append(f"svc data {'disable' if orig.get('mobile_data') == '0' else 'enable'}")
+    cmds.append(f"cmd connectivity airplane-mode {'enable' if orig.get('airplane_mode_on') == '1' else 'disable'}")
+    return "; ".join(cmds)
 
 
 RE_WM = re.compile(r"(Physical|Override) size: (\d+)x(\d+)")
@@ -172,6 +220,7 @@ RE_PKG = re.compile(r"^package: name='([^']+)'", re.M)
 RE_ACT = re.compile(r"^launchable-activity: name='([^']+)'", re.M)
 RE_LABEL = re.compile(r"^application-label(?:-[a-zA-Z_]+)?:'([^']*)'", re.M)
 RE_VER = re.compile(r"versionName='([^']*)'")
+RE_JAVA_NAME = re.compile(r"[A-Za-z0-9_.$]+")
 
 
 def parse_badging(out):
@@ -180,6 +229,9 @@ def parse_badging(out):
     if not pkg:
         raise Gagal("package name tidak ditemukan di APK")
     act, label, ver = RE_ACT.search(out), RE_LABEL.search(out), RE_VER.search(out)
+    for name in (pkg.group(1), act.group(1) if act else "x"):
+        if not RE_JAVA_NAME.fullmatch(name):
+            raise Gagal(f"nama package/activity tidak wajar: {name!r}")
     return {"package": pkg.group(1), "activity": act.group(1) if act else "",
             "app": label.group(1) if label and label.group(1) else pkg.group(1),
             "versi": ver.group(1) if ver else ""}
@@ -195,6 +247,13 @@ def slug(text):
 
 
 # ---------- sesi hasil ----------
+
+def mask_password(text, pw):
+    """Ganti password dengan ***, hanya bila tidak menempel huruf/angka lain (password '1234' tidak merusak '12345')."""
+    if not pw:
+        return text
+    return re.sub(rf"(?<![A-Za-z0-9]){re.escape(pw)}(?![A-Za-z0-9])", "***", text)
+
 
 class Sesi:
     """Folder hasil satu sesi: session.json, log.txt, findings.jsonl, dll."""
@@ -232,9 +291,18 @@ class Sesi:
         except (OSError, ValueError) as e:
             raise Gagal(f"file akun uji tidak terbaca ({path}): {e}")
 
+    @property
+    def baca_saja(self):
+        """APK production tanpa izin user untuk aksi yang bisa membuat/menghapus data asli."""
+        return self.data.get("lingkungan") == "production" and not self.data.get("izin_destruktif")
+
+    def cek_destruktif(self, aksi):
+        if self.baca_saja:
+            raise Gagal(f"{aksi} ditolak: APK production tanpa izin destruktif (bisa membuat transaksi/menghapus data asli). "
+                        "Catat sebagai blocked, atau minta konfirmasi user lalu setup ulang dengan --izin-destruktif.")
+
     def mask(self, text):
-        pw = self.account().get("password")
-        return text.replace(pw, "***") if pw else text
+        return mask_password(text, self.account().get("password"))
 
     def log(self, line):
         """Catat aksi ke log.txt (password disamarkan) + peringatan batas waktu."""
@@ -255,7 +323,7 @@ class Sesi:
     def over_limit(self):
         for name, p in self.progress().items():
             if p.get("mulai") and not p.get("selesai"):
-                menit = (time.time() - p["mulai"]) / 60
+                menit = (time.time() - p["mulai"]) / DETIK_PER_MENIT
                 if menit > LIMIT_MENIT:
                     return (f"BATAS WAKTU: kategori {name} sudah {menit:.0f} menit (> {LIMIT_MENIT}). "
                             f"Catat test case terakhir lalu jalankan record.py selesai {name}.")

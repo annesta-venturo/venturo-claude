@@ -49,7 +49,8 @@ claude --plugin-dir /path/ke/apk-edge-test
    - "tes edge case APK njs.apk"
    - "tes njs.apk, kategori jaringan dan destruktif saja"
    - "tes njs.apk, fokus di halaman Scan QR"
-3. Claude menginstall APK dan membuka app di HP. Bila HP sudah punya versi app yang tidak cocok (beda signature/versi lebih baru), Claude bertanya dulu sebelum menghapus versi lama (data app lama ikut terhapus).
+3. Claude bertanya APK ini staging atau production. Untuk production, Claude juga bertanya apakah boleh menjalankan aksi destruktif (kirim/simpan/hapus, input acak). Kalau tidak diizinkan, tes berjalan baca-saja: aksi yang bisa membuat transaksi asli dicatat "Tidak bisa diuji". Kalau app production sudah terpasang di HP, Claude bertanya dulu sebelum menimpanya.
+4. Claude menginstall APK dan membuka app di HP. Bila HP sudah punya versi app yang tidak cocok (beda signature/versi lebih baru), Claude bertanya dulu sebelum menghapus versi lama (data app lama ikut terhapus).
 
 ### 3. Isi akun uji
 
@@ -63,7 +64,7 @@ Akun disimpan di `~/.apk-edge-test/akun/<package>.json` dan dipakai lagi di tes 
 Ganti atau hapus akun:
 
 ```bash
-python3 scripts/akun.py --paket to.njs.njs_qc --email qa@contoh.id --password <password-baru>
+printf '%s' '<password-baru>' | python3 scripts/akun.py --paket to.njs.njs_qc --email qa@contoh.id
 python3 scripts/akun.py --paket to.njs.njs_qc --hapus
 ```
 
@@ -71,15 +72,15 @@ python3 scripts/akun.py --paket to.njs.njs_qc --hapus
 
 ### 4. Tunggu dan biarkan HP
 
-Claude menjalankan kategori satu per satu (maks 15 menit per kategori, total ±1-2 jam untuk 7 kategori), lalu audit keamanan dan laporan. Selama tes, jangan pakai HP dan jangan cabut kabel: Claude menyalakan/mematikan mode pesawat, memutar layar, dan mencabut izin app. Setelah selesai HP dikembalikan normal (jaringan nyala, potret).
+Claude menjalankan kategori satu per satu (maks 15 menit per kategori, total ±1-2 jam untuk 7 kategori), lalu audit keamanan dan laporan. Selama tes, jangan pakai HP dan jangan cabut kabel: Claude menyalakan/mematikan mode pesawat, memutar layar, dan mencabut izin app. Setelah selesai, setelan HP (rotasi, WiFi/data, mode pesawat, layar tetap menyala, dialog crash) dan izin app dikembalikan seperti sebelum tes. Pakai kabel USB: lewat adb WiFi, uji putus jaringan ditolak karena mode pesawat akan memutus adb.
 
 Di akhir, Claude memberi path PDF di `./hasil/`, jumlah temuan per tingkat, dan 3 temuan terpenting.
 
 ### 5. Berhenti dan lanjut
 
-- Berhenti kapan saja: tekan **Esc**. Kembalikan HP normal: minta Claude "reset HP" (atau `python3 scripts/device.py reset`).
+- Berhenti kapan saja: tekan **Esc**. Kembalikan setelan HP seperti sebelum tes: minta Claude "reset HP" (atau `python3 scripts/device.py reset`).
 - Lanjut: jalankan perintah yang sama dengan APK yang sama di hari yang sama. Kategori yang sudah selesai dilewati.
-- Tes ulang dari awal: hapus folder `~/.apk-edge-test/sesi/<app>-<tanggal>/`.
+- Tes ulang dari awal: hapus folder `~/.apk-edge-test/sesi/<package>-v<versi>-<tanggal>/`.
 
 ### Masalah umum
 
@@ -124,7 +125,8 @@ Data kerja Claude (log aksi, temuan mentah `findings.jsonl`/`cases.jsonl`/`audit
 - Belum ada inspeksi trafik HTTPS (proxy/sertifikat).
 - Scan QR/kamera fisik tidak didukung: langkah itu dicatat `blocked`.
 - `adb input text` tidak bisa mengetik emoji/karakter non-ASCII.
-- Semua APK yang dikirim diuji, staging maupun production, dengan aksi yang sama.
+- APK production tanpa izin destruktif diuji baca-saja (tanpa kirim/simpan/hapus, monkey, kill).
+- Cek putus jaringan memakai ping 8.8.8.8; di jaringan yang memblok ICMP, HP bisa terbaca offline padahal masih online.
 
 ## Pengembangan
 
