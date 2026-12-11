@@ -70,6 +70,9 @@ class Report(unittest.TestCase):
     def test_nama_file(self):
         s = {"app": "NJS QC", "versi": "1.0.7", "mulai": "2026-12-10T09:00:00+07:00"}
         self.assertEqual(report.nama_file(s), "Laporan-Pengujian-NJS-QC-v1.0.7-2026-12-10")
+        s["lingkungan"] = "staging"
+        self.assertEqual(report.nama_file(s), "Laporan-Pengujian-NJS-QC-v1.0.7-Staging-2026-12-10")
+        s.pop("lingkungan")
         s["versi"] = "1/../../x:y"
         self.assertEqual(report.nama_file(s), "Laporan-Pengujian-NJS-QC-v1-..-..-x-y-2026-12-10")
 

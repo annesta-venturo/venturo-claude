@@ -98,8 +98,8 @@ Di folder kerja, `./hasil/` hanya berisi laporan untuk dikirim ke user/klien:
 
 ```
 hasil/
-  Laporan-Pengujian-NJS-QC-v1.0.7-2026-12-10.pdf
-  Laporan-Pengujian-NJS-QC-v1.0.7-2026-12-10.html
+  Laporan-Pengujian-NJS-QC-v1.0.7-Staging-2026-12-10.pdf
+  Laporan-Pengujian-NJS-QC-v1.0.7-Staging-2026-12-10.html
 ```
 
 Isi laporan: ringkasan, edge case per kategori, temuan + screenshot, audit keamanan. HTML berdiri sendiri (screenshot tertanam), bisa dibuka di browser mana pun.

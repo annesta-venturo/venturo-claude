@@ -1,6 +1,6 @@
 """Laporan sesi apk-edge-test: findings.jsonl + cases.jsonl + audit.json -> HTML -> PDF.
 
-  report.py [--sesi <folder>]    tulis ./hasil/Laporan-Pengujian-<App>-v<versi>-<tanggal>.html dan .pdf
+  report.py [--sesi <folder>]    tulis ./hasil/Laporan-Pengujian-<App>-v<versi>-<Staging|Production>-<tanggal>.html dan .pdf
 
 PDF dicetak Edge/Chrome headless (env REPORT_PDF_BROWSER untuk path lain).
 Tanpa browser, HTML tetap disimpan. Template dan CSS dari pdfreport BE.
@@ -184,8 +184,9 @@ def nama_file(s):
     app = re.sub(r"[^A-Za-z0-9]+", "-", s["app"]).strip("-") or "App"
     versi = re.sub(r"[^A-Za-z0-9.]+", "-", s.get("versi") or "").strip("-.")  # versionName APK: tanpa / \ : dll
     versi = f"-v{versi}" if versi else ""
+    env = {"staging": "-Staging", "production": "-Production"}.get(s.get("lingkungan"), "")  # staging & production sehari tidak saling timpa
     tgl = (s.get("mulai") or now_wib().isoformat())[:ISO_DATE_LEN]
-    return f"Laporan-Pengujian-{app}{versi}-{tgl}"
+    return f"Laporan-Pengujian-{app}{versi}{env}-{tgl}"
 
 
 def cli(argv):

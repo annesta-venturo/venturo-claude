@@ -43,7 +43,7 @@ Skrip: `${CLAUDE_PLUGIN_ROOT}/scripts/` (dev checkout: dua tingkat di atas file 
    7. Output skrip berisi `APP TIDAK BERJALAN` setelah aksi biasa → temuan high, lalu `device.py buka`.
    8. Muncul `BATAS WAKTU` atau ±40 aksi → tutup: `S/record.py selesai <kategori> "<ringkasan 1-3 kalimat>"` (HP direset).
 3. **Audit keamanan.** Setelah kategori selesai (app masih terpasang, sudah login bila ada akun): `S/security_audit.py` → `audit.json`.
-4. **Laporan.** `S/report.py` → `./hasil/Laporan-Pengujian-<App>-v<versi>-<tanggal>.pdf` + `.html`. Beri user path PDF, jumlah temuan per tingkat, dan 3 temuan terpenting.
+4. **Laporan.** `S/report.py` → `./hasil/Laporan-Pengujian-<App>-v<versi>-<Staging|Production>-<tanggal>.pdf` + `.html`. Beri user path PDF, jumlah temuan per tingkat, dan 3 temuan terpenting.
 5. **Akhir.** `S/device.py reset` (setelan HP kembali seperti sebelum sesi pertama di HP ini; izin yang dicabut `deny-permissions` diberikan lagi). Juga wajib saat user menghentikan sesi. Jangan uninstall app tanpa izin user.
 
 ## Perintah
