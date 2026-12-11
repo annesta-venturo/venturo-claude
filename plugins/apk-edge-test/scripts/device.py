@@ -16,13 +16,12 @@ import argparse
 import json
 import re
 import shlex
-import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from akun import samar
-from common import (HASIL_DIR, POINTER, SESI_DIR, Device, Gagal, Sesi, aapt_path, main, now_wib,
-                    parse_badging, pick_device, run, slug, to_int)
+from common import (HASIL_DIR, SESI_DIR, Device, Gagal, Sesi, aapt_path, hp_asli_path, main, now_wib,
+                    parse_badging, pick_device, pointer_path, run, slug, to_int, untypeable)
 
 LAUNCH_WAIT = 5  # detik tunggu app selesai membuka layar pertama
 CLEAR_KEYS = 64  # jumlah DEL untuk mengosongkan field
@@ -30,6 +29,10 @@ SWIPE_MS = 300
 SWIPE_FRACTION_Y, SWIPE_FRACTION_X = 0.3, 0.35  # jarak swipe relatif tinggi/lebar layar
 SWIPE_COORDS = 4  # x1 y1 x2 y2
 ERROR_TAIL = 300  # karakter terakhir output adb yang ditampilkan saat install gagal
+STAY_ON_ALL_SOURCES = 7  # layar tetap menyala saat dicas lewat AC/USB/wireless
+KEY_HOME_FIELD, KEY_DEL, KEY_BACK = 123, 67, 4  # keycode Android: MOVE_END, DEL, BACK
+DIRECTIONS = ("up", "down", "left", "right")
+LANDSCAPE_ROTATIONS = ("1", "3")  # nilai settings system user_rotation
 RE_INSTALL_FAIL = re.compile(r"Failure \[[^\]]+\]|INSTALL_[A-Z_]+")
 NEED_UNINSTALL = ("INSTALL_FAILED_UPDATE_INCOMPATIBLE", "INSTALL_FAILED_VERSION_DOWNGRADE")
 
@@ -56,10 +59,19 @@ def install(dev, apk, pkg, hapus_lama):
     raise Gagal(f"install APK gagal: {reason}")
 
 
-def sesi_folder(info):
-    """Satu folder per package + versi + tanggal: dua APK berlabel sama tidak bentrok."""
+def sesi_folder(info, lingkungan):
+    """Satu folder per package + versi + lingkungan + tanggal: APK berlabel sama atau
+    staging/production di hari yang sama tidak bercampur."""
     versi = f"-v{slug(info['versi'])}" if info["versi"] else ""
-    return SESI_DIR / f"{slug(info['package'])}{versi}-{now_wib():%Y-%m-%d}"
+    return SESI_DIR / f"{slug(info['package'])}{versi}-{lingkungan}-{now_wib():%Y-%m-%d}"
+
+
+def simpan_hp_asli(dev):
+    """Setelan asli HP disimpan sekali per HP (bukan per sesi): sesi yang lupa `reset` tidak menimpanya."""
+    path = hp_asli_path(dev.serial)
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(dev.snapshot_settings()), "utf-8")
 
 
 def cek_terpasang(dev, pkg, a, baru):
@@ -72,22 +84,38 @@ def cek_terpasang(dev, pkg, a, baru):
 
 
 def tulis_sesi(a, apk, info, dev):
-    """Buat/lanjutkan folder sesi; setelan HP dibaca sekali di awal sesi, dikembalikan oleh `device.py reset`."""
-    folder = sesi_folder(info)
+    """Buat/lanjutkan folder sesi; setelan asli HP disimpan untuk `device.py reset`."""
+    folder = sesi_folder(info, a.lingkungan)
     session = folder / "session.json"
     baru = not session.exists()
     cek_terpasang(dev, info["package"], a, baru)
+    simpan_hp_asli(dev)
     (folder / "shots").mkdir(parents=True, exist_ok=True)
-    data = {"mulai": now_wib().isoformat(), "hp_asli": dev.snapshot_settings()} if baru else json.loads(session.read_text("utf-8"))
+    data = {"mulai": now_wib().isoformat()} if baru else json.loads(session.read_text("utf-8"))
     data.update(info, apk=str(apk), serial=dev.serial, out_dir=str(HASIL_DIR.resolve()), model=dev.shell("getprop ro.product.model"),
                 android=dev.shell("getprop ro.build.version.release"), lingkungan=a.lingkungan, izin_destruktif=a.izin_destruktif)
-    if a.akun:
-        data["account_file"] = str(Path(a.akun).resolve())
+    if a.akun:  # tanpa --akun: sesi lanjutan tetap memakai file akun sebelumnya
+        akun_file = Path(a.akun).resolve()
+        if not akun_file.is_file():
+            raise Gagal(f"file akun uji tidak ada: {akun_file}")
+        data["account_file"] = str(akun_file)
     w, h = dev.screen_size()
     data.update(width=w, height=h)
     session.write_text(json.dumps(data, indent=2, ensure_ascii=False), "utf-8")
-    POINTER.write_text(str(folder.resolve()), "utf-8")
+    pointer_path().write_text(str(folder.resolve()), "utf-8")
     return Sesi(folder)
+
+
+def pasang_dan_buka(dev, sesi, apk, hapus_lama):
+    dev.shell(f"settings put global stay_on_while_plugged_in {STAY_ON_ALL_SOURCES}; "
+              "settings put global hide_error_dialogs 1", check=False)
+    dev.reset_state()
+    install(dev, apk, sesi.pkg, hapus_lama)
+    dev.run("logcat", "-c", check=False)
+    dev.launch(sesi.pkg, sesi.data["activity"])
+    dev.wait(LAUNCH_WAIT)
+    dev.screenshot(sesi.shot_path("000-buka"))
+    sesi.log("app terpasang dan dibuka")
 
 
 def cmd_setup(a):
@@ -99,18 +127,14 @@ def cmd_setup(a):
     sesi = tulis_sesi(a, apk, info, dev)
     data = sesi.data
     sesi.log(f"setup {apk.name} ({a.lingkungan}) di {data['model']} ({dev.serial})")
-    dev.shell("settings put global stay_on_while_plugged_in 7; settings put global hide_error_dialogs 1", check=False)
-    dev.reset_state()
-    install(dev, apk, info["package"], a.hapus_versi_lama)
-    dev.run("logcat", "-c", check=False)
-    dev.launch(info["package"], info["activity"])
-    time.sleep(LAUNCH_WAIT)
-    dev.screenshot(sesi.shot_path("000-buka"))
-    sesi.log("app terpasang dan dibuka")
+    try:
+        pasang_dan_buka(dev, sesi, apk, a.hapus_versi_lama)
+    except Gagal as e:
+        raise Gagal(f"{e}\nSetelan HP sudah diubah untuk tes; kembalikan dengan `device.py reset`.") from None
     print(f"Sesi: {sesi.dir}\nApp: {info['app']} ({info['package']})\nHP: {data['model']} Android "
           f"{data['android']}, layar {data['width']}x{data['height']}\nScreenshot: {sesi.shot_path('000-buka')}\n{sesi.alive_note(dev)}")
     akun = sesi.account()
-    print(f"Akun uji: {samar(akun['email'])} (login: ketik --akun email / --akun password)" if akun
+    print(f"Akun uji: {samar(akun.get('email'))} (login: ketik --akun email / --akun password)" if akun
           else "Akun uji: BELUM ADA. Tanya user di chat, lalu simpan via stdin: printf '%s' '<password>' | akun.py --email .. "
                "(atau lanjut tanpa login)")
     if sesi.baca_saja:
@@ -184,9 +208,11 @@ def cmd_layar(a):
 # ---------- aksi ----------
 
 def escape_input(text):
-    """Teks untuk `input text`: spasi jadi %s, karakter shell di-escape, karakter kontrol ditolak."""
-    if not text.isprintable():
-        raise Gagal("teks berisi karakter kontrol (baris baru/tab); ketik per baris")
+    """Teks untuk `input text`: spasi jadi %s, karakter shell di-escape. Ditolak (adb tidak bisa
+    mengetiknya dengan benar, padahal tetap exit 0): karakter kontrol, non-ASCII, dan urutan '%s'."""
+    reason = untypeable(text)
+    if reason:
+        raise Gagal(f"teks {reason}: adb input text tidak bisa mengetiknya; catat case ini blocked")
     special = "\\'\"&|<>;()$`*?~!#[]{}%"
     return "".join("%s" if c == " " else ("\\" + c if c in special else c) for c in text)
 
@@ -195,7 +221,10 @@ def element_xy(sesi, ref):
     path = sesi.dir / "ui-terakhir.json"
     if not path.exists():
         raise Gagal("belum ada daftar elemen; jalankan `device.py layar` dulu")
-    elements = json.loads(path.read_text("utf-8"))
+    try:
+        elements = json.loads(path.read_text("utf-8"))
+    except ValueError:
+        raise Gagal("daftar elemen rusak; jalankan `device.py layar` lagi") from None
     n = to_int(ref.lstrip("#"), "nomor elemen")
     for e in elements:
         if e["n"] == n:
@@ -207,12 +236,12 @@ def act(sesi, label, shell_cmd):
     dev = sesi.device()
     dev.shell(shell_cmd)
     sesi.log(label)
-    print(f"OK {label} | {sesi.alive_note(dev)}")
+    print(f"OK {sesi.mask(label)} | {sesi.alive_note(dev)}")
 
 
 def cmd_tap(a):
     sesi = Sesi.aktif()
-    if a.pos[0].startswith("#"):
+    if a.pos[0].startswith("#") and len(a.pos) == 1:
         x, y = element_xy(sesi, a.pos[0])
     elif len(a.pos) == 2:
         x, y = (to_int(v, "koordinat") for v in a.pos)
@@ -229,29 +258,29 @@ def cmd_ketik(a):
             raise Gagal(f"field {a.akun} tidak ada di file akun uji (setup --akun)")
         label = f"ketik <{a.akun} akun uji>"
     else:
-        text, label = a.teks, f"ketik {a.teks!r}"
+        text, label = a.teks, f"ketik '{a.teks}'"  # bukan repr: backslash ganda lolos dari masking password
     if not text:
         raise Gagal("teks kosong")
     act(sesi, label, f"input text {escape_input(text)}")
 
 
 def cmd_hapus_teks(_):
-    act(Sesi.aktif(), "hapus-teks", "input keyevent 123 " + " ".join(["67"] * CLEAR_KEYS))
+    act(Sesi.aktif(), "hapus-teks", f"input keyevent {KEY_HOME_FIELD} " + " ".join([str(KEY_DEL)] * CLEAR_KEYS))
 
 
 def swipe_coords(direction, w, h):
     """Swipe terskala ukuran layar: 'up' = geser konten ke atas (scroll ke bawah)."""
     cx, cy = w // 2, h // 2
     dy, dx = int(h * SWIPE_FRACTION_Y), int(w * SWIPE_FRACTION_X)
-    return {"up": (cx, cy + dy, cx, cy - dy), "down": (cx, cy - dy, cx, cy + dy),
-            "left": (cx + dx, cy, cx - dx, cy), "right": (cx - dx, cy, cx + dx, cy)}[direction]
+    coords = ((cx, cy + dy, cx, cy - dy), (cx, cy - dy, cx, cy + dy), (cx + dx, cy, cx - dx, cy), (cx - dx, cy, cx + dx, cy))
+    return dict(zip(DIRECTIONS, coords))[direction]
 
 
 def cmd_swipe(a):
     sesi = Sesi.aktif()
-    if len(a.args) == 1 and a.args[0] in ("up", "down", "left", "right"):
+    if len(a.args) == 1 and a.args[0] in DIRECTIONS:
         w, h = sesi.data["width"], sesi.data["height"]
-        if sesi.device().shell("settings get system user_rotation", check=False) in ("1", "3"):
+        if sesi.device().shell("settings get system user_rotation", check=False) in LANDSCAPE_ROTATIONS:
             w, h = h, w  # landscape setelah destruct.py rotate
         x1, y1, x2, y2 = swipe_coords(a.args[0], w, h)
     elif len(a.args) == SWIPE_COORDS:
@@ -262,34 +291,33 @@ def cmd_swipe(a):
 
 
 def cmd_back(_):
-    act(Sesi.aktif(), "back", "input keyevent 4")
+    act(Sesi.aktif(), "back", f"input keyevent {KEY_BACK}")
 
 
 def cmd_buka(_):
     sesi = Sesi.aktif()
     dev = sesi.device()
     dev.launch(sesi.pkg, sesi.data.get("activity", ""))
-    time.sleep(2)
+    dev.wait()
     sesi.log("buka app")
     print(f"OK buka app | {sesi.alive_note(dev)}")
 
 
 def cmd_reset(_):
-    """Akhir sesi: izin app yang dicabut diberikan lagi, setelan HP kembali seperti sebelum setup."""
+    """Akhir sesi: izin yang dicabut `deny-permissions` diberikan lagi, setelan HP kembali seperti sebelum
+    sesi pertama di HP ini. Izin yang diberikan otomatis saat install (-g) tidak dicabut."""
     sesi = Sesi.aktif()
     dev = sesi.device()
-    perms = sesi.data.pop("izin_dicabut", [])
-    if perms:
-        q = shlex.quote(sesi.pkg)
-        dev.shell("; ".join(f"pm grant {q} {shlex.quote(p)}" for p in perms), check=False)
-    orig = sesi.data.get("hp_asli")
-    if orig:
-        dev.restore_settings(orig)
+    dev.shell("true")  # adb putus = GAGAL di sini, sebelum daftar izin/setelan asli dibuang
+    perms = sesi.grant_back(dev)
+    path = hp_asli_path(dev.serial)
+    if path.exists():
+        dev.restore_settings(json.loads(path.read_text("utf-8")))
+        path.unlink()
     else:
         dev.reset_state()
-    sesi.save()
     sesi.log("reset HP (setelan awal dikembalikan)")
-    print(f"OK HP direset: setelan sebelum sesi dikembalikan, {len(perms)} izin app diberikan lagi")
+    print(f"OK HP direset: setelan sebelum sesi dikembalikan, {perms} izin app diberikan lagi")
 
 
 def filter_crash(logcat, pkg, limit=30):

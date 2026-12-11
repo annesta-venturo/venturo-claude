@@ -16,7 +16,9 @@ from pathlib import Path
 
 HASIL_DIR = Path("hasil")  # di folder kerja user: hanya laporan PDF + HTML
 SESI_DIR = Path.home() / ".apk-edge-test" / "sesi"  # data kerja: log, temuan, screenshot
-POINTER = SESI_DIR / ".sesi-aktif"
+RELAUNCH_WAIT = 2  # detik tunggu app tampil setelah dibuka ulang
+PING_CHECK ="ping -c 1 -W 3 8.8.8.8 >/dev/null 2>&1 && echo ONLINE || echo OFFLINE"
+MASK_ANYWHERE_MIN = 6  # password sepanjang ini disamarkan meski menempel teks lain
 LIMIT_MENIT = 15  # batas waktu per kategori edge case
 DETIK_PER_MENIT = 60
 WIB = datetime.timezone(datetime.timedelta(hours=7))
@@ -43,7 +45,7 @@ def to_int(value, what):
     try:
         return int(value)
     except (TypeError, ValueError):
-        raise Gagal(f"{what} harus angka: {value!r}")
+        raise Gagal(f"{what} harus angka: {value!r}") from None
 
 
 def now_wib():
@@ -59,13 +61,18 @@ def sdk_dirs():
     return [Path(p) for p in env if p] + guess
 
 
+def version_key(path):
+    """Urutan versi folder build-tools secara angka (34.0.0 lebih baru dari 9.0.0)."""
+    return [int(x) if x.isdigit() else -1 for x in re.split(r"[.-]", path.parent.name)]
+
+
 def find_tool(name, sub):
     """Cari tool di PATH lalu di SDK Android (sub = folder relatif SDK)."""
     found = shutil.which(name)
     if found:
         return found
     for sdk in sdk_dirs():
-        for cand in sorted(sdk.glob(f"{sub}/{name}*"), reverse=True):
+        for cand in sorted(sdk.glob(f"{sub}/{name}*"), key=version_key, reverse=True):
             if cand.stem == name:
                 return str(cand)
     return None
@@ -148,23 +155,37 @@ class Device:
         return png
 
     def is_running(self, pkg):
-        return bool(self.shell(f"pidof {shlex.quote(pkg)}", check=False))
+        # `|| true`: app tidak jalan = exit 0 dengan output kosong; adb putus tetap jadi GAGAL (bukan "app mati")
+        return bool(self.shell(f"pidof {shlex.quote(pkg)} || true"))
 
     def launch(self, pkg, activity=""):
         if activity:
             out = self.shell(f"am start -W -n {shlex.quote(pkg + '/' + activity)}")
-            if "Error" in out:
+            if RE_AM_ERROR.search(out):
                 raise Gagal(f"app gagal dibuka: {out}")
-        else:
-            self.shell(f"monkey -p {shlex.quote(pkg)} -c android.intent.category.LAUNCHER 1")
+            return
+        out = self.shell(f"monkey -p {shlex.quote(pkg)} -c android.intent.category.LAUNCHER 1 2>&1; true")
+        if "No activities found" in out:
+            raise Gagal(f"app tidak punya layar launcher untuk dibuka: {pkg}")
+
+    def wait(self, seconds=RELAUNCH_WAIT):
+        time.sleep(seconds)
+
+    def network_values(self):
+        """Nilai NETWORK_SETTINGS saat ini (wifi_on, mobile_data, airplane_mode_on)."""
+        return self.shell("; ".join(f"settings get {ns} {key}" for ns, key in NETWORK_SETTINGS), check=False).split()
 
     @property
     def wireless(self):
         """adb lewat WiFi (ip:port / mDNS): mode pesawat akan memutus adb."""
         return ":" in self.serial or "._adb-tls" in self.serial
 
-    def online(self):
-        return self.shell("ping -c 1 -W 3 8.8.8.8 >/dev/null 2>&1 && echo ONLINE || echo OFFLINE", check=False) == "ONLINE"
+    def offline(self):
+        """Benar-benar offline: radio mati (mode pesawat, atau WiFi + data mati) DAN ping 8.8.8.8 gagal.
+        Ping saja tidak cukup (jaringan yang memblok ICMP terbaca offline)."""
+        cmd = "; ".join(f"settings get {ns} {key}" for ns, key in NETWORK_SETTINGS)
+        out = self.shell(f"{cmd}; {PING_CHECK}", check=False).split()
+        return radios_off(out[:-1]) and out[-1:] == ["OFFLINE"]
 
     def reset_state(self):
         """Mode pesawat mati, WiFi + data nyala, layar potret (kondisi normal antar kategori)."""
@@ -180,7 +201,8 @@ class Device:
         return {key: v.strip() for (_, key), v in zip(HP_SETTINGS, values)}
 
     def restore_settings(self, orig):
-        self.shell(restore_cmd(orig), check=False)
+        # `; true`: perintah setelan yang tidak ada di Android lama tidak menggagalkan, adb putus tetap GAGAL
+        self.shell(restore_cmd(orig) + "; true")
 
 
 # (namespace, key) setelan HP yang diubah skrip apk-edge-test
@@ -190,19 +212,32 @@ NETWORK_SETTINGS = [("global", "wifi_on"), ("global", "mobile_data"), ("global",
 HP_SETTINGS = VALUE_SETTINGS + NETWORK_SETTINGS
 
 
+def radios_off(values):
+    """values = nilai NETWORK_SETTINGS (wifi_on, mobile_data, airplane_mode_on) dari `settings get global`."""
+    if len(values) != len(NETWORK_SETTINGS):
+        return False
+    wifi, data, airplane = values
+    return airplane == "1" or (wifi == "0" and data == "0")
+
+
 def restore_cmd(orig):
     """Perintah shell untuk mengembalikan setelan HP ke nilai sebelum sesi."""
     cmds = []
     for ns, key in VALUE_SETTINGS:
         v = orig.get(key, "null")
         cmds.append(f"settings delete {ns} {key}" if v == "null" else f"settings put {ns} {key} {shlex.quote(v)}")
-    cmds.append(f"svc wifi {'disable' if orig.get('wifi_on') == '0' else 'enable'}")
-    cmds.append(f"svc data {'disable' if orig.get('mobile_data') == '0' else 'enable'}")
-    cmds.append(f"cmd connectivity airplane-mode {'enable' if orig.get('airplane_mode_on') == '1' else 'disable'}")
+    # nilai null (mis. HP dual-SIM memakai mobile_data1/2) = tidak diketahui: biarkan, jangan dinyalakan paksa
+    toggles = (("wifi_on", "svc wifi", "enable", "disable"), ("mobile_data", "svc data", "enable", "disable"),
+               ("airplane_mode_on", "cmd connectivity airplane-mode", "enable", "disable"))
+    for key, cmd, on, off in toggles:
+        v = orig.get(key, "null")
+        if v != "null":
+            cmds.append(f"{cmd} {off if v == '0' else on}")
     return "; ".join(cmds)
 
 
 RE_WM = re.compile(r"(Physical|Override) size: (\d+)x(\d+)")
+RE_AM_ERROR = re.compile(r"^Error", re.M)  # baris error `am start`, bukan nama activity yang memuat "Error"
 
 
 def parse_wm_size(out):
@@ -239,7 +274,14 @@ def parse_badging(out):
 
 def akun_path(pkg):
     """File akun uji per app, di luar folder hasil (diisi lewat akun.py)."""
+    if not RE_JAVA_NAME.fullmatch(pkg or ""):
+        raise Gagal(f"nama package tidak wajar: {pkg!r}")
     return Path.home() / ".apk-edge-test" / "akun" / f"{pkg}.json"
+
+
+def hp_asli_path(serial):
+    """Setelan asli HP sebelum sesi pertama; dihapus setelah `device.py reset` mengembalikannya."""
+    return Path.home() / ".apk-edge-test" / f"hp-asli-{slug(serial)}.json"
 
 
 def slug(text):
@@ -248,11 +290,31 @@ def slug(text):
 
 # ---------- sesi hasil ----------
 
+def untypeable(text):
+    """Alasan teks tidak bisa diketik `adb input text` dengan benar (adb tetap exit 0), atau ''."""
+    if not text.isprintable():
+        return "berisi karakter kontrol (baris baru/tab)"
+    if not text.isascii():
+        return "berisi emoji/huruf non-ASCII"
+    if "%s" in text:
+        return "berisi urutan '%s' (diketik adb sebagai spasi)"
+    return ""
+
+
 def mask_password(text, pw):
-    """Ganti password dengan ***, hanya bila tidak menempel huruf/angka lain (password '1234' tidak merusak '12345')."""
+    """Ganti password dengan ***. Password panjang diganti di mana pun; password pendek ('1234')
+    hanya bila tidak menempel huruf/angka lain, agar '12345' atau jam log tidak rusak."""
     if not pw:
         return text
+    if len(pw) >= MASK_ANYWHERE_MIN:
+        return text.replace(pw, "***")
     return re.sub(rf"(?<![A-Za-z0-9]){re.escape(pw)}(?![A-Za-z0-9])", "***", text)
+
+
+def pointer_path():
+    """Pointer sesi aktif per HP (ANDROID_SERIAL) agar dua HP bisa dipakai bersamaan."""
+    serial = os.environ.get("ANDROID_SERIAL")
+    return SESI_DIR / (f".sesi-aktif-{slug(serial)}" if serial else ".sesi-aktif")
 
 
 class Sesi:
@@ -265,8 +327,9 @@ class Sesi:
     @classmethod
     def aktif(cls, folder=None):
         folder = folder or os.environ.get("APK_SESI")
-        if not folder and POINTER.exists():
-            folder = POINTER.read_text("utf-8").strip()
+        pointer = pointer_path()
+        if not folder and pointer.exists():
+            folder = pointer.read_text("utf-8").strip()
         if not folder or not (Path(folder) / "session.json").exists():
             raise Gagal("belum ada sesi. Jalankan dulu: device.py setup <file.apk>")
         return cls(folder)
@@ -294,7 +357,18 @@ class Sesi:
     @property
     def baca_saja(self):
         """APK production tanpa izin user untuk aksi yang bisa membuat/menghapus data asli."""
-        return self.data.get("lingkungan") == "production" and not self.data.get("izin_destruktif")
+        # fail-closed: sesi tanpa keterangan lingkungan diperlakukan seperti production
+        return self.data.get("lingkungan") != "staging" and not self.data.get("izin_destruktif")
+
+    def grant_back(self, dev):
+        """Izin runtime yang dicabut `deny-permissions` diberikan lagi (antar kategori dan saat reset)."""
+        perms = self.data.get("izin_dicabut", [])
+        if perms:
+            q = shlex.quote(self.pkg)
+            dev.shell("; ".join(f"pm grant {q} {shlex.quote(p)}" for p in perms) + "; true")  # adb putus = GAGAL, daftar tetap
+            self.data["izin_dicabut"] = []
+            self.save()
+        return len(perms)
 
     def cek_destruktif(self, aksi):
         if self.baca_saja:

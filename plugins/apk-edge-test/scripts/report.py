@@ -17,10 +17,13 @@ import tempfile
 from html import escape
 from pathlib import Path
 
-from common import PNG_MAGIC, WIB, Gagal, Sesi, main, now_wib
+from common import PNG_MAGIC, WIB, Gagal, Sesi, main, mask_password, now_wib
 
 SEVERITY = [("high", "TINGGI"), ("medium", "SEDANG"), ("low", "RENDAH"), ("info", "INFO")]
 PDF_MAGIC = b"%PDF"
+PDF_TIMEOUT = 180  # detik
+DATA_URI_PREFIX = "data:image/png;base64,"
+RE_DATA_URI = re.compile(r"(data:image/png;base64,[A-Za-z0-9+/=]+)")
 ISO_DATE_LEN = len("YYYY-MM-DD")
 CASE_LABEL ={"pass": "Aman", "fail": "Bermasalah", "blocked": "Tidak bisa diuji"}
 BROWSERS = [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
@@ -38,12 +41,33 @@ def tanggal(iso):
         return "-"
 
 
-def img_data(path):
-    p = Path(path or "")
-    data = p.read_bytes() if p.is_file() else b""
-    if not data.startswith(PNG_MAGIC):  # hanya screenshot PNG yang ikut ke laporan
+def img_data(path, shots_dir):
+    """Data URI screenshot; hanya PNG di folder shots/ sesi yang ikut ke laporan."""
+    p = Path(path or "").resolve()
+    if Path(shots_dir).resolve() not in p.parents or not p.is_file():
         return ""
-    return "data:image/png;base64," + base64.b64encode(data).decode()
+    try:
+        data = p.read_bytes()
+    except OSError:
+        return ""
+    return DATA_URI_PREFIX + base64.b64encode(data).decode() if data.startswith(PNG_MAGIC) else ""
+
+
+def mask_html(sesi, html):
+    """Samarkan password (apa adanya dan bentuk ter-escape HTML) di teks laporan, tanpa menyentuh base64 gambar."""
+    pw = sesi.account().get("password", "")
+    hide = lambda text: mask_password(mask_password(text, pw), escape(pw))
+    return "".join(p if RE_DATA_URI.fullmatch(p) else hide(p) for p in RE_DATA_URI.split(html))
+
+
+def load_audit(sesi):
+    path = sesi.dir / "audit.json"
+    if not path.exists():
+        return []
+    try:
+        return json.loads(path.read_text("utf-8"))["issues"]
+    except (ValueError, KeyError, TypeError):
+        raise Gagal(f"audit.json rusak ({path}); jalankan ulang security_audit.py") from None
 
 
 def css_text(text):
@@ -113,14 +137,13 @@ def steps_html(steps):
 def render(sesi):
     s = dict(sesi.data)
     findings, cases = sesi.read_jsonl("findings.jsonl"), sesi.read_jsonl("cases.jsonl")
-    audit_path = sesi.dir / "audit.json"
-    audit = json.loads(audit_path.read_text("utf-8"))["issues"] if audit_path.exists() else []
+    audit = load_audit(sesi)
     progress = sesi.progress()
     s["_kategori"] = f"{sum(1 for p in progress.values() if p.get('selesai'))} selesai dari {len(progress)} dijalankan"
     s["_menit"] = sum(p.get("menit", 0) for p in progress.values())
     cards = [card((f["kode"], f["judul"], f["tingkat"], ["Temuan AI", f["kategori"], f"Layar: {f['layar']}"]),
                   [("Langkah Reproduksi", steps_html(f["langkah"])), ("Seharusnya", e(f["expected"])),
-                   ("Yang Terjadi", e(f["actual"]))], img_data(f.get("screenshot"))) for f in findings]
+                   ("Yang Terjadi", e(f["actual"]))], img_data(f.get("screenshot"), sesi.dir / "shots")) for f in findings]
     audit_cards = [card((f"S-{n:02d}", i["title"], i["severity"], ["Audit keamanan"]),
                         [("Bukti", e(i["evidence"])), ("Rekomendasi", e(i["recommendation"])),
                          ("Langkah Cek Ulang", steps_html(i["steps"]))], status=("status-open", "Terdeteksi otomatis"))
@@ -143,13 +166,15 @@ def browser():
 
 
 def print_pdf(exe, html_path, pdf_path):
-    with tempfile.TemporaryDirectory() as profile:
-        cmd = [exe, "--headless", "--disable-gpu", "--no-pdf-header-footer", f"--user-data-dir={profile}",
-               f"--print-to-pdf={pdf_path}", html_path.resolve().as_uri()]
-        try:
-            subprocess.run(cmd, capture_output=True, timeout=180)
-        except subprocess.TimeoutExpired:
-            pass  # PDF dicek di bawah; pesan Gagal menyarankan print manual dari HTML
+    profile = tempfile.mkdtemp(prefix="apk-edge-pdf-")
+    cmd = [exe, "--headless", "--disable-gpu", "--no-pdf-header-footer", f"--user-data-dir={profile}",
+           f"--print-to-pdf={pdf_path}", html_path.resolve().as_uri()]
+    try:
+        subprocess.run(cmd, capture_output=True, timeout=PDF_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        pass  # PDF dicek di bawah; pesan Gagal menyarankan print manual dari HTML
+    finally:
+        shutil.rmtree(profile, ignore_errors=True)  # Windows: browser bisa masih memegang file profil
     if not pdf_path.exists() or not pdf_path.read_bytes().startswith(PDF_MAGIC):
         raise Gagal(f"browser tidak menghasilkan PDF; buka {html_path} lalu Print > Save as PDF")
 
@@ -157,7 +182,8 @@ def print_pdf(exe, html_path, pdf_path):
 def nama_file(s):
     """Laporan-Pengujian-NJS-QC-v1.0.7-2026-12-10 (tanpa spasi agar mudah dikirim/diketik)."""
     app = re.sub(r"[^A-Za-z0-9]+", "-", s["app"]).strip("-") or "App"
-    versi = f"-v{s['versi']}" if s.get("versi") else ""
+    versi = re.sub(r"[^A-Za-z0-9.]+", "-", s.get("versi") or "").strip("-.")  # versionName APK: tanpa / \ : dll
+    versi = f"-v{versi}" if versi else ""
     tgl = (s.get("mulai") or now_wib().isoformat())[:ISO_DATE_LEN]
     return f"Laporan-Pengujian-{app}{versi}-{tgl}"
 
@@ -166,7 +192,7 @@ def cli(argv):
     p = argparse.ArgumentParser(prog="report.py")
     p.add_argument("--sesi")
     sesi = Sesi.aktif(p.parse_args(argv).sesi)
-    html = sesi.mask(render(sesi))
+    html = mask_html(sesi, render(sesi))
     out = Path(sesi.data.get("out_dir") or "hasil")
     out.mkdir(parents=True, exist_ok=True)
     html_path = out / f"{nama_file(sesi.data)}.html"

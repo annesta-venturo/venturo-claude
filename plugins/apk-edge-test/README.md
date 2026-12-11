@@ -72,7 +72,7 @@ python3 scripts/akun.py --paket to.njs.njs_qc --hapus
 
 ### 4. Tunggu dan biarkan HP
 
-Claude menjalankan kategori satu per satu (maks 15 menit per kategori, total ±1-2 jam untuk 7 kategori), lalu audit keamanan dan laporan. Selama tes, jangan pakai HP dan jangan cabut kabel: Claude menyalakan/mematikan mode pesawat, memutar layar, dan mencabut izin app. Setelah selesai, setelan HP (rotasi, WiFi/data, mode pesawat, layar tetap menyala, dialog crash) dan izin app dikembalikan seperti sebelum tes. Pakai kabel USB: lewat adb WiFi, uji putus jaringan ditolak karena mode pesawat akan memutus adb.
+Claude menjalankan kategori satu per satu (maks 15 menit per kategori, total ±1-2 jam untuk 7 kategori), lalu audit keamanan dan laporan. Selama tes, jangan pakai HP dan jangan cabut kabel: Claude menyalakan/mematikan mode pesawat, memutar layar, dan mencabut izin app. Setelah selesai, setelan HP (rotasi, WiFi/data, mode pesawat, layar tetap menyala, dialog crash) dikembalikan seperti sebelum sesi pertama di HP itu, dan izin yang dicabut saat uji diberikan lagi (juga di awal tiap kategori). Pakai kabel USB: lewat adb WiFi, uji putus jaringan ditolak karena mode pesawat akan memutus adb.
 
 Di akhir, Claude memberi path PDF di `./hasil/`, jumlah temuan per tingkat, dan 3 temuan terpenting.
 
@@ -80,7 +80,7 @@ Di akhir, Claude memberi path PDF di `./hasil/`, jumlah temuan per tingkat, dan 
 
 - Berhenti kapan saja: tekan **Esc**. Kembalikan setelan HP seperti sebelum tes: minta Claude "reset HP" (atau `python3 scripts/device.py reset`).
 - Lanjut: jalankan perintah yang sama dengan APK yang sama di hari yang sama. Kategori yang sudah selesai dilewati.
-- Tes ulang dari awal: hapus folder `~/.apk-edge-test/sesi/<package>-v<versi>-<tanggal>/`.
+- Tes ulang dari awal: hapus folder `~/.apk-edge-test/sesi/<package>-v<versi>-<staging|production>-<tanggal>/`.
 
 ### Masalah umum
 
@@ -104,7 +104,7 @@ hasil/
 
 Isi laporan: ringkasan, edge case per kategori, temuan + screenshot, audit keamanan. HTML berdiri sendiri (screenshot tertanam), bisa dibuka di browser mana pun.
 
-Data kerja Claude (log aksi, temuan mentah `findings.jsonl`/`cases.jsonl`/`audit.json`, screenshot) disimpan terpisah di `~/.apk-edge-test/sesi/<app>-<tanggal>/`, tidak perlu dibuka kecuali untuk debugging.
+Data kerja Claude (log aksi, temuan mentah `findings.jsonl`/`cases.jsonl`/`audit.json`, screenshot) disimpan terpisah di `~/.apk-edge-test/sesi/<package>-v<versi>-<staging|production>-<tanggal>/`, tidak perlu dibuka kecuali untuk debugging.
 
 ## Kategori edge case
 
@@ -124,9 +124,11 @@ Data kerja Claude (log aksi, temuan mentah `findings.jsonl`/`cases.jsonl`/`audit
 - Android saja; iOS belum.
 - Belum ada inspeksi trafik HTTPS (proxy/sertifikat).
 - Scan QR/kamera fisik tidak didukung: langkah itu dicatat `blocked`.
-- `adb input text` tidak bisa mengetik emoji/karakter non-ASCII.
+- `adb input text` tidak bisa mengetik emoji/karakter non-ASCII dan urutan `%s`; `ketik` menolaknya (case dicatat `blocked`).
 - APK production tanpa izin destruktif diuji baca-saja (tanpa kirim/simpan/hapus, monkey, kill).
-- Cek putus jaringan memakai ping 8.8.8.8; di jaringan yang memblok ICMP, HP bisa terbaca offline padahal masih online.
+- Uji putus jaringan butuh kabel USB (adb WiFi ikut putus) dan dianggap berhasil hanya bila radio HP mati dan ping 8.8.8.8 gagal; selain itu case dicatat `blocked`.
+- Screenshot tidak disamarkan; field password Android sudah tampil sebagai titik, tapi data pribadi lain di layar ikut masuk laporan. Pakai akun khusus testing.
+- Dua HP sekaligus: set `ANDROID_SERIAL` berbeda di tiap terminal; tiap HP punya sesi aktif sendiri.
 
 ## Pengembangan
 

@@ -22,6 +22,13 @@ def check_kategori(name):
         raise Gagal(f"kategori tidak dikenal: {name}. Pilihan: {', '.join(KATEGORI)}")
 
 
+def normal_hp(sesi):
+    """Jaringan nyala, potret, dan izin yang dicabut deny-permissions diberikan lagi."""
+    dev = sesi.device()
+    dev.reset_state()
+    sesi.grant_back(dev)
+
+
 def cmd_status(sesi, _):
     prog = sesi.progress()
     for k in KATEGORI:
@@ -40,7 +47,7 @@ def cmd_mulai(sesi, a):
     check_kategori(a.kategori)
     if a.kategori == "edge-destruktif":
         sesi.cek_destruktif("kategori edge-destruktif")
-    sesi.device().reset_state()  # tiap kategori mulai dari HP normal
+    normal_hp(sesi)  # tiap kategori mulai dari HP normal
     prog = sesi.progress()
     prog.setdefault(a.kategori, {})["mulai"] = time.time()
     prog[a.kategori].pop("selesai", None)
@@ -61,9 +68,17 @@ def cek_shot(sesi, shot):
     """--shot hanya PNG di folder shots/ sesi (file lain tidak boleh ikut ke laporan)."""
     path = Path(shot).resolve()
     shots = (sesi.dir / "shots").resolve()
-    if shots not in path.parents or not path.is_file() or not path.read_bytes().startswith(PNG_MAGIC):
+    if shots not in path.parents or not path.is_file() or not is_png(path):
         raise Gagal(f"--shot harus file PNG hasil `device.py layar` di {shots}")
     return path
+
+
+def is_png(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read(len(PNG_MAGIC)) == PNG_MAGIC
+    except OSError:
+        return False
 
 
 def cmd_temuan(sesi, a):
@@ -86,7 +101,7 @@ def cmd_temuan(sesi, a):
 
 def cmd_selesai(sesi, a):
     check_kategori(a.kategori)
-    sesi.device().reset_state()  # jaringan nyala, potret
+    normal_hp(sesi)
     prog = sesi.progress()
     p = prog.setdefault(a.kategori, {})
     p.update(selesai=time.time(), ringkasan=sesi.mask(a.ringkasan))

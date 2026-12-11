@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
@@ -34,12 +35,23 @@ class Report(unittest.TestCase):
     def test_css_dan_gambar_aman(self):
         self.assertEqual(report.css_text('A"b\'c\\d</style>'), "Abcd/style")
         with tempfile.TemporaryDirectory() as tmp:
-            key = Path(tmp) / "id_rsa"
+            shots = Path(tmp) / "shots"
+            shots.mkdir()
+            key = shots / "id_rsa"
             key.write_text("-----BEGIN PRIVATE KEY-----")
-            self.assertEqual(report.img_data(key), "")
-            png = Path(tmp) / "a.png"
+            self.assertEqual(report.img_data(key, shots), "")
+            luar = Path(tmp) / "luar.png"
+            luar.write_bytes(common.PNG_MAGIC + b"x")
+            self.assertEqual(report.img_data(luar, shots), "")
+            png = shots / "a.png"
             png.write_bytes(common.PNG_MAGIC + b"x")
-            self.assertTrue(report.img_data(png).startswith("data:image/png;base64,"))
+            self.assertTrue(report.img_data(png, shots).startswith("data:image/png;base64,"))
+
+    def test_mask_html_tidak_merusak_gambar(self):
+        sesi = mock.Mock()
+        sesi.account.return_value = {"password": "a&b"}
+        html = "pw a&b dan a&amp;b <img src=\"data:image/png;base64,QWEmYgab+/=\">"
+        self.assertEqual(report.mask_html(sesi, html), "pw *** dan *** <img src=\"data:image/png;base64,QWEmYgab+/=\">")
 
     def test_shot_hanya_dari_folder_sesi(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -58,6 +70,8 @@ class Report(unittest.TestCase):
     def test_nama_file(self):
         s = {"app": "NJS QC", "versi": "1.0.7", "mulai": "2026-12-10T09:00:00+07:00"}
         self.assertEqual(report.nama_file(s), "Laporan-Pengujian-NJS-QC-v1.0.7-2026-12-10")
+        s["versi"] = "1/../../x:y"
+        self.assertEqual(report.nama_file(s), "Laporan-Pengujian-NJS-QC-v1-..-..-x-y-2026-12-10")
 
 
 if __name__ == "__main__":

@@ -58,9 +58,28 @@ class DeviceParsing(unittest.TestCase):
                      "airplane-mode disable"):
             self.assertIn(want, cmd)
 
+    def test_restore_null_tidak_dinyalakan_paksa(self):
+        cmd = common.restore_cmd({"wifi_on": "null", "mobile_data": "null", "airplane_mode_on": "0"})
+        self.assertNotIn("svc wifi", cmd)
+        self.assertNotIn("svc data", cmd)
+        self.assertIn("airplane-mode disable", cmd)
+
+    def test_input_dan_argumen(self):
+        for bad in ("héllo", "emoji 😀", "50%s"):
+            with self.assertRaises(common.Gagal):
+                device.escape_input(bad)
+        self.assertEqual(destruct.clamp(None, destruct.MONKEY_EVENT), 200)
+        self.assertEqual(destruct.clamp(0, destruct.MONKEY_EVENT), 50)
+        self.assertEqual(destruct.clamp(9999, destruct.MONKEY_EVENT), 500)
+        with self.assertRaises(common.Gagal):
+            common.akun_path("../../x")
+        builds = [Path("bt/9.0.0/aapt"), Path("bt/34.0.0/aapt"), Path("bt/30.0.3/aapt")]
+        self.assertEqual(sorted(builds, key=common.version_key)[-1].parent.name, "34.0.0")
+
     def test_mask_password_tidak_merusak_teks(self):
         self.assertEqual(common.mask_password("pin 1234 di 12345", "1234"), "pin *** di 12345")
         self.assertEqual(common.mask_password("pw=Rahasia123,", "Rahasia123"), "pw=***,")
+        self.assertEqual(common.mask_password("xRahasia123y", "Rahasia123"), "x***y")  # panjang: tetap disamarkan
         self.assertEqual(common.mask_password("teks", ""), "teks")
 
     def test_production_baca_saja(self):
@@ -72,6 +91,19 @@ class DeviceParsing(unittest.TestCase):
         sesi.cek_destruktif("monkey")
         sesi.data = {"lingkungan": "staging"}
         sesi.cek_destruktif("monkey")
+        sesi.data = {}  # sesi lama tanpa keterangan lingkungan: fail-closed
+        with self.assertRaises(common.Gagal):
+            sesi.cek_destruktif("monkey")
+
+    def test_radio_dan_pointer(self):
+        self.assertTrue(common.radios_off(["1", "1", "1"]))  # wifi nyala tapi mode pesawat
+        self.assertTrue(common.radios_off(["0", "0", "0"]))  # Android < 11: svc wifi/data disable
+        self.assertFalse(common.radios_off(["1", "0", "0"]))
+        self.assertFalse(common.radios_off(["error"]))
+        with mock.patch.dict(os.environ, {"ANDROID_SERIAL": "192.168.1.5:5555"}):
+            self.assertEqual(common.pointer_path().name, ".sesi-aktif-192-168-1-5-5555")
+        with mock.patch.dict(os.environ, clear=True):
+            self.assertEqual(common.pointer_path().name, ".sesi-aktif")
 
     def test_wireless_serial(self):
         dev = common.Device.__new__(common.Device)
@@ -90,6 +122,12 @@ class DeviceParsing(unittest.TestCase):
     def test_akun_samar_dan_path(self):
         self.assertEqual(akun.samar("qa.njs@contoh.id"), "qa***@contoh.id")
         self.assertTrue(str(common.akun_path("a.b")).endswith("a.b.json"))
+
+    def test_akun_tidak_bisa_diketik_ditolak(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(akun, "akun_path", lambda pkg: Path(tmp) / f"{pkg}.json"):
+            for pw in ("rahasia😀", "a%sb"):
+                with self.assertRaises(common.Gagal):
+                    akun.simpan_akun("a.b", "qa@x.id", pw)
 
     def test_akun_file_baru_0600(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(akun, "akun_path", lambda pkg: Path(tmp) / f"{pkg}.json"):

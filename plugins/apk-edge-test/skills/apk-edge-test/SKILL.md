@@ -7,7 +7,7 @@ description: Use when the user runs /apk-edge-test:apk-edge-test <file.apk>, or 
 
 User cukup memberi file APK. Kamu (Claude) mengoperasikan app di HP Android lewat skrip, mencari bug lewat kondisi tak wajar (bukan happy path), mengaudit keamanan APK, lalu membuat laporan PDF.
 
-Skrip: `${CLAUDE_PLUGIN_ROOT}/scripts/` (dev checkout: dua tingkat di atas file ini). Kategori: `${CLAUDE_PLUGIN_ROOT}/charters/edge-*.md`. Di bawah, `S/device.py ...` berarti `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/device.py" ...` (Windows: `python` bila `python3` tidak ada); nama skrip tanpa `S/` di tabel juga begitu. Jalankan semua skrip dari folder kerja yang sama: laporan PDF + HTML ditulis ke `./hasil/`; data kerja (log, temuan, screenshot) ke `~/.apk-edge-test/sesi/<app>-<tanggal>/`. Jangan menulis file lain ke folder kerja user.
+Skrip: `${CLAUDE_PLUGIN_ROOT}/scripts/` (dev checkout: dua tingkat di atas file ini). Kategori: `${CLAUDE_PLUGIN_ROOT}/charters/edge-*.md`. Di bawah, `S/device.py ...` berarti `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/device.py" ...` (Windows: `python` bila `python3` tidak ada); nama skrip tanpa `S/` di tabel juga begitu. Jalankan semua skrip dari folder kerja yang sama: laporan PDF + HTML ditulis ke `./hasil/`; data kerja (log, temuan, screenshot) ke `~/.apk-edge-test/sesi/<package>-v<versi>-<staging|production>-<tanggal>/`. Jangan menulis file lain ke folder kerja user.
 
 ## Batasan (wajib)
 
@@ -34,7 +34,7 @@ Skrip: `${CLAUDE_PLUGIN_ROOT}/scripts/` (dev checkout: dua tingkat di atas file 
    - `GAGAL` lain (HP tidak tersambung, unauthorized, aapt tidak ada) → sampaikan pesannya ke user dan berhenti.
    - Output menyebut "Lanjutan sesi: kategori selesai = ..." → sesi hari ini dilanjutkan; lewati kategori itu.
 2. **Per kategori** (urut sesuai pilihan user):
-   1. `S/record.py mulai <kategori>` (HP direset: jaringan nyala, potret; batas 15 menit dihitung).
+   1. `S/record.py mulai <kategori>` (HP direset: jaringan nyala, potret, izin yang dicabut diberikan lagi; batas 15 menit dihitung).
    2. Baca `charters/<kategori>.md`.
    3. Loop: `S/device.py layar` → pilih edge case → aksi → `layar` lagi untuk melihat hasil. Login normal hanya untuk mencapai layar uji, bukan test case.
    4. Tiap edge case selesai: `S/record.py case <kategori> pass|fail|blocked "<kondisi tak wajar>" --catatan "<yang terlihat>"`. Judul menyebut kondisinya, mis. "Kirim form dengan nama 300 karakter".
@@ -44,7 +44,7 @@ Skrip: `${CLAUDE_PLUGIN_ROOT}/scripts/` (dev checkout: dua tingkat di atas file 
    8. Muncul `BATAS WAKTU` atau ±40 aksi → tutup: `S/record.py selesai <kategori> "<ringkasan 1-3 kalimat>"` (HP direset).
 3. **Audit keamanan.** Setelah kategori selesai (app masih terpasang, sudah login bila ada akun): `S/security_audit.py` → `audit.json`.
 4. **Laporan.** `S/report.py` → `./hasil/Laporan-Pengujian-<App>-v<versi>-<tanggal>.pdf` + `.html`. Beri user path PDF, jumlah temuan per tingkat, dan 3 temuan terpenting.
-5. **Akhir.** `S/device.py reset` (setelan HP dan izin app kembali seperti sebelum `setup`). Juga wajib saat user menghentikan sesi. Jangan uninstall app tanpa izin user.
+5. **Akhir.** `S/device.py reset` (setelan HP kembali seperti sebelum sesi pertama di HP ini; izin yang dicabut `deny-permissions` diberikan lagi). Juga wajib saat user menghentikan sesi. Jangan uninstall app tanpa izin user.
 
 ## Perintah
 
@@ -54,7 +54,7 @@ Skrip: `${CLAUDE_PLUGIN_ROOT}/scripts/` (dev checkout: dua tingkat di atas file 
 | `device.py tap #n` / `tap x y` | tap elemen nomor n dari `layar` terakhir / koordinat |
 | `device.py ketik "<teks>"` / `ketik --akun email\|password` | ketik ke field fokus (tap field dulu) |
 | `device.py hapus-teks`, `back`, `buka` | kosongkan field, tombol back, buka app |
-| `device.py reset` | akhir sesi: setelan HP + izin app dikembalikan seperti sebelum setup |
+| `device.py reset` | akhir sesi: setelan HP asli + izin yang dicabut dikembalikan |
 | `device.py swipe up\|down\|left\|right` | swipe terskala layar (`up` = scroll ke bawah) |
 | `device.py crash [--clear]` | crash/ANR/error Flutter di logcat |
 | `destruct.py network off\|on` | putus/sambung jaringan (mode pesawat, dicek benar-benar offline; ditolak di adb WiFi). Selalu `on` lagi. `GAGAL` → case `blocked` |
@@ -75,4 +75,4 @@ User menghentikan kamu (Esc) kapan saja. Sesi berikutnya: `device.py setup` deng
 
 - HP tanpa scan QR fisik: langkah yang butuh scan dicatat `blocked`, bukan bug.
 - Layar tanpa elemen terbaca (Flutter tanpa Semantics): baca screenshot, tap koordinat.
-- Teks di `ketik` diketik apa adanya lewat `adb input text` (karakter shell sudah di-escape; emoji/non-ASCII tidak didukung adb).
+- Teks di `ketik` diketik apa adanya lewat `adb input text` (karakter shell sudah di-escape). Emoji/non-ASCII dan `%s` ditolak skrip: catat case `blocked`.

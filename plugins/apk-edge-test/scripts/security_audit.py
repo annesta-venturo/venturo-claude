@@ -16,9 +16,10 @@ import struct
 import sys
 import zipfile
 import zlib
+from html import escape
 from pathlib import Path
 
-from common import PNG_MAGIC, Gagal, Sesi, aapt_path, main, now_wib, run
+from common import PNG_MAGIC, Gagal, Sesi, aapt_path, main, mask_password, now_wib, run
 
 # ---------- manifest ----------
 
@@ -31,9 +32,14 @@ IMPLICIT_EXPORT_SDK = 31  # sebelum Android 12, komponen ber-intent-filter otoma
 HEX_BASE = 16
 APP_ATTRS = {"debuggable": "debuggable", "allowBackup": "allowBackup", "usesCleartextTraffic": "cleartext"}
 LAUNCHER_NAMES = ("android.intent.action.MAIN", "android.intent.category.LAUNCHER")
+PERMISSION_ATTRS = ("permission", "readPermission", "writePermission")
+RESOURCE_REF = "resource"  # nilai atribut merujuk @bool/..., tidak bisa dipastikan dari manifest saja
 
 
 def attr_bool(raw):
+    """True/False dari nilai boolean aapt; RESOURCE_REF bila nilainya referensi resource (@bool/..)."""
+    if "=@" in raw or raw.startswith("@"):
+        return RESOURCE_REF
     m = RE_HEX.search(raw)
     return bool(m) and m.group(1) != "0"
 
@@ -52,10 +58,13 @@ def parse_manifest(xmltree):
         if e:
             element = e.group(1)
             if element in COMPONENTS:
-                cur = {"kind": element, "name": "", "permission": "", "exported": None, "filter": False, "launcher": False}
+                cur = {"kind": element, "name": "", "exported": None, "filter": False, "launcher": False,
+                       **{k: "" for k in PERMISSION_ATTRS}}
                 m["components"].append(cur)
             elif element == "intent-filter" and cur:
                 cur["filter"] = True
+            elif element == "queries":
+                cur = None  # <queries><intent> (template Flutter) bukan milik komponen terakhir
             continue
         a = RE_ATTR.match(line)
         if a:
@@ -74,7 +83,9 @@ def apply_attr(m, cur, element, name, raw):
 
 
 def apply_component_attr(cur, element, name, raw):
-    if element in COMPONENTS and name in ("name", "permission"):
+    if element in COMPONENTS and name == "name":
+        cur["name"] = attr_str(raw)
+    elif element in COMPONENTS and name in PERMISSION_ATTRS:
         cur[name] = attr_str(raw)
     elif element in COMPONENTS and name == "exported":
         cur["exported"] = attr_bool(raw)
@@ -82,11 +93,17 @@ def apply_component_attr(cur, element, name, raw):
         cur["launcher"] |= attr_str(raw) in LAUNCHER_NAMES
 
 
+def protected(c):
+    """Dilindungi permission; provider dengan readPermission saja masih bisa ditulis app lain (dan sebaliknya)."""
+    return bool(c["permission"] or (c["readPermission"] and c["writePermission"]))
+
+
 def open_components(m):
     out = []
     for c in m["components"]:
-        exported = c["exported"] is True or (c["exported"] is None and c["filter"] and m["targetSdk"] < IMPLICIT_EXPORT_SDK)
-        if exported and not c["permission"] and not c["launcher"]:
+        implicit = c["exported"] is None and c["filter"] and m["targetSdk"] < IMPLICIT_EXPORT_SDK
+        exported = c["exported"] in (True, RESOURCE_REF) or implicit  # nilai resource: anggap terbuka
+        if exported and not protected(c) and not c["launcher"]:
             out.append(c)
     return out
 
@@ -97,7 +114,13 @@ def issue(severity, title, evidence, recommendation, steps):
 
 def manifest_issues(m):
     out = []
-    if m["debuggable"]:
+    unresolved = [k for k in ("debuggable", "cleartext") if m[k] == RESOURCE_REF]
+    if unresolved:
+        out.append(issue("info", "Atribut keamanan manifest memakai nilai resource, tidak bisa dipastikan otomatis",
+                         "Nilai dari @bool/...: " + ", ".join(unresolved),
+                         "Pastikan nilai resource tersebut false di build rilis.",
+                         ["aapt dump resources app.apk", "Cari nilai bool yang dirujuk atribut tersebut"]))
+    if m["debuggable"] is True:
         out.append(issue("high", "APK bisa di-debug (android:debuggable=true)",
                          "Manifest: android:debuggable=true. Data app bisa dibaca dan diubah lewat adb run-as tanpa root.",
                          "Pastikan build rilis/produksi debuggable=false. Abaikan hanya bila APK ini sengaja build debug/profile untuk testing.",
@@ -107,7 +130,7 @@ def manifest_issues(m):
                          "allowBackup tidak diset false: data app (termasuk token login) bisa ikut backup/transfer device.",
                          'Set android:allowBackup="false" atau batasi isi backup dengan dataExtractionRules/fullBackupContent.',
                          ["Cek atribut android:allowBackup pada elemen application di manifest"]))
-    if m["cleartext"]:
+    if m["cleartext"] is True:
         out.append(issue("medium", "App mengizinkan koneksi HTTP tanpa enkripsi", "Manifest: android:usesCleartextTraffic=true.",
                          "Matikan cleartext traffic dan pakai HTTPS saja; bila perlu pengecualian, batasi per domain lewat networkSecurityConfig.",
                          ["Cek android:usesCleartextTraffic pada elemen application"]))
@@ -139,12 +162,16 @@ HTTP_IGNORED = ("android.com", "w3.org", "adobe.com", "xmlpull.org", "apache.org
                 "goo.gl", "g.co", "github.com", "openssl.org", "mozilla.org", "ietf.org", "whatwg.org", "semver.org",
                 "sourceforge.net", "caltech.edu", "attribution.com", "localhost")
 HTTP_LIB_DEFAULTS = {"http://10.0.2.2:8969"}  # Sentry Spotlight (sentry-android), ikut di semua app ber-Sentry
-RE_IPV4 =re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")
+RE_IPV4 = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")
+OCTET_MAX = 255
 SKIP_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".ttf", ".otf", ".mp3", ".ogg", ".wav", ".mp4"}
-MAX_ENTRY = 64 << 20
-MAX_TOTAL = 1 << 30  # zip bomb: total isi yang dibaca dibatasi 1 GB
+BYTES_PER_MB = 1 << 20
+MAX_ENTRY = 64 * BYTES_PER_MB
+MAX_TOTAL_MB = 1024  # zip bomb: total isi yang dibaca dibatasi 1 GB
+MAX_TOTAL = MAX_TOTAL_MB * BYTES_PER_MB
 MAX_PER_KIND = 5
 MASK_KEEP = 6
+ZIP_ERRORS = (zipfile.BadZipFile, RuntimeError, NotImplementedError, zlib.error, OSError, EOFError)
 
 
 def mask(value, kind):
@@ -152,13 +179,18 @@ def mask(value, kind):
     return value if kind == HTTP_KIND or len(value) <= MASK_KEEP else value[:MASK_KEEP] + "***"
 
 
+def valid_ipv4(host):
+    return bool(RE_IPV4.fullmatch(host)) and all(int(o) <= OCTET_MAX for o in host.split("."))
+
+
 def http_server(m):
     """'http://host[:port]' bila match mengarah ke server; None untuk namespace, dokumentasi, atau potongan string."""
     host = m.group(1).decode("latin-1").strip(".")
     labels = host.split(".")
-    if RE_IPV4.fullmatch(host):
+    if valid_ipv4(host):
         ok = not host.startswith(("127.", "0."))
     else:
+        # huruf besar = nama kelas/konstanta Java (javax.xml.XMLConstants), bukan host di kode app
         ok = (host.islower() and len(labels) >= 2 + (labels[0] == "www") and labels[-1].isalpha()
               and not any(host == d or host.endswith("." + d) for d in HTTP_IGNORED))
     url = "http://" + host + (m.group(2) or b"").decode()
@@ -166,35 +198,56 @@ def http_server(m):
 
 
 def find_secrets(name, data):
+    """Secret unik per jenis di satu file (maks MAX_PER_KIND); `raw` = nilai asli untuk dedup, tidak ditampilkan."""
     out = []
     for kind, sev, pat in SECRET_PATTERNS:
         if kind == HTTP_KIND and (name.endswith(".proto") or name.startswith("META-INF/")):
             continue  # lisensi/dokumentasi library, bukan kode app
-        n = 0
+        seen = set()
         for m in re.finditer(pat, data):
             v = http_server(m) if kind == HTTP_KIND else m.group(0).decode("latin-1")
-            if v is None:
+            if v is None or v in seen:
                 continue
-            out.append({"kind": kind, "severity": sev, "file": name, "value": mask(v, kind)})
-            n += 1
-            if n >= MAX_PER_KIND * 2:
+            seen.add(v)
+            out.append({"kind": kind, "severity": sev, "file": name, "value": mask(v, kind), "raw": v})
+            if len(seen) >= MAX_PER_KIND:
                 break
     return out
 
 
+def apk_entries(z):
+    """(nama, isi) entri APK yang perlu dicek; berhenti (None, None) bila total melebihi MAX_TOTAL."""
+    total = 0
+    for info in z.infolist():
+        if Path(info.filename).suffix.lower() in SKIP_EXT or info.file_size > MAX_ENTRY:
+            continue
+        total += info.file_size
+        if total > MAX_TOTAL:
+            yield None, None
+            return
+        yield info.filename, z.read(info)
+
+
 def scan_apk(apk):
-    found, total = {}, 0
-    with zipfile.ZipFile(apk) as z:
-        for info in z.infolist():
-            if Path(info.filename).suffix.lower() in SKIP_EXT or info.file_size > MAX_ENTRY:
-                continue
-            total += info.file_size
-            if total > MAX_TOTAL:
-                raise Gagal(f"isi APK lebih dari {MAX_TOTAL >> 20} MB setelah diekstrak; cek secret dilewati karena terlalu besar")
-            for s in find_secrets(info.filename, z.read(info)):
-                found[s["kind"] + s["value"]] = s
+    """(secret unik per jenis, terpotong?) dari isi APK."""
+    found, truncated = {}, False
+    try:
+        with zipfile.ZipFile(apk) as z:
+            for name, data in apk_entries(z):
+                if name is None:
+                    truncated = True
+                    break
+                for s in find_secrets(name, data):
+                    found.setdefault((s["kind"], s.pop("raw")), s)
+    except ZIP_ERRORS as e:
+        raise Gagal(f"APK tidak bisa dibaca sebagai zip ({e}); cek file APK") from None
+    return limit_per_kind(found), truncated
+
+
+def limit_per_kind(found):
     per_kind, out = {}, []
-    for s in sorted(found.values(), key=lambda s: s["kind"] + s["value"]):
+    for key in sorted(found):
+        s = found[key]
         if per_kind.get(s["kind"], 0) < MAX_PER_KIND:
             per_kind[s["kind"]] = per_kind.get(s["kind"], 0) + 1
             out.append(s)
@@ -222,12 +275,18 @@ RE_TOKEN = re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9
 DARK_LUMA = 8
 
 
+def has_password(text, password):
+    """Password ada di teks: aturan yang sama dengan masking (password pendek harus berdiri sendiri),
+    juga bentuk ter-escape XML/HTML seperti di shared_prefs (&amp; &lt; &quot; ...)."""
+    return bool(password) and any(mask_password(text, pw) != text for pw in {password, escape(password)})
+
+
 def storage_issues(prefs, password, readable):
     if not readable:
         return []
     steps = ["Login di app", "adb shell run-as <package> cat shared_prefs/*.xml"]
     out = []
-    if password and password in prefs:
+    if has_password(prefs, password):
         out.append(issue("high", "Password akun tersimpan polos di penyimpanan app",
                          "Password akun uji ditemukan apa adanya di shared_preferences (nilai tidak ditampilkan).",
                          "Jangan simpan password. Simpan token saja di penyimpanan terenkripsi (flutter_secure_storage / Android Keystore).", steps))
@@ -240,7 +299,7 @@ def storage_issues(prefs, password, readable):
 
 def log_issues(app_log, password):
     out = []
-    if password and password in app_log:
+    if has_password(app_log, password):
         out.append(issue("high", "Password akun tercetak di log HP", "Password akun uji muncul di logcat (nilai tidak ditampilkan).",
                          "Hapus print/log body request login; nonaktifkan logging request di build rilis.",
                          ["Login di app", "adb logcat -d, cari baris flutter/package app"]))
@@ -257,11 +316,12 @@ RE_LOG_PID = re.compile(r"^\w/[^(]*\(\s*(\d+)\)")  # format `logcat -v brief`: I
 
 def app_log_lines(logcat, pkg, running_pids=()):
     """Baris log milik app: menyebut package, atau baris flutter dari PID app (bukan app Flutter lain)."""
-    pids = set(running_pids) | set(re.findall(rf"Start proc (\d+):{re.escape(pkg)}\b", logcat))
+    pids = set(running_pids) | set(re.findall(rf"Start proc (\d+):{re.escape(pkg)}(?=[/:])", logcat))  # termasuk proses a.b:remote
+    own = re.compile(rf"(?<![\w.]){re.escape(pkg)}(?!\.?\w)")  # a.b dan "a.b.", bukan a.b.other
     out = []
     for line in logcat.splitlines():
         m = RE_LOG_PID.match(line)
-        if pkg in line or ("/flutter" in line and m and m.group(1) in pids):
+        if own.search(line) or ("/flutter" in line and m and m.group(1) in pids):
             out.append(line)
     return "\n".join(out)
 
@@ -285,6 +345,8 @@ def png_chunks(png):
         size, kind = CHUNK_HEAD.unpack(png[pos:pos + CHUNK_HEAD.size])
         start = pos + CHUNK_HEAD.size
         yield kind, png[start:start + size]
+        if kind == b"IEND":
+            return
         pos = start + size + CHUNK_CRC_LEN
 
 
@@ -326,6 +388,8 @@ def predict(ftype, a, b, c):
 
 
 def unfilter(raw, stride, h, bpp):
+    if len(raw) < h * (stride + 1):
+        raise ValueError("data gambar PNG terpotong")
     rows, prev, pos = [], bytearray(stride), 0
     for _ in range(h):
         ftype, line = raw[pos], bytearray(raw[pos + 1:pos + 1 + stride])
@@ -354,7 +418,13 @@ def screenshot_issues(png):
 
 def static_issues(apk):
     tree = run([aapt_path(), "dump", "xmltree", str(apk), "AndroidManifest.xml"]).decode("utf-8", "replace")
-    return manifest_issues(parse_manifest(tree)) + secret_issues(scan_apk(apk))
+    secrets, truncated = scan_apk(apk)
+    out = manifest_issues(parse_manifest(tree)) + secret_issues(secrets)
+    if truncated:
+        out.append(issue("info", f"Cek secret berhenti di {MAX_TOTAL_MB} MB isi APK",
+                         "Isi APK setelah diekstrak lebih besar dari batas; file sisanya tidak dicek.",
+                         "Cek manual file besar di APK (unzip) bila perlu.", ["unzip -l app.apk"]))
+    return out
 
 
 def runtime_issues(sesi):
@@ -381,11 +451,11 @@ def cli(argv):
         return
     sesi = Sesi.aktif()
     issues = static_issues(sesi.data["apk"]) + runtime_issues(sesi)
-    password = sesi.account().get("password")
     text = json.dumps({"waktu": now_wib().isoformat(timespec="seconds"), "issues": issues}, indent=2, ensure_ascii=False)
-    if password and password in text:  # sabuk pengaman: password tidak pernah ditulis
-        raise Gagal("password akun uji terdeteksi di hasil audit; audit.json tidak ditulis")
-    (sesi.dir / "audit.json").write_text(text, "utf-8")
+    pw = sesi.account().get("password", "")
+    for form in (pw, json.dumps(pw, ensure_ascii=False)[1:-1]):  # bentuk asli dan ter-escape JSON (" dan \\)
+        text = mask_password(text, form)
+    (sesi.dir / "audit.json").write_text(text, "utf-8")  # sabuk pengaman: password tidak pernah ditulis
     sesi.log(f"audit keamanan: {len(issues)} temuan")
     for i in issues:
         print(f"[{i['severity']}] {i['title']}")
