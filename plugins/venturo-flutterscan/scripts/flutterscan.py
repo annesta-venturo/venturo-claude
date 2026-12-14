@@ -451,6 +451,11 @@ def _selfcheck_cvss(facts: dict) -> None:
                                       "permissions": ["android.permission.WRITE_EXTERNAL_STORAGE"]}, {}, [], Fw)
         return [x["severity"] for x in Fw.items if x["category"] == "MSTG-STORAGE-2"]
     assert _we(29, 30) == ["info"] and _we(24, 36) == ["low"] and _we(29, 29) == ["low"], (_we(29, 30), _we(24, 36))
+    # FEI-97-2: kunci debug dari CN sertifikat APK, cocok persis (Lichess CN "Android" = bukan debug)
+    def _dbg(cns):
+        Fd = Findings(); apply_rules({"signer_cns": cns}, {}, [], Fd)
+        return [x["severity"] for x in Fd.items if "kunci debug" in x["title"]]
+    assert _dbg(["Android Debug"]) == ["high"] and _dbg(["Android"]) == [] and _dbg(None) == [], _dbg(["Android"])
     # laporan: critical tampil, skor CVSS tampil, aturan akses bersyarat jadi peringatan
     rep = build("c.apk", {**facts, "target_sdk": 26}, {"re_source": "strings"}, F)
     assert rep["summary"]["counts"]["critical"] >= 1 and rep["summary"]["score"] <= CRITICAL_SOFT_CAP, rep["summary"]

@@ -49,6 +49,10 @@ RULES: dict[str, tuple[str, str]] = {
     "JANUS": ("AV:N/AC:L/AT:P/PR:N/UI:A/VC:H/VI:H/VA:H",
               "APK palsu disebar lewat internet; hanya berhasil di Android 5-8 yang belum ditambal (AT:P) dan "
               "korban harus memasangnya sendiri (UI:A). Kode sisipan berjalan sebagai app asli."),
+    "DEBUG_SIGNED": ("AV:N/AC:H/AT:N/PR:N/UI:A/VC:H/VI:H/VA:H",
+                     "Kunci debug tersimpan tanpa perlindungan di laptop developer (password bawaan `android`); "
+                     "siapa pun yang mendapat file itu (AC:H) bisa membuat update palsu yang diterima HP sebagai app "
+                     "yang sama, lalu korban memasangnya (UI:A). Kode itu memegang seluruh data dan izin app."),
     "USER_CA": ("AV:A/AC:L/AT:P/PR:N/UI:A/VC:H/VI:H/VA:N",
                 "Penyerang di jalur jaringan yang sama (AV:A, AT:P) dan korban harus memasang sertifikatnya "
                 "(UI:A); setelah itu seluruh trafik HTTPS app terbaca dan bisa diubah."),

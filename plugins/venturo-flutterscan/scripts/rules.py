@@ -19,6 +19,7 @@ NOT_OBF_WHY = ("Severity low: nama paket/kelas Dart terbaca, jadi logika app & d
 # Batas versi Android dari dokumentasi resmi (developer.android.com):
 ADB_BACKUP_EXCLUDED_SDK = 31     # behavior-changes-12: di HP Android 12+, adb backup tak membawa data app targetSdk 31+
 SCOPED_STORAGE_MIN_SDK = 29      # Android 10: scoped storage diperkenalkan
+DEBUG_CERT_CN = "Android Debug"  # CN persis keystore debug SDK; "Android" saja (org Google) BUKAN debug
 SCOPED_STORAGE_TARGET_SDK = 30   # Android 11: scoped storage wajib, requestLegacyExternalStorage diabaikan
 
 
@@ -206,6 +207,21 @@ def apply_rules(facts: dict, re_facts: dict, secrets: list[dict], F: Findings) -
                   "Bukan critical: hanya berhasil di Android 5.0 sampai 8.0 yang belum ditambal, dan korban harus memasang APK palsu sendiri. "
                   "Bukan medium: begitu terpasang, kode sisipan berjalan sebagai app asli dengan seluruh data dan izinnya."),
               impact="APK bisa disisipi kode jahat tanpa merusak tanda tangannya (celah Janus), lalu dipasang ke korban seolah-olah aplikasi asli.")
+    if DEBUG_CERT_CN in (facts.get("signer_cns") or []):
+        F.add(A, "high", "confirmed", "MSTG-CODE-1", "APK di-sign dengan kunci debug, bukan kunci rilis",
+              "META-INF (sertifikat penanda tangan)", f'CN="{DEBUG_CERT_CN}" (sertifikat debug bawaan Android SDK)',
+              "Buat keystore rilis (keytool), set signingConfigs.release di android/app/build.gradle, lalu build ulang. "
+              "Simpan keystore + password di luar repo.", cwe="CWE-321", tags=["integrity"], cvss="DEBUG_SIGNED",
+              why=("Severity high: APK ditandatangani kunci debug yang dibuat otomatis oleh Android SDK di laptop "
+                   "developer, tersimpan tanpa perlindungan dengan password bawaan `android` (CVSS 7.5). "
+                   "Bukan critical: penyerang harus lebih dulu mendapat file keystore itu, dan korban harus memasang "
+                   "update palsunya. Bukan medium: begitu kunci didapat, update palsu diterima HP sebagai app yang sama "
+                   "dan mewarisi seluruh data serta izinnya. Dicek dari sertifikat APK, bukan dari build.gradle: "
+                   "konfigurasi gradle sering tak sama dengan APK yang benar-benar dirilis."),
+              impact="Siapa pun yang memegang file debug.keystore developer bisa menerbitkan versi palsu app ini yang "
+                     "terpasang sebagai update resmi (di luar Play Store) dan membaca seluruh data app. Play Store juga "
+                     "menolak APK berkunci debug, jadi ini tanda build yang belum siap rilis.",
+              detail="CN penanda tangan: " + ", ".join(facts.get("signer_cns") or []), highlight=[DEBUG_CERT_CN])
     nsc = facts.get("nsc") or {}
     if nsc.get("trust_user_ca"):
         F.add(A, "high", "confirmed", "MSTG-NETWORK-3", "App memercayai sertifikat yang dipasang pengguna (user CA)",

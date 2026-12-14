@@ -117,6 +117,16 @@ Isi `source-<repo>.json`:
   config Firebase, ...). `template: true` (mis. `.env.example`) biasanya aman, sebutkan saja.
 - `ships_in_apk` per item: `true` = ikut ke APK, bisa dibongkar siapa pun.
 - `gitleaks.ran=false` = tidak dicek, **bukan** bersih.
+- `config`: konfigurasi Android dari source (manifest, network_security_config, gradle),
+  dinilai dengan aturan + CVSS yang **sama** dengan scan APK. `findings[].location` = file
+  yang diperbaiki. `uncertain` = nilai yang baru ditentukan saat build (placeholder `${...}`)
+  atau tak terbaca (minSdk/targetSdk berupa ekspresi): sebut sebagai "perlu dicek di APK rilis",
+  jangan dianggap aman. `sdk.*_source` menjelaskan asal angka SDK; kalau dari "Flutter SDK di
+  PATH", sebut bahwa angkanya bisa beda dengan SDK yang dipakai build rilis.
+  `found=false` = manifest tidak ada, **bukan** bersih. Komponen/izin dari plugin baru
+  muncul di APK (manifest merger), jadi scan APK tetap perlu.
+  Kunci penanda tangan **tidak** dinilai dari gradle (signingConfig debug di gradle sering tak
+  sama dengan APK rilis); itu dicek mesin dari sertifikat APK.
 
 **Cara membaca `ships_in_apk`** (sudah dihitung script dari path + `assets:` pubspec):
 - `lib/**` dikompilasi ke `libapp.so`; file di `flutter: assets:` (mis. `.env` untuk
@@ -129,7 +139,7 @@ Isi `source-<repo>.json`:
 
 ## Langkah 2b: tinjauan repo (kalau ada repo-nya)
 
-Mesin baru memeriksa secret di repo. Sisanya kamu tinjau sendiri dengan **membaca** file,
+Mesin sudah memeriksa secret dan konfigurasi Android (`config`) di repo. Sisanya kamu tinjau sendiri dengan **membaca** file,
 dan semua hasilnya berlabel **Penilaian Claude**. Kalau APK juga di-scan, lewati butir yang
 sudah ditemukan mesin (jangan dobel), cukup petakan temuan mesin ke file:baris.
 
@@ -144,9 +154,8 @@ Batasan tinjauan:
 - Lewati folder hasil build dan dependensi (`build/`, `.dart_tool/`, `ios/Pods/`).
 
 Yang ditinjau:
-1. **Android:** `AndroidManifest.xml` (debuggable, usesCleartextTraffic, allowBackup,
-   exported tanpa permission), `network_security_config*.xml` (cleartext, user CA, pinning),
-   `build.gradle(.kts)` (minify/obfuscate rilis, signing memakai password tertulis).
+1. **Android:** manifest dan NSC sudah dinilai mesin (`config`), jangan diulang. Tinjau
+   `build.gradle(.kts)` saja: minify/obfuscate rilis dan password signing yang tertulis.
 2. **iOS** kalau ada: `Info.plist` (`NSAllowsArbitraryLoads` dan pengecualian ATS).
 3. **Library:** `pubspec.lock`. Sebut paket yang kamu **yakin** usang atau bermasalah.
    Tanpa database celah, jangan menebak nomor CVE; katakan "perlu dicek ke database celah".

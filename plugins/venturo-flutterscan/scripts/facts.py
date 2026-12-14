@@ -68,6 +68,17 @@ def parse_components(app, NS: str) -> dict:
             "exported_guard": exported_guard, "providers": providers, "deeplinks": deeplinks}
 
 
+def nsc_facts(nsc_xml: str) -> dict:
+    """network_security_config (teks XML, dari APK atau source) -> fakta. Fungsi murni."""
+    low = nsc_xml.lower()
+    return {"found": True,
+            "trust_user_ca": bool(re.search(r'<certificates[^>]*src="user"', nsc_xml)),
+            "cleartext_permitted": 'cleartexttrafficpermitted="true"' in low,
+            "cleartext_domains": _nsc_cleartext_domains(nsc_xml),
+            "pinning": "<pin-set" in low or "<pin " in low,
+            "raw": re.sub(r"\n\s*\n", "\n", nsc_xml).strip()}
+
+
 def apk_facts(apk_path: str) -> dict:
     from androguard.core.apk import APK
     a = APK(apk_path)
@@ -109,13 +120,7 @@ def apk_facts(apk_path: str) -> dict:
                 continue
             if "network-security-config" not in nsc_xml:
                 continue
-            nsc["found"] = True
-            low = nsc_xml.lower()
-            nsc["trust_user_ca"] = bool(re.search(r'<certificates[^>]*src="user"', nsc_xml))
-            nsc["cleartext_permitted"] = 'cleartexttrafficpermitted="true"' in low
-            nsc["cleartext_domains"] = _nsc_cleartext_domains(nsc_xml)
-            nsc["pinning"] = "<pin-set" in low or "<pin " in low
-            nsc["raw"] = re.sub(r"\n\s*\n", "\n", nsc_xml).strip()
+            nsc = nsc_facts(nsc_xml)
             break
     except Exception:
         pass
@@ -145,6 +150,8 @@ def apk_facts(apk_path: str) -> dict:
         "sig_v1": bool(a.is_signed_v1()),
         "sig_v2": bool(a.is_signed_v2()),
         "sig_v3": bool(a.is_signed_v3()),
+        # CN penanda tangan (v1/v2/v3); None = sertifikat tak terbaca -> aturan debug-key diam, bukan "aman"
+        "signer_cns": _safe(lambda: sorted({c.subject.native.get("common_name") or "" for c in a.get_certificates()})),
         "res_keys": res_keys,
         "nsc": nsc,
         "deeplinks": deeplinks,

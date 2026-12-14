@@ -280,6 +280,8 @@ def run_source(repo: Path, a: argparse.Namespace) -> int:
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
         print(f"scan source gagal: {e}", file=sys.stderr)
         return 2
+    import source_config
+    rep["config"] = source_config.scan(repo)   # manifest/NSC/gradle: aturan + CVSS sama dengan scan APK
     out = json.dumps(rep, indent=1, ensure_ascii=False)
     if a.stdout:
         sys.stdout.write(out + "\n")
@@ -297,6 +299,9 @@ def run_source(repo: Path, a: argparse.Namespace) -> int:
         else:
             status(f"  gitleaks dilewati: {gl['reason']}")
         status(f"  file kredensial ter-commit: {len(rep['credential_files'])}")
+        cfg = rep["config"]
+        status(f"  konfigurasi Android: {len(cfg['findings'])} temuan, {len(cfg['uncertain'])} tak pasti"
+               if cfg["found"] else f"  konfigurasi Android dilewati: {cfg['reason']}")
     return 0
 
 
@@ -335,6 +340,8 @@ def main() -> int:
         assert gitleaks_status(False, True)["ran"] is False, "--no-gitleaks harus ran=False"
         import source_scan
         source_scan._selfcheck(GITLEAKS)
+        import source_config
+        source_config._selfcheck()
         print("cli selfcheck OK")
         return doctor()
 
