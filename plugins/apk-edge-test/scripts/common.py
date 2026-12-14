@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 HASIL_DIR = Path("hasil")  # di folder kerja user: hanya laporan PDF + HTML
@@ -207,7 +208,8 @@ class Device:
 
 # (namespace, key) setelan HP yang diubah skrip apk-edge-test
 VALUE_SETTINGS = [("global", "stay_on_while_plugged_in"), ("global", "hide_error_dialogs"),
-                  ("system", "accelerometer_rotation"), ("system", "user_rotation")]
+                  ("system", "accelerometer_rotation"), ("system", "user_rotation"),
+                  ("secure", "enabled_input_methods"), ("secure", "default_input_method")]  # keyboard: `ketik` non-ASCII
 NETWORK_SETTINGS = [("global", "wifi_on"), ("global", "mobile_data"), ("global", "airplane_mode_on")]
 HP_SETTINGS = VALUE_SETTINGS + NETWORK_SETTINGS
 
@@ -224,7 +226,9 @@ def restore_cmd(orig):
     """Perintah shell untuk mengembalikan setelan HP ke nilai sebelum sesi."""
     cmds = []
     for ns, key in VALUE_SETTINGS:
-        v = orig.get(key, "null")
+        v = orig.get(key)
+        if v is None:  # snapshot lama tanpa key ini: biarkan, jangan dihapus
+            continue
         cmds.append(f"settings delete {ns} {key}" if v == "null" else f"settings put {ns} {key} {shlex.quote(v)}")
     # nilai null (mis. HP dual-SIM memakai mobile_data1/2) = tidak diketahui: biarkan, jangan dinyalakan paksa
     toggles = (("wifi_on", "svc wifi", "enable", "disable"), ("mobile_data", "svc data", "enable", "disable"),
@@ -289,6 +293,11 @@ def slug(text):
 
 
 # ---------- sesi hasil ----------
+
+def has_control(text):
+    """Karakter kontrol (baris baru, tab, ESC): tidak bisa diketik lewat adb maupun ADB Keyboard."""
+    return any(unicodedata.category(c) == "Cc" for c in text)
+
 
 def untypeable(text):
     """Alasan teks tidak bisa diketik `adb input text` dengan benar (adb tetap exit 0), atau ''."""

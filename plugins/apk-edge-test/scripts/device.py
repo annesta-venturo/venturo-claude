@@ -6,25 +6,33 @@ Pemakaian (dari folder kerja user; laporan ke ./hasil/, data kerja ke ~/.apk-edg
                    [--akun f.json] [--hapus-versi-lama]
   device.py layar [nama]                screenshot + daftar elemen UI
   device.py tap <x> <y> | tap <n>       tap koordinat / elemen nomor n dari `layar` (tanpa '#')
+  device.py tap-rekam <n> | <x> <y> [--detik 4] [--nama x]
+                                        tap lalu screenshot beruntun: tangkap dialog/toast yang hilang dalam 1-2 detik
   device.py ketik <teks> | ketik -- <-teks> | ketik --akun email|password
+                                        emoji/non-ASCII/'%s' lewat ADB Keyboard (keyboard HP dikembalikan sesudahnya)
+  device.py pasang-keyboard <ADBKeyboard.apk>   pasang ADB Keyboard (github.com/senzhk/ADBKeyBoard) untuk ketik non-ASCII
   device.py hapus-teks | back | buka
   device.py reset                       akhir sesi: setelan HP dan izin app dikembalikan seperti sebelum setup
   device.py swipe up|down|left|right | swipe <x1> <y1> <x2> <y2>
   device.py crash [--clear]             baris crash/ANR/error Flutter sejak clear terakhir
 """
 import argparse
+import base64
+import hashlib
 import json
 import os
 import re
 import shlex
 import struct
+import tempfile
 import xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
 
 from akun import samar
-from common import (HASIL_DIR, SESI_DIR, Device, Gagal, Sesi, aapt_path, hp_asli_path, main, now_wib,
-                    parse_badging, pick_device, pointer_path, run, slug, to_int, untypeable)
+import regresi
+from common import (HASIL_DIR, PNG_MAGIC, SESI_DIR, Device, Gagal, Sesi, aapt_path, has_control, hp_asli_path, main,
+                    now_wib, parse_badging, pick_device, pointer_path, run, slug, to_int, untypeable)
 
 LAUNCH_WAIT = 5  # detik tunggu app selesai membuka layar pertama
 CLEAR_KEYS = 500  # jumlah DEL pengosong field di Android < 13 (tanpa `input keycombination`)
@@ -36,6 +44,16 @@ SWIPE_COORDS = 4  # x1 y1 x2 y2
 ERROR_TAIL = 300  # karakter terakhir output adb yang ditampilkan saat install gagal
 STAY_ON_ALL_SOURCES = 7  # layar tetap menyala saat dicas lewat AC/USB/wireless
 KEY_MOVE_END, KEY_DEL, KEY_BACK, KEY_CTRL_LEFT, KEY_A = 123, 67, 4, 113, 29  # keycode Android
+REKAM_DIR_HP = "/sdcard/apk-edge-rekam"  # frame tap-rekam sementara di HP, dihapus setelah ditarik
+REKAM_DETIK = 4  # lama rekam default setelah tap
+REKAM_MAKS_DETIK = 15
+REKAM_TIMEOUT_EXTRA = 30  # detik tambahan untuk adb di atas lama rekam
+MIN_BEDA_UKURAN = 0.005  # frame disimpan bila ukuran PNG beda > 0,5% dari frame tersimpan terakhir (toast kecil ikut)
+ADB_IME_PKG = "com.android.adbkeyboard"
+ADB_IME = f"{ADB_IME_PKG}/.AdbIME"
+IME_WAIT = 1  # detik tunggu keyboard aktif sebelum broadcast teks
+KEYBOARD_INSTALL_TIMEOUT = 180  # detik
+IME_OK = "IME_OK"  # penanda dari HP: ADB Keyboard aktif dan teks terkirim
 DIRECTIONS = ("up", "down", "left", "right")
 RE_INSTALL_FAIL = re.compile(r"Failure \[[^\]]+\]|INSTALL_[A-Z_]+")
 NEED_UNINSTALL = ("INSTALL_FAILED_UPDATE_INCOMPATIBLE", "INSTALL_FAILED_VERSION_DOWNGRADE")
@@ -83,11 +101,14 @@ def simpan_hp_asli(dev):
     dalam mode uji (sesi sebelumnya belum `reset`); selain itu snapshot basi/rusak diganti setelan sekarang."""
     path = hp_asli_path(dev.serial)
     now = dev.snapshot_settings()
-    if baca_hp_asli(path) and now["stay_on_while_plugged_in"] == str(STAY_ON_ALL_SOURCES):
+    lama = baca_hp_asli(path)
+    if lama and now["stay_on_while_plugged_in"] == str(STAY_ON_ALL_SOURCES):
         waktu = datetime.fromtimestamp(path.stat().st_mtime)
         print(f"Catatan: HP masih dalam mode uji dari sesi sebelumnya; `reset` akan mengembalikan setelan asli "
               f"dari snapshot {waktu:%Y-%m-%d %H:%M}.")
-        return
+        now = {**now, **lama}  # snapshot versi lama tanpa key baru (keyboard): pakai nilai sekarang untuk key itu
+        if now == lama:
+            return
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(now), "utf-8")
@@ -162,6 +183,7 @@ def cmd_setup(a):
     done = [k for k, v in sesi.progress().items() if v.get("selesai")]
     if done:
         print(f"Lanjutan sesi: kategori selesai = {', '.join(done)}")
+    print(sesi.mask(regresi.catatan_setup(sesi)))
 
 
 # ---------- layar ----------
@@ -267,15 +289,78 @@ def act(sesi, label, shell_cmd):
     print(f"OK {sesi.mask(label)} | {sesi.alive_note(dev)}")
 
 
+def posisi_tap(sesi, pos):
+    if len(pos) == 1:  # `tap 3` atau `tap '#3'` (# tanpa kutip dibuang shell sebagai komentar)
+        return element_xy(sesi, pos[0])
+    if len(pos) == 2 and not pos[0].startswith("#"):
+        return tuple(to_int(v, "koordinat") for v in pos)
+    raise Gagal("pakai: tap n (elemen dari `layar`) atau tap x y")
+
+
 def cmd_tap(a):
     sesi = Sesi.aktif()
-    if len(a.pos) == 1:  # `tap 3` atau `tap '#3'` (# tanpa kutip dibuang shell sebagai komentar)
-        x, y = element_xy(sesi, a.pos[0])
-    elif len(a.pos) == 2 and not a.pos[0].startswith("#"):
-        x, y = (to_int(v, "koordinat") for v in a.pos)
-    else:
-        raise Gagal("pakai: tap n (elemen dari `layar`) atau tap x y")
+    x, y = posisi_tap(sesi, a.pos)
     act(sesi, f"tap {x},{y}", f"input tap {x} {y}")
+
+
+def rekam_cmd(x, y, detik):
+    """Satu perintah shell di HP: tap lalu screencap ke file secepat HP mampu (±0,3-1 detik per frame, tanpa
+    uiautomator dump dan tanpa kirim PNG lewat USB tiap frame) selama `detik`."""
+    d = REKAM_DIR_HP
+    return (f"rm -rf {d}; mkdir -p {d}; input tap {x} {y}; end=$(( $(date +%s) + {detik} )); i=0; "
+            f'while [ "$(date +%s)" -lt "$end" ]; do screencap -p {d}/f$(printf %03d $i).png || break; i=$((i+1)); done')
+
+
+def pilih_frame(sizes):
+    """Indeks frame yang disimpan: frame pertama, tiap frame yang ukurannya beda > MIN_BEDA_UKURAN dari frame
+    tersimpan terakhir (dialog/toast muncul atau hilang mengubah ukuran PNG), dan frame terakhir (keadaan akhir)."""
+    keep = []
+    for i, size in enumerate(sizes):
+        last = sizes[keep[-1]] if keep else 0
+        if not keep or abs(size - last) > MIN_BEDA_UKURAN * max(last, 1):
+            keep.append(i)
+    if sizes and keep[-1] != len(sizes) - 1:
+        keep.append(len(sizes) - 1)
+    return keep
+
+
+def tarik_frame(dev, sesi, nama):
+    """Tarik frame dari HP, simpan yang berbeda ke shots/<nama>-NN.png; frame di HP dihapus."""
+    with tempfile.TemporaryDirectory(prefix="apk-edge-rekam-") as tmp:
+        try:
+            dev.run("pull", f"{REKAM_DIR_HP}/.", tmp)
+        except Gagal:
+            pass  # folder kosong (screencap gagal/FLAG_SECURE): dilaporkan sebagai 0 frame
+        finally:
+            dev.shell(f"rm -rf {REKAM_DIR_HP}", check=False)
+        frames = sorted(p for p in Path(tmp).rglob("f*.png") if p.read_bytes().startswith(PNG_MAGIC))
+        for basi in sesi.shot_path(nama).parent.glob(f"{nama}-[0-9][0-9].png"):
+            basi.unlink()  # rekam ulang dengan nama sama: frame lama tidak ikut jadi bukti
+        out = []
+        for n, i in enumerate(pilih_frame([f.stat().st_size for f in frames]), 1):
+            dst = sesi.shot_path(f"{nama}-{n:02d}")
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(frames[i].read_bytes())
+            out.append(dst)
+    return out, len(frames)
+
+
+def cmd_tap_rekam(a):
+    sesi = Sesi.aktif()
+    x, y = posisi_tap(sesi, a.pos)
+    if not 1 <= a.detik <= REKAM_MAKS_DETIK:
+        raise Gagal(f"--detik harus 1-{REKAM_MAKS_DETIK}")
+    dev = sesi.device()
+    try:
+        dev.shell(rekam_cmd(x, y, a.detik), timeout=a.detik + REKAM_TIMEOUT_EXTRA)
+    except Gagal:
+        dev.shell(f"rm -rf {REKAM_DIR_HP}", check=False)  # frame (bisa berisi data layar) tidak tertinggal di HP
+        raise
+    shots, total = tarik_frame(dev, sesi, slug(a.nama or f"rekam-{now_wib():%H%M%S}"))
+    sesi.log(f"tap-rekam {x},{y} {a.detik} detik: {len(shots)} dari {total} frame")
+    lines = "".join(f"\n  {p}" for p in shots) or "\n  (tidak ada frame: screencap di HP gagal)"
+    print(f"OK tap {x},{y} lalu rekam {a.detik} detik: {len(shots)} frame berbeda dari {total} | {sesi.alive_note(dev)}"
+          f"{lines}\nPakai sebagai bukti: record.py temuan ... --shot <path>")
 
 
 def cmd_ketik(a):
@@ -289,7 +374,64 @@ def cmd_ketik(a):
         text, label = a.teks, f"ketik '{a.teks}'"  # bukan repr: backslash ganda lolos dari masking password
     if not text:
         raise Gagal("teks kosong")
-    act(sesi, label, f"input text {escape_input(text)}")
+    if perlu_ime(text):
+        ketik_ime(sesi, label, text)
+    else:
+        act(sesi, label, f"input text {escape_input(text)}")
+
+
+def perlu_ime(text):
+    """Emoji/non-ASCII dan urutan '%s' tidak bisa lewat `adb input text`; dikirim lewat ADB Keyboard."""
+    return not text.isascii() or "%s" in text
+
+
+def ketik_ime_cmd(text, kembali):
+    """Aktifkan ADB Keyboard, kirim teks (base64: aman dari quoting shell) hanya bila keyboard benar-benar aktif
+    (cetak IME_OK), lalu kembali ke keyboard `kembali`."""
+    b64 = base64.b64encode(text.encode("utf-8")).decode()
+    back = f"; ime set {shlex.quote(kembali)} >/dev/null" if kembali else ""
+    return (f"ime enable {ADB_IME} >/dev/null; ime set {ADB_IME} >/dev/null; sleep {IME_WAIT}; "
+            f'if [ "$(settings get secure default_input_method)" = "{ADB_IME}" ]; then '
+            f"am broadcast -a ADB_INPUT_B64 --es msg {b64} >/dev/null && echo {IME_OK}; fi{back}")
+
+
+def bisa_utf8(text):
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:  # surrogate tunggal dari argv berbyte rusak
+        return False
+    return True
+
+
+def ketik_ime(sesi, label, text):
+    if has_control(text) or not text.isprintable() and not bisa_utf8(text):
+        raise Gagal("teks berisi karakter kontrol/byte rusak: tidak bisa diketik; catat case ini blocked")
+    dev = sesi.device()
+    if f"package:{ADB_IME_PKG}" not in dev.shell(f"pm list packages {ADB_IME_PKG}", check=False).split():
+        raise Gagal("emoji/non-ASCII butuh ADB Keyboard di HP: unduh ADBKeyboard.apk dari "
+                    "github.com/senzhk/ADBKeyBoard/releases (tanya user dulu), lalu `device.py pasang-keyboard <apk>`. "
+                    "Tanpa itu catat case ini blocked")
+    asli = dev.shell("settings get secure default_input_method")
+    out = dev.shell(ketik_ime_cmd(text, "" if asli in ("null", ADB_IME) else asli))
+    if IME_OK not in out.split():
+        raise Gagal("ADB Keyboard tidak bisa diaktifkan (diblokir HP/kebijakan?); teks tidak terketik. Catat case ini blocked")
+    sesi.log(f"{label} (ADB Keyboard)")
+    print(f"OK {sesi.mask(label)} (ADB Keyboard) | {sesi.alive_note(dev)}")
+
+
+def cmd_pasang_keyboard(a):
+    """Pasang ADB Keyboard untuk `ketik` non-ASCII. Keyboard default HP dikembalikan tiap ketikan dan saat `reset`;
+    app ADB Keyboard tetap terpasang (hapus manual bila tidak dipakai lagi)."""
+    apk = Path(a.apk).resolve()
+    if not apk.is_file() or apk_info(apk)["package"] != ADB_IME_PKG:
+        raise Gagal(f"bukan APK ADB Keyboard ({ADB_IME_PKG}): {apk}")
+    sha = hashlib.sha256(apk.read_bytes()).hexdigest()
+    sesi = Sesi.aktif()
+    # -r ke ADB Keyboard yang sudah terpasang dengan penanda tangan lain ditolak Android (UPDATE_INCOMPATIBLE)
+    sesi.device().run("install", "-r", str(apk), timeout=KEYBOARD_INSTALL_TIMEOUT)
+    sesi.log(f"pasang ADB Keyboard sha256={sha}")
+    print(f"OK ADB Keyboard terpasang (sha256 {sha}; cocokkan dengan rilis resmi bila perlu); "
+          "`ketik` emoji/non-ASCII sekarang bisa dipakai")
 
 
 def hapus_teks_cmd():
@@ -415,10 +557,18 @@ def build_parser():
     s = sub.add_parser("tap")
     s.add_argument("pos", nargs="+")
     s.set_defaults(fn=cmd_tap)
+    s = sub.add_parser("tap-rekam")
+    s.add_argument("pos", nargs="+")
+    s.add_argument("--detik", type=int, default=REKAM_DETIK)
+    s.add_argument("--nama")
+    s.set_defaults(fn=cmd_tap_rekam)
     s = sub.add_parser("ketik")
     s.add_argument("teks", nargs="?")
     s.add_argument("--akun", choices=["email", "password"])
     s.set_defaults(fn=cmd_ketik)
+    s = sub.add_parser("pasang-keyboard")
+    s.add_argument("apk")
+    s.set_defaults(fn=cmd_pasang_keyboard)
     s = sub.add_parser("swipe")
     s.add_argument("args", nargs="+")
     s.set_defaults(fn=cmd_swipe)

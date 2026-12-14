@@ -1,4 +1,5 @@
 """Cek parsing device.py, destruct.py, common.py (tanpa HP): python -m unittest discover tests"""
+import base64
 import io
 import json
 import os
@@ -172,6 +173,94 @@ class DeviceParsing(unittest.TestCase):
         self.assertEqual(destruct.monkey_problems("// CRASH: a.b\n:Sending x\n"), ["// CRASH: a.b"])
         dump = "  android.permission.CAMERA: granted=true\n  android.permission.CAMERA: granted=true\n"
         self.assertEqual(destruct.granted_permissions(dump), ["android.permission.CAMERA"])
+
+
+class TapRekam(unittest.TestCase):
+    def test_pilih_frame_hanya_yang_berubah(self):
+        self.assertEqual(device.pilih_frame([1000, 1002, 1300, 1301, 1000, 1001]), [0, 2, 4, 5])
+        self.assertEqual(device.pilih_frame([1000, 1010, 1000]), [0, 1, 2])  # toast kecil (1%) tetap tersimpan
+        self.assertEqual(device.pilih_frame([]), [])
+        self.assertEqual(device.pilih_frame([0, 0, 50]), [0, 2])
+
+    def test_rekam_cmd_tap_dulu_lalu_screencap(self):
+        cmd = device.rekam_cmd(10, 20, 4)
+        self.assertLess(cmd.index("input tap 10 20"), cmd.index("screencap -p"))
+        self.assertIn("+ 4 ))", cmd)
+        self.assertNotIn("uiautomator", cmd)
+        a = device.build_parser().parse_args(["tap-rekam", "3", "--detik", "2", "--nama", "login"])
+        self.assertEqual((a.pos, a.detik, a.nama), (["3"], 2, "login"))
+
+    def test_tarik_frame_simpan_yang_berbeda(self):
+        def pull(*args, **_):
+            for i, size in enumerate((1000, 1001, 3000)):
+                (Path(args[-1]) / f"f{i:03d}.png").write_bytes(common.PNG_MAGIC + b"x" * size)
+            (Path(args[-1]) / "f999.png").write_bytes(b"bukan png")
+        with tempfile.TemporaryDirectory() as tmp:
+            sesi = common.Sesi.__new__(common.Sesi)
+            sesi.dir = Path(tmp)
+            dev = mock.Mock()
+            dev.run.side_effect = pull
+            basi = sesi.shot_path("login-05")
+            basi.parent.mkdir(parents=True)
+            basi.write_bytes(common.PNG_MAGIC)
+            shots, total = device.tarik_frame(dev, sesi, "login")
+            self.assertFalse(basi.exists())
+            self.assertEqual(([p.name for p in shots], total), (["login-01.png", "login-02.png"], 3))
+            dev.shell.assert_called_once()
+            self.assertTrue(all(p.read_bytes().startswith(common.PNG_MAGIC) for p in shots))
+
+
+class KetikNonAscii(unittest.TestCase):
+    def test_jalur_ime(self):
+        for teks in ("café", "😀", "مرحبا", "a\u200bb", "a%sb"):
+            self.assertTrue(device.perlu_ime(teks), teks)
+        self.assertFalse(device.perlu_ime("biasa 123"))
+        self.assertFalse(common.has_control("a\u200bb"))
+        self.assertTrue(common.has_control("a\nb"))
+
+    def test_ketik_ime_cmd(self):
+        cmd = device.ketik_ime_cmd("café 😀", "com.x/.Ime")
+        b64 = base64.b64encode("café 😀".encode()).decode()
+        self.assertIn(f"ADB_INPUT_B64 --es msg {b64}", cmd)
+        self.assertLess(cmd.index("ime set com.android.adbkeyboard/.AdbIME"), cmd.index("am broadcast"))
+        self.assertTrue(cmd.endswith("ime set com.x/.Ime >/dev/null"))
+        self.assertNotIn("; ime set com.x", device.ketik_ime_cmd("é", ""))
+
+    def test_ketik_ime_butuh_keyboard_dan_kembali(self):
+        sesi = mock.Mock()
+        dev = sesi.device.return_value
+        sesi.mask.side_effect = lambda t: t
+        dev.shell.side_effect = ["", "com.x/.Ime"]
+        with self.assertRaises(common.Gagal):
+            device.ketik_ime(sesi, "ketik", "é")
+        dev.shell.reset_mock()
+        dev.shell.side_effect = ["package:com.android.adbkeyboard", "com.x/.Ime", "IME_OK"]
+        with redirect_stdout(io.StringIO()):
+            device.ketik_ime(sesi, "ketik", "é")
+        self.assertTrue(dev.shell.call_args_list[2][0][0].endswith("ime set com.x/.Ime >/dev/null"))
+        dev.shell.side_effect = ["package:com.android.adbkeyboard", "com.x/.Ime", ""]  # IME diblokir: tidak terketik
+        with self.assertRaises(common.Gagal):
+            device.ketik_ime(sesi, "ketik", "é")
+        for bad in ("é\n", "a\udcff"):
+            with self.assertRaises(common.Gagal):
+                device.ketik_ime(sesi, "ketik", bad)
+
+    def test_restore_keyboard_dan_snapshot_lama(self):
+        cmd = common.restore_cmd({"default_input_method": "com.x/.Ime", "enabled_input_methods": "com.x/.Ime"})
+        self.assertIn("settings put secure default_input_method com.x/.Ime", cmd)
+        self.assertNotIn("delete", cmd)  # key yang tidak ada di snapshot lama tidak dihapus
+
+    def test_snapshot_lama_dilengkapi_keyboard(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "hp.json"
+            path.write_text(json.dumps({"stay_on_while_plugged_in": "0", "wifi_on": "1"}))
+            dev = mock.Mock(serial="x")
+            dev.snapshot_settings.return_value = {"stay_on_while_plugged_in": "7", "wifi_on": "0",
+                                                  "default_input_method": "com.x/.Ime"}
+            with mock.patch.object(device, "hp_asli_path", return_value=path), redirect_stdout(io.StringIO()):
+                device.simpan_hp_asli(dev)
+            self.assertEqual(json.loads(path.read_text()), {"stay_on_while_plugged_in": "0", "wifi_on": "1",
+                                                            "default_input_method": "com.x/.Ime"})
 
 
 if __name__ == "__main__":
