@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "Claude Code plugin marketplace by Venturo - Professional development tools and automation utilities",
-    "version": "1.0.17",
+    "version": "1.0.18",
     "pluginRoot": "./plugins"
   },
   "plugins": [
@@ -258,6 +258,37 @@
         "session-grading",
         "vibe-coding",
         "coaching"
+      ]
+    },
+    {
+      "name": "apk-edge-test",
+      "source": "./plugins/apk-edge-test",
+      "description": "Negative/destructive edge case test + audit keamanan (OWASP MASVS) untuk APK Android milik tim, langsung dari sesi Claude Code dengan HP tersambung USB. Claude memakai app lewat skrip adb (Python stdlib, tanpa server/MCP): 7 kategori edge case (input, interaksi, jaringan, navigasi, siklus, destruktif, keamanan), aksi destruktif (mode pesawat, kill, monkey, rotate, cabut izin), akun uji ditanyakan di terminal Claude (password disamarkan di log/laporan), temuan + screenshot di findings.jsonl, jeda/lanjut per kategori, audit manifest/secret/penyimpanan/log/FLAG_SECURE, dan laporan PDF lewat Edge/Chrome headless.",
+      "version": "0.1.0",
+      "author": {
+        "name": "Venturo",
+        "email": "dev@venturo.id"
+      },
+      "homepage": "https://github.com/venturo-id/venturo-claude/tree/production/plugins/apk-edge-test",
+      "repository": "https://github.com/venturo-id/venturo-claude",
+      "license": "MIT",
+      "keywords": [
+        "android",
+        "apk",
+        "qa",
+        "edge-case",
+        "negative-test",
+        "security",
+        "masvs",
+        "adb"
+      ],
+      "category": "testing",
+      "tags": [
+        "android",
+        "qa-engineer",
+        "edge-case",
+        "security-audit",
+        "adb"
       ]
     }
   ]

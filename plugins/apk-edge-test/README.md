@@ -1,0 +1,138 @@
+# apk-edge-test
+
+Plugin Claude Code untuk menguji APK Android milik tim: Claude memakai app di HP sungguhan dan mencari bug lewat kondisi tak wajar (negative/destructive test), mengaudit keamanan APK (OWASP MASVS), lalu membuat laporan PDF.
+
+Semua berjalan di sesi Claude Code milik user: tidak perlu server, database, maupun MCP server.
+
+## Syarat
+
+- Claude Code (langganan/akun yang dipakai tim).
+- HP Android dengan **USB debugging** aktif, tersambung USB, dialog "Izinkan USB debugging" sudah disetujui. Disarankan "Tetap terjaga saat diisi daya" (skrip juga menyalakannya).
+- Android SDK: `adb` (platform-tools) dan `aapt` (build-tools). Skrip mencari di PATH, `ANDROID_HOME`/`ANDROID_SDK_ROOT`, lalu lokasi default Android Studio. Lokasi lain: set env `AAPT`.
+- Python 3.9+ (stdlib saja, tanpa `pip install`).
+- Microsoft Edge atau Google Chrome untuk PDF. Tanpa browser, laporan tetap disimpan sebagai HTML.
+
+## Pasang
+
+Sekali saja, di Claude Code:
+
+```
+/plugin marketplace add venturo-id/venturo-claude
+/plugin install apk-edge-test@venturo-tools
+```
+
+Restart Claude Code setelah install. Update versi baru: `/plugin marketplace update venturo-tools`.
+
+Uji lokal tanpa marketplace (untuk pengembang plugin):
+
+```bash
+claude --plugin-dir /path/ke/apk-edge-test
+```
+
+## Cara pakai
+
+### 1. Siapkan HP
+
+1. Aktifkan **Opsi pengembang** (Setelan > Tentang ponsel > ketuk "Nomor build" 7x), lalu nyalakan **USB debugging**.
+2. Sambungkan HP ke laptop dengan kabel USB, setujui dialog "Izinkan USB debugging?" di HP (centang "Selalu izinkan").
+3. Cek dari terminal: `adb devices` harus menampilkan serial HP dengan status `device` (bukan `unauthorized`).
+4. Lebih dari satu HP tersambung: set `ANDROID_SERIAL=<serial>` sebelum menjalankan Claude Code.
+
+### 2. Jalankan tes
+
+1. Buka terminal di folder yang berisi APK (laporan ditulis ke `./hasil/` di folder ini), jalankan `claude`.
+2. Ketik:
+   ```
+   /apk-edge-test:apk-edge-test njs.apk
+   ```
+   Bisa juga dengan kalimat biasa, sekaligus memilih kategori atau layar:
+   - "tes edge case APK njs.apk"
+   - "tes njs.apk, kategori jaringan dan destruktif saja"
+   - "tes njs.apk, fokus di halaman Scan QR"
+3. Claude bertanya APK ini staging atau production. Untuk production, Claude juga bertanya apakah boleh menjalankan aksi destruktif (kirim/simpan/hapus, input acak). Kalau tidak diizinkan, tes berjalan baca-saja: aksi yang bisa membuat transaksi asli dicatat "Tidak bisa diuji". Kalau app production sudah terpasang di HP, Claude bertanya dulu sebelum menimpanya.
+4. Claude menginstall APK dan membuka app di HP. Bila HP sudah punya versi app yang tidak cocok (beda signature/versi lebih baru), Claude bertanya dulu sebelum menghapus versi lama (data app lama ikut terhapus).
+
+### 3. Isi akun uji
+
+Saat akun untuk app itu belum tersimpan, Claude bertanya di terminal:
+
+- **Pakai akun uji**: pilih "Other", ketik email dan password akun uji yang valid (staging atau production, sesuai APK) dengan format `email password`, mis. `qa.njs@contoh.id Rahasia123`.
+- **Tanpa login**: Claude hanya menguji layar login.
+
+Akun disimpan di `~/.apk-edge-test/akun/<package>.json` dan dipakai lagi di tes berikutnya tanpa ditanya. Password tidak ditulis di log, temuan, maupun laporan (diganti `***`). Pakai akun khusus testing, jangan akun pribadi.
+
+Ganti atau hapus akun:
+
+```bash
+printf '%s' '<password-baru>' | python3 scripts/akun.py --paket to.njs.njs_qc --email qa@contoh.id
+python3 scripts/akun.py --paket to.njs.njs_qc --hapus
+```
+
+(`scripts/` ada di folder plugin; atau minta saja ke Claude: "ganti akun uji njs".)
+
+### 4. Tunggu dan biarkan HP
+
+Claude menjalankan kategori satu per satu (maks 15 menit per kategori, total ±1-2 jam untuk 7 kategori), lalu audit keamanan dan laporan. Selama tes, jangan pakai HP dan jangan cabut kabel: Claude menyalakan/mematikan mode pesawat, memutar layar, dan mencabut izin app. Setelah selesai, setelan HP (rotasi, WiFi/data, mode pesawat, layar tetap menyala, dialog crash) dikembalikan seperti sebelum tes (snapshot diambil saat `setup`; bila sesi sebelumnya belum di-`reset`, snapshot lama itu yang dipakai dan `setup` mencetak tanggalnya), dan izin yang dicabut saat uji diberikan lagi (juga di awal tiap kategori). Pakai kabel USB: lewat adb WiFi, uji putus jaringan ditolak karena mode pesawat akan memutus adb.
+
+Di akhir, Claude memberi path PDF di `./hasil/`, jumlah temuan per tingkat, dan 3 temuan terpenting.
+
+### 5. Berhenti dan lanjut
+
+- Berhenti kapan saja: tekan **Esc**. Kembalikan setelan HP seperti sebelum tes: minta Claude "reset HP" (atau `python3 scripts/device.py reset`).
+- Lanjut: jalankan perintah yang sama dengan APK yang sama di hari yang sama. Kategori yang sudah selesai dilewati.
+- Tes ulang dari awal: hapus folder `~/.apk-edge-test/sesi/<package>-v<versi>-<staging|production>-<tanggal>/`.
+
+### Masalah umum
+
+| Pesan | Solusi |
+|---|---|
+| `GAGAL: tidak ada HP Android tersambung` | cek kabel (pakai kabel data), USB debugging, `adb devices` |
+| status `unauthorized` | buka kunci HP, setujui dialog USB debugging |
+| `aapt tidak ditemukan` | install Android SDK build-tools, atau set env `AAPT` ke path `aapt` |
+| Login ditolak app | akun salah/tidak aktif: Claude akan meminta akun baru |
+| Laporan hanya HTML | Edge/Chrome tidak ditemukan; set env `REPORT_PDF_BROWSER` ke path browser |
+
+## Hasil
+
+Di folder kerja, `./hasil/` hanya berisi laporan untuk dikirim ke user/klien:
+
+```
+hasil/
+  Laporan-Pengujian-NJS-QC-v1.0.7-Staging-2026-12-10.pdf
+  Laporan-Pengujian-NJS-QC-v1.0.7-Staging-2026-12-10.html
+```
+
+Isi laporan: kalimat kesimpulan, matriks hasil test case per kategori (Aman / Bermasalah / Tidak bisa diuji), info sesi, temuan app (T) dan audit keamanan (S) digabung urut tingkat dengan screenshot, lalu semua test case per kategori (ringkasan agen AI, langkah, seharusnya dan yang terjadi, hasil). Baris test case bermasalah tertaut ke kartu temuannya. Bila ada sesi sebelumnya untuk package yang sama (versi/HP/lingkungan boleh beda), laporan menambah bagian "Dibanding pengujian sebelumnya": tiap temuan diberi status Masih ada, Baru, Sudah diperbaiki, atau Tidak diuji ulang. HTML berdiri sendiri (screenshot tertanam), bisa dibuka di browser mana pun.
+
+Data kerja Claude (log aksi, temuan mentah `findings.jsonl`/`cases.jsonl`/`audit.json`, screenshot) disimpan terpisah di `~/.apk-edge-test/sesi/<package>-v<versi>-<staging|production>-<tanggal>/`, tidak perlu dibuka kecuali untuk debugging.
+
+## Kategori edge case
+
+`charters/`: edge-input, edge-interaksi, edge-jaringan, edge-navigasi, edge-siklus, edge-destruktif, edge-keamanan. Tambah kategori: buat `charters/edge-<nama>.md` dan daftarkan namanya di `KATEGORI` pada `scripts/record.py`.
+
+## Audit keamanan
+
+`scripts/security_audit.py` (bisa tanpa HP: `--statis app.apk`):
+
+- Manifest: `debuggable`, `allowBackup`, `usesCleartextTraffic`, komponen exported tanpa permission.
+- Secret tertanam di APK (private key, AWS, GitHub, Slack, JWT, Google API key, endpoint `http://`), nilai disamarkan.
+- `shared_prefs` (hanya bila APK debuggable) dan logcat app: password akun uji / JWT / Bearer tersimpan atau tercetak.
+- FLAG_SECURE: screenshot layar pertama tidak hitam.
+
+## Batasan
+
+- Android saja; iOS belum.
+- Belum ada inspeksi trafik HTTPS (proxy/sertifikat).
+- Scan QR/kamera fisik tidak didukung: langkah itu dicatat `blocked`.
+- Emoji/karakter non-ASCII dan urutan `%s` tidak bisa lewat `adb input text`; `ketik` mengirimnya lewat [ADB Keyboard](https://github.com/senzhk/ADBKeyBoard) (pasang sekali: `device.py pasang-keyboard ADBKeyboard.apk`). Keyboard HP dikembalikan setelah tiap ketikan dan saat `reset`. Tanpa ADB Keyboard, case seperti ini dicatat `blocked`. Baris baru/tab tetap tidak bisa diketik.
+- APK production tanpa izin destruktif diuji baca-saja. Skrip menolak monkey, kill, dan kategori edge-destruktif; larangan menekan Simpan/Kirim/Hapus adalah instruksi untuk Claude, bukan blok di kode (skrip tidak tahu arti tombol yang di-tap). Skrip juga tidak mendeteksi lingkungan APK: APK production yang dijawab "staging" diuji tanpa proteksi ini.
+- `hapus-teks` di Android < 13 menghapus maksimal 500 karakter (tanpa `input keycombination`).
+- Uji putus jaringan butuh kabel USB (adb WiFi ikut putus) dan dianggap berhasil hanya bila radio HP mati dan ping 8.8.8.8 gagal; selain itu case dicatat `blocked`.
+- Screenshot tidak disamarkan; field password Android sudah tampil sebagai titik, tapi data pribadi lain di layar ikut masuk laporan. Pakai akun khusus testing.
+- Dua HP sekaligus: set `ANDROID_SERIAL` berbeda di tiap terminal; tiap HP punya sesi aktif sendiri.
+
+## Pengembangan
+
+```bash
+python3 -m unittest discover tests
+```
