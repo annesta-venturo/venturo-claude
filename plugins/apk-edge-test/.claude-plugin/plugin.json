@@ -1,0 +1,11 @@
+{
+  "name": "apk-edge-test",
+  "version": "0.1.0",
+  "description": "Negative/destructive edge case test + audit keamanan (OWASP MASVS) untuk APK Android milik tim, langsung dari sesi Claude Code dengan HP tersambung USB. Skrip Python stdlib (adb/aapt), 7 kategori edge case, findings.jsonl, laporan PDF.",
+  "author": {
+    "name": "Venturo",
+    "email": "dev@venturo.id"
+  },
+  "license": "MIT",
+  "keywords": ["android", "apk", "qa", "edge-case", "negative-test", "security", "masvs", "adb"]
+}

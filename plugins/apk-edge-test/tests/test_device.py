@@ -1,0 +1,267 @@
+"""Cek parsing device.py, destruct.py, common.py (tanpa HP): python -m unittest discover tests"""
+import base64
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+
+import akun  # noqa: E402
+import common  # noqa: E402
+import destruct  # noqa: E402
+import device  # noqa: E402
+
+
+class DeviceParsing(unittest.TestCase):
+    def test_wm_size_prefers_override(self):
+        self.assertEqual(common.parse_wm_size("Physical size: 1080x2400\nOverride size: 720x1600"), (720, 1600))
+        self.assertEqual(common.parse_wm_size("Physical size: 1080x2460"), (1080, 2460))
+        with self.assertRaises(common.Gagal):
+            common.parse_wm_size("error")
+
+    def test_badging(self):
+        out = ("package: name='to.njs.njs_qc' versionCode='5' versionName='1.0.7'\napplication-label:'NJS QC'\n"
+               "launchable-activity: name='to.njs.njs_qc.MainActivity'  label=''\n")
+        self.assertEqual(common.parse_badging(out),
+                         {"package": "to.njs.njs_qc", "activity": "to.njs.njs_qc.MainActivity", "app": "NJS QC", "versi": "1.0.7"})
+        with self.assertRaises(common.Gagal):
+            common.parse_badging("bukan apk")
+
+    def test_devices_status(self):
+        rows = common.parse_devices("List of devices attached\n14670405BJ014312\tunauthorized\n\n")
+        self.assertEqual(rows, [("14670405BJ014312", "unauthorized")])
+
+    def test_escape_and_swipe(self):
+        self.assertEqual(device.escape_input("a b&c'"), "a%sb\\&c\\'")
+        for bad in ("x\nreboot", "a\tb"):
+            with self.assertRaises(common.Gagal):
+                device.escape_input(bad)
+        self.assertEqual(device.swipe_coords("up", 1000, 2000), (500, 1600, 500, 400))
+
+    def test_hapus_teks_select_all_lalu_cadangan_del(self):
+        cmd = device.hapus_teks_cmd()
+        self.assertIn("-ge 33 ]; then input keycombination 113 29; input keyevent 67; else", cmd)
+        self.assertEqual(cmd.split("input keyevent 123 ")[1].split(";")[0].split(), ["67"] * device.CLEAR_KEYS)
+
+    def test_ketik_teks_diawali_strip(self):
+        self.assertEqual(device.build_parser().parse_args(["ketik", "--", "-x"]).teks, "-x")
+
+    def test_snapshot_hp_asli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "hp-asli.json"
+            dev = mock.Mock(serial="s")
+            with mock.patch.object(device, "hp_asli_path", return_value=path):
+                path.write_text('{"stay_on_while_plugged_in": "0"')  # terpotong
+                self.assertIsNone(device.baca_hp_asli(path))
+                dev.snapshot_settings.return_value = {"stay_on_while_plugged_in": "2"}
+                device.simpan_hp_asli(dev)  # snapshot rusak diganti
+                self.assertEqual(device.baca_hp_asli(path), {"stay_on_while_plugged_in": "2"})
+                dev.snapshot_settings.return_value = {"stay_on_while_plugged_in": "7"}
+                with redirect_stdout(io.StringIO()):
+                    device.simpan_hp_asli(dev)  # HP masih mode uji: snapshot lama dipertahankan
+                self.assertEqual(device.baca_hp_asli(path), {"stay_on_while_plugged_in": "2"})
+                dev.snapshot_settings.return_value = {"stay_on_while_plugged_in": "1"}
+                device.simpan_hp_asli(dev)  # sudah normal lagi (diubah user): snapshot basi diganti
+                self.assertEqual(device.baca_hp_asli(path), {"stay_on_while_plugged_in": "1"})
+
+    def test_nama_aneh_ditolak(self):
+        with self.assertRaises(common.Gagal):
+            common.parse_badging("package: name='a.b;reboot'\n")
+        out = "package: name='a.b'\nlaunchable-activity: name='a.b.Main$Inner'  label=''\n"
+        self.assertEqual(common.parse_badging(out)["activity"], "a.b.Main$Inner")
+        with self.assertRaises(common.Gagal):
+            common.to_int("abc", "detik")
+
+    def test_restore_setelan_hp(self):
+        orig = {"stay_on_while_plugged_in": "0", "hide_error_dialogs": "null", "accelerometer_rotation": "1",
+                "user_rotation": "0", "wifi_on": "1", "mobile_data": "0", "airplane_mode_on": "0"}
+        cmd = common.restore_cmd(orig)
+        for want in ("settings put global stay_on_while_plugged_in 0", "settings delete global hide_error_dialogs",
+                     "settings put system accelerometer_rotation 1", "svc wifi enable", "svc data disable",
+                     "airplane-mode disable"):
+            self.assertIn(want, cmd)
+
+    def test_restore_null_tidak_dinyalakan_paksa(self):
+        cmd = common.restore_cmd({"wifi_on": "null", "mobile_data": "null", "airplane_mode_on": "0"})
+        self.assertNotIn("svc wifi", cmd)
+        self.assertNotIn("svc data", cmd)
+        self.assertIn("airplane-mode disable", cmd)
+
+    def test_input_dan_argumen(self):
+        for bad in ("héllo", "emoji 😀", "50%s"):
+            with self.assertRaises(common.Gagal):
+                device.escape_input(bad)
+        self.assertEqual(destruct.clamp(None, destruct.MONKEY_EVENT), 200)
+        self.assertEqual(destruct.clamp(0, destruct.MONKEY_EVENT), 50)
+        self.assertEqual(destruct.clamp(9999, destruct.MONKEY_EVENT), 500)
+        with self.assertRaises(common.Gagal):
+            common.akun_path("../../x")
+        builds = [Path("bt/9.0.0/aapt"), Path("bt/34.0.0/aapt"), Path("bt/30.0.3/aapt")]
+        self.assertEqual(sorted(builds, key=common.version_key)[-1].parent.name, "34.0.0")
+
+    def test_mask_password_tidak_merusak_teks(self):
+        self.assertEqual(common.mask_password("pin 1234 di 12345", "1234"), "pin *** di 12345")
+        self.assertEqual(common.mask_password("pw=Rahasia123,", "Rahasia123"), "pw=***,")
+        self.assertEqual(common.mask_password("xRahasia123y", "Rahasia123"), "x***y")  # panjang: tetap disamarkan
+        self.assertEqual(common.mask_password("teks", ""), "teks")
+
+    def test_production_baca_saja(self):
+        sesi = common.Sesi.__new__(common.Sesi)
+        sesi.data = {"lingkungan": "production"}
+        with self.assertRaises(common.Gagal):
+            sesi.cek_destruktif("monkey")
+        sesi.data["izin_destruktif"] = True
+        sesi.cek_destruktif("monkey")
+        sesi.data = {"lingkungan": "staging"}
+        sesi.cek_destruktif("monkey")
+        sesi.data = {}  # sesi lama tanpa keterangan lingkungan: fail-closed
+        with self.assertRaises(common.Gagal):
+            sesi.cek_destruktif("monkey")
+
+    def test_radio_dan_pointer(self):
+        self.assertTrue(common.radios_off(["1", "1", "1"]))  # wifi nyala tapi mode pesawat
+        self.assertTrue(common.radios_off(["0", "0", "0"]))  # Android < 11: svc wifi/data disable
+        self.assertFalse(common.radios_off(["1", "0", "0"]))
+        self.assertFalse(common.radios_off(["error"]))
+        with mock.patch.dict(os.environ, {"ANDROID_SERIAL": "192.168.1.5:5555"}):
+            self.assertEqual(common.pointer_path().name, ".sesi-aktif-192-168-1-5-5555")
+        with mock.patch.dict(os.environ, clear=True):
+            self.assertEqual(common.pointer_path().name, ".sesi-aktif")
+
+    def test_wireless_serial(self):
+        dev = common.Device.__new__(common.Device)
+        for serial, want in (("14670405BJ014312", False), ("192.168.1.5:5555", True),
+                             ("adb-1467-x._adb-tls-connect._tcp", True)):
+            dev.serial = serial
+            self.assertEqual(dev.wireless, want)
+
+    def test_hierarchy_hides_password(self):
+        xml = ('<hierarchy><node class="android.widget.EditText" text="Rahasia1" password="true" '
+               'clickable="true" bounds="[0,0][100,50]"/><node class="android.view.View" text="" bounds="[0,0][9,9]"/></hierarchy>')
+        els = device.parse_hierarchy(xml)
+        self.assertEqual(len(els), 1)
+        self.assertNotIn("Rahasia1", device.summary(els))
+
+    def test_akun_samar_dan_path(self):
+        self.assertEqual(akun.samar("qa.njs@contoh.id"), "qa***@contoh.id")
+        self.assertTrue(str(common.akun_path("a.b")).endswith("a.b.json"))
+
+    def test_akun_tidak_bisa_diketik_ditolak(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(akun, "akun_path", lambda pkg: Path(tmp) / f"{pkg}.json"):
+            for pw in ("rahasia😀", "a%sb"):
+                with self.assertRaises(common.Gagal):
+                    akun.simpan_akun("a.b", "qa@x.id", pw)
+
+    def test_akun_file_baru_0600(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(akun, "akun_path", lambda pkg: Path(tmp) / f"{pkg}.json"):
+            path = akun.simpan_akun("a.b", "qa@x.id", "lama")
+            path = akun.simpan_akun("a.b", "qa@x.id", "Rahasia123\n")
+            self.assertEqual(json.loads(path.read_text("utf-8"))["password"], "Rahasia123")
+            if os.name == "posix":
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_crash_and_monkey(self):
+        log = ("E/AndroidRuntime: FATAL EXCEPTION: main\nE/AndroidRuntime: Process: a.b, PID: 1\n"
+               "E/ActivityManager: ANR in a.b\nI/flutter: [ERROR] Unhandled Exception: x\nI/Other: ok\n")
+        self.assertEqual(len(device.filter_crash(log, "a.b")), 4)
+        self.assertEqual(destruct.monkey_problems("// CRASH: a.b\n:Sending x\n"), ["// CRASH: a.b"])
+        dump = "  android.permission.CAMERA: granted=true\n  android.permission.CAMERA: granted=true\n"
+        self.assertEqual(destruct.granted_permissions(dump), ["android.permission.CAMERA"])
+
+
+class TapRekam(unittest.TestCase):
+    def test_pilih_frame_hanya_yang_berubah(self):
+        self.assertEqual(device.pilih_frame([1000, 1002, 1300, 1301, 1000, 1001]), [0, 2, 4, 5])
+        self.assertEqual(device.pilih_frame([1000, 1010, 1000]), [0, 1, 2])  # toast kecil (1%) tetap tersimpan
+        self.assertEqual(device.pilih_frame([]), [])
+        self.assertEqual(device.pilih_frame([0, 0, 50]), [0, 2])
+
+    def test_rekam_cmd_tap_dulu_lalu_screencap(self):
+        cmd = device.rekam_cmd(10, 20, 4)
+        self.assertLess(cmd.index("input tap 10 20"), cmd.index("screencap -p"))
+        self.assertIn("+ 4 ))", cmd)
+        self.assertNotIn("uiautomator", cmd)
+        a = device.build_parser().parse_args(["tap-rekam", "3", "--detik", "2", "--nama", "login"])
+        self.assertEqual((a.pos, a.detik, a.nama), (["3"], 2, "login"))
+
+    def test_tarik_frame_simpan_yang_berbeda(self):
+        def pull(*args, **_):
+            for i, size in enumerate((1000, 1001, 3000)):
+                (Path(args[-1]) / f"f{i:03d}.png").write_bytes(common.PNG_MAGIC + b"x" * size)
+            (Path(args[-1]) / "f999.png").write_bytes(b"bukan png")
+        with tempfile.TemporaryDirectory() as tmp:
+            sesi = common.Sesi.__new__(common.Sesi)
+            sesi.dir = Path(tmp)
+            dev = mock.Mock()
+            dev.run.side_effect = pull
+            basi = sesi.shot_path("login-05")
+            basi.parent.mkdir(parents=True)
+            basi.write_bytes(common.PNG_MAGIC)
+            shots, total = device.tarik_frame(dev, sesi, "login")
+            self.assertFalse(basi.exists())
+            self.assertEqual(([p.name for p in shots], total), (["login-01.png", "login-02.png"], 3))
+            dev.shell.assert_called_once()
+            self.assertTrue(all(p.read_bytes().startswith(common.PNG_MAGIC) for p in shots))
+
+
+class KetikNonAscii(unittest.TestCase):
+    def test_jalur_ime(self):
+        for teks in ("café", "😀", "مرحبا", "a\u200bb", "a%sb"):
+            self.assertTrue(device.perlu_ime(teks), teks)
+        self.assertFalse(device.perlu_ime("biasa 123"))
+        self.assertFalse(common.has_control("a\u200bb"))
+        self.assertTrue(common.has_control("a\nb"))
+
+    def test_ketik_ime_cmd(self):
+        cmd = device.ketik_ime_cmd("café 😀", "com.x/.Ime")
+        b64 = base64.b64encode("café 😀".encode()).decode()
+        self.assertIn(f"ADB_INPUT_B64 --es msg {b64}", cmd)
+        self.assertLess(cmd.index("ime set com.android.adbkeyboard/.AdbIME"), cmd.index("am broadcast"))
+        self.assertTrue(cmd.endswith("ime set com.x/.Ime >/dev/null"))
+        self.assertNotIn("; ime set com.x", device.ketik_ime_cmd("é", ""))
+
+    def test_ketik_ime_butuh_keyboard_dan_kembali(self):
+        sesi = mock.Mock()
+        dev = sesi.device.return_value
+        sesi.mask.side_effect = lambda t: t
+        dev.shell.side_effect = ["", "com.x/.Ime"]
+        with self.assertRaises(common.Gagal):
+            device.ketik_ime(sesi, "ketik", "é")
+        dev.shell.reset_mock()
+        dev.shell.side_effect = ["package:com.android.adbkeyboard", "com.x/.Ime", "IME_OK"]
+        with redirect_stdout(io.StringIO()):
+            device.ketik_ime(sesi, "ketik", "é")
+        self.assertTrue(dev.shell.call_args_list[2][0][0].endswith("ime set com.x/.Ime >/dev/null"))
+        dev.shell.side_effect = ["package:com.android.adbkeyboard", "com.x/.Ime", ""]  # IME diblokir: tidak terketik
+        with self.assertRaises(common.Gagal):
+            device.ketik_ime(sesi, "ketik", "é")
+        for bad in ("é\n", "a\udcff"):
+            with self.assertRaises(common.Gagal):
+                device.ketik_ime(sesi, "ketik", bad)
+
+    def test_restore_keyboard_dan_snapshot_lama(self):
+        cmd = common.restore_cmd({"default_input_method": "com.x/.Ime", "enabled_input_methods": "com.x/.Ime"})
+        self.assertIn("settings put secure default_input_method com.x/.Ime", cmd)
+        self.assertNotIn("delete", cmd)  # key yang tidak ada di snapshot lama tidak dihapus
+
+    def test_snapshot_lama_dilengkapi_keyboard(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "hp.json"
+            path.write_text(json.dumps({"stay_on_while_plugged_in": "0", "wifi_on": "1"}))
+            dev = mock.Mock(serial="x")
+            dev.snapshot_settings.return_value = {"stay_on_while_plugged_in": "7", "wifi_on": "0",
+                                                  "default_input_method": "com.x/.Ime"}
+            with mock.patch.object(device, "hp_asli_path", return_value=path), redirect_stdout(io.StringIO()):
+                device.simpan_hp_asli(dev)
+            self.assertEqual(json.loads(path.read_text()), {"stay_on_while_plugged_in": "0", "wifi_on": "1",
+                                                            "default_input_method": "com.x/.Ime"})
+
+
+if __name__ == "__main__":
+    unittest.main()
