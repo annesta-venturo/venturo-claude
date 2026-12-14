@@ -17,6 +17,7 @@ from __future__ import annotations
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -123,7 +124,8 @@ def _report(summary: ScanSummary) -> dict:
               for s in SEV_PENALTY}
     meta = summary.metadata or {}
     min_os = meta.get("MinimumOSVersion")
-    hosts = [h.split("//", 1)[-1].split("/", 1)[0] for h in summary.discovered_urls[:12]]
+    # hostname dari urlparse: userinfo (mis. key DSN Sentry di depan @) tak ikut jadi "host"
+    hosts = sorted({urlparse(u).hostname for u in summary.discovered_urls} - {None})
     return {
         "tool": "flutterscan", "schema": "0.1-ios",
         "target": {
@@ -142,9 +144,21 @@ def _report(summary: ScanSummary) -> dict:
         "summary": {"score": score, "in_scope": in_scope, "counts": counts,
                     "good": 0, "rasp": False, "rasp_signals": []},
         # host backend saja; jalur sengaja tak ditulis (searah laporan APK: jangan jadi peta serangan)
-        "endpoints": {"hosts": sorted(set(h for h in hosts if h)), "path_count": 0},
+        "endpoints": {"hosts": hosts, "path_count": 0},
         "findings": F.items,
+        "scan_meta": {"gitleaks": _gitleaks_status(summary)},
     }
+
+
+def _gitleaks_status(summary: ScanSummary) -> dict:
+    """Status JUJUR gitleaks (format sama dgn scan APK): tak jalan != 0 secret. Tak diminta =
+    tak ada aset teks di IPA untuk dipindai."""
+    if "gitleaks" in summary.tools_used:
+        return {"requested": True, "ran": True, "reason": None}
+    if "gitleaks" in summary.tools_missing:
+        return {"requested": True, "ran": False,
+                "reason": "gitleaks tak ditemukan atau gagal; pasang gitleaks atau set FLUTTERSCAN_GITLEAKS"}
+    return {"requested": False, "ran": False, "reason": "tak ada aset teks di IPA untuk dipindai"}
 
 
 def scan(ipa_path: Path | str) -> dict:
@@ -220,6 +234,17 @@ def _selfcheck() -> None:
     assert "Kode Dart tidak terbaca" not in page and "Pindai APK build rilis" not in page, "catatan Android jangan muncul"
     assert "NSAllowsArbitraryLoads" in page and "Universal Links" in page
     assert "/v1/login" not in _json.dumps(rep["endpoints"]), "jalur API jangan bocor (host saja)"
+    assert rep["endpoints"]["hosts"] == ["api.contoh.id"], rep["endpoints"]
+    # host dari URL ber-userinfo (DSN Sentry): potongan key tak boleh jadi host
+    sd = ScanSummary(platform="ios", target_path="d.ipa", is_flutter=True,
+                     discovered_urls=["https://abcd...1234@o1.ingest.sentry.io/42"])
+    assert _report(sd)["endpoints"]["hosts"] == ["o1.ingest.sentry.io"], _report(sd)["endpoints"]
+    # gitleaks tak jalan -> laporan WAJIB bilang (bukan diam = terbaca aman)
+    sg = ScanSummary(platform="ios", target_path="g.ipa", is_flutter=True, tools_missing=["gitleaks"])
+    rg = _report(sg)
+    assert rg["scan_meta"]["gitleaks"]["ran"] is False and "Scan secret TIDAK dijalankan" in rnd.render(rg)
+    assert _report(ScanSummary(platform="ios", target_path="o.ipa", tools_used=["gitleaks"]))[
+        "scan_meta"]["gitleaks"]["ran"] is True
 
     # IPA bukan Flutter → di luar cakupan (tak diberi skor)
     s2 = ScanSummary(platform="ios", target_path="n.ipa", is_flutter=False)

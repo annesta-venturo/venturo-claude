@@ -421,7 +421,12 @@ def run_ios(ipa: Path, a: argparse.Namespace) -> int:
     import ios_bridge
     if not a.quiet:
         status(f"  scan IPA iOS (statis: Info.plist, entitlements, Mach-O, string Dart) — {ipa.name} ...")
-    report = ios_bridge.scan(ipa)
+    try:
+        report = ios_bridge.scan(ipa)
+    except (zipfile.BadZipFile, ValueError, OSError) as e:   # IPA rusak / melebihi batas ekstraksi / tak terbaca
+        print(f"IPA tak bisa dipindai: {ipa} ({e}). Pastikan file .ipa utuh dan hasil export Xcode.",
+              file=sys.stderr)
+        return 2
     if a.stdout:
         fmt = a.format if a.format in ("json", "html") else "json"
         out = rnd.render(report) if fmt == "html" else json.dumps(report, indent=1, ensure_ascii=False)
