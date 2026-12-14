@@ -21,6 +21,24 @@ CRED_FILE_RX = re.compile(
     r"|(^|/)GoogleService-Info\.plist$|(^|/)\.env(\.[^/]*)?$", re.I)
 TEMPLATE_RX = re.compile(r"\.(example|sample|template|dist)$", re.I)
 GITLEAKS_TIMEOUT = 300  # detik per mode; repo besar + riwayat panjang
+# Severity secret HANYA dari metadata aman (RuleID + path + ikut APK), nilai secret tak pernah dibaca.
+# Prefiks aturan gitleaks yang pasti (format token khas, jarang salah), setara aturan APK EMBEDDED_SECRET.
+STRONG_RULE_PREFIXES = ("aws-", "github-", "gitlab-", "stripe-", "private-key", "slack-")
+GOOGLE_RULES = {"gcp-api-key"}
+_SECRET_CVSS = {  # (jenis, ikut APK) -> id aturan CVSS
+    ("strong", True): "EMBEDDED_SECRET", ("strong", False): "SOURCE_SECRET_STRONG",
+    ("google", True): "GOOGLE_KEY", ("google", False): "SOURCE_GOOGLE_KEY",
+    ("generic", True): "GENERIC_SECRET", ("generic", False): "SOURCE_SECRET_GENERIC",
+}
+
+
+def rate_secret(rule_id: str, ships: bool) -> dict:
+    """Severity + CVSS satu temuan secret dari RuleID gitleaks dan apakah file-nya ikut APK."""
+    from cvss_map import rate
+    kind = ("strong" if rule_id.startswith(STRONG_RULE_PREFIXES)
+            else "google" if rule_id in GOOGLE_RULES else "generic")
+    r = rate(_SECRET_CVSS[(kind, ships)])
+    return {"severity": r["band"], "cvss": {k: r[k] for k in ("id", "score", "vector", "basis")}}
 
 
 def _git(repo: Path, *args: str, stdin: str | None = None) -> str:
@@ -136,7 +154,12 @@ def scan(repo: Path, gitleaks: Path | None) -> dict:
     rel = repo.resolve().relative_to(root.resolve()).as_posix()
     prefix = "" if rel == "." else rel + "/"
     assets = pubspec_assets(repo)
-    tag = lambda fs: [{**f, "ships_in_apk": ships_in_apk(f["File"], assets, prefix)} for f in fs]  # noqa: E731
+    def tag(fs: list[dict]) -> list[dict]:
+        out = []
+        for f in fs:
+            ships = ships_in_apk(f["File"], assets, prefix)
+            out.append({**f, "ships_in_apk": ships, **rate_secret(f.get("RuleID", ""), ships)})
+        return out
 
     cred = [p for p in _git(root, "ls-files").splitlines() if CRED_FILE_RX.search(p)]
     report = {
@@ -166,6 +189,10 @@ def _selfcheck(gitleaks: Path | None) -> None:
         assert CRED_FILE_RX.search(p), p
     assert not CRED_FILE_RX.search("lib/env.dart") and not CRED_FILE_RX.search("README.md")
     assert TEMPLATE_RX.search(".env.example")
+    sev = lambda r, s: rate_secret(r, s)["severity"]  # noqa: E731
+    assert sev("aws-access-token", True) == "critical" and sev("aws-access-token", False) == "high", "secret kuat"
+    assert sev("generic-api-key", True) == "medium" and sev("generic-api-key", False) == "medium", "secret generik"
+    assert sev("gcp-api-key", False) == "medium" and rate_secret("gcp-api-key", False)["cvss"]["score"] == 5.3
 
     with tempfile.TemporaryDirectory() as td:
         repo = Path(td)
@@ -198,7 +225,9 @@ def _selfcheck(gitleaks: Path | None) -> None:
         assert not any(f["File"] == "link.env" for f in rep["working_tree"]), "symlink ke luar repo ikut dipindai"
         dumped = json.dumps(rep)
         assert fake not in dumped and fake[4:] not in dumped, "NILAI SECRET BOCOR ke output"
-        assert any(f["File"] == "lib/k.dart" and f["ships_in_apk"] for f in rep["history"]), rep
+        assert any(f["File"] == "lib/k.dart" and f["ships_in_apk"] and f["severity"] == "critical"
+                   for f in rep["history"]), rep
+        assert all(f["severity"] == "high" for f in rep["working_tree"] if f["File"] == "k.yaml"), "repo saja = high"
         assert any(f["File"] == "lib/k.dart" and f.get("Name") == "awsKey" for f in rep["working_tree"]), rep
         multi = [f for f in rep["working_tree"] if f["File"] == "lib/m.dart"]
         assert multi and all("Name" not in f for f in multi), rep

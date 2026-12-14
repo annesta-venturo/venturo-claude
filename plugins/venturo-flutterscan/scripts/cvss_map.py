@@ -71,6 +71,16 @@ RULES: dict[str, tuple[str, str]] = {
     "WRITE_EXTERNAL": ("AV:L/AC:L/AT:P/PR:N/UI:N/VC:L/VI:L/VA:N",
                        "Hanya berlaku di HP Android 9 ke bawah (AT:P); app lain bisa membaca atau mengganti file "
                        "yang ditulis app di penyimpanan bersama."),
+    "SOURCE_SECRET_STRONG": ("AV:N/AC:L/AT:N/PR:L/UI:N/VC:H/VI:H/VA:H",
+                             "Secret berprefiks khas (AWS/GitHub/Stripe/private key) ada di repo tapi tidak ikut APK: "
+                             "terbaca oleh siapa pun yang punya akses baca repo atau riwayat git (PR:L), lalu dipakai "
+                             "lewat internet dengan akses penuh."),
+    "SOURCE_SECRET_GENERIC": ("AV:N/AC:L/AT:N/PR:L/UI:N/VC:L/VI:L/VA:N",
+                              "Kemungkinan secret di repo yang tidak ikut APK: terbaca pemegang akses repo (PR:L); "
+                              "cakupan aksesnya tidak diketahui, jadi dinilai terbatas."),
+    "SOURCE_GOOGLE_KEY": ("AV:N/AC:L/AT:N/PR:L/UI:N/VC:N/VI:N/VA:L",
+                          "Key Google di repo yang tidak ikut APK: terbaca pemegang akses repo (PR:L); dampaknya "
+                          "kuota/biaya bila key tidak dibatasi."),
     "GOOGLE_KEY": ("AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:L",
                    "Key dipakai orang lain lewat internet bila tidak dibatasi; tidak membuka data (dijaga Rules), "
                    "dampaknya kuota/biaya (VA:L)."),

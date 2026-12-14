@@ -90,8 +90,26 @@ print(json.dumps(d,ensure_ascii=False,indent=1))' "$OUT/findings-<nama-apk>.json
 
 Field penting per temuan: `severity`, `confidence` (`confirmed` / `suspected` /
 `needs-dynamic`), `category`, `location`, `evidence`, `impact`, `remediation`.
-`positive: true` = postur yang sudah benar. HTML (`--format html`) hanya kalau user
-minta laporan untuk dibaca manusia (atasan/klien).
+`positive: true` = postur yang sudah benar. HTML/PDF hanya kalau user memintanya (lihat
+akhir Langkah 3).
+
+## Langkah 1b: cari source-nya (wajib, walau user cuma minta bongkar APK)
+
+Kebocoran secret di repo bisa critical dan tidak terlihat dari APK, jadi setelah scan APK
+**selalu** cari repo app itu:
+1. User menyebut folder repo? Pakai itu.
+2. Kalau tidak, cek folder kerja dan folder induknya (sampai root git) untuk `pubspec.yaml`.
+   Cocokkan `applicationId` di `android/app/build.gradle(.kts)` dengan `target.package` di
+   JSON APK (cukup `grep -h applicationId`, file ini tidak berisi secret).
+   - Cocok: jalankan Langkah 2 tanpa bertanya.
+   - Ketemu tapi beda / `applicationId` berupa variabel: tanya "Ini repo app tersebut?"
+3. Tidak ketemu: tanya **sekali**: "Ada source code app ini? Tunjuk foldernya; secret di
+   repo dan riwayat git wajib dicek." Kalau user bilang tidak ada, tulis di laporan
+   "source tidak dicek".
+
+Begitu repo ketemu, Langkah 2 dijalankan **lengkap, termasuk gitleaks riwayat git**. Jangan
+melewatinya karena repo besar atau lambat: beberapa menit itu kewajiban, lebih murah daripada
+secret bocor yang terlewat. Beri tahu user bahwa scan sedang berjalan dan bisa makan waktu.
 
 ## Langkah 2: scan kebocoran dari source (kalau ada repo-nya)
 
@@ -116,6 +134,10 @@ Isi `source-<repo>.json`:
 - `credential_files`: file kredensial yang ter-commit (keystore, `key.properties`, `.env`,
   config Firebase, ...). `template: true` (mis. `.env.example`) biasanya aman, sebutkan saja.
 - `ships_in_apk` per item: `true` = ikut ke APK, bisa dibongkar siapa pun.
+- `severity` + `cvss` per item secret: dihitung mesin dari jenis aturan gitleaks + `ships_in_apk`
+  saja (nilai secret tidak pernah dibaca). Prefiks khas (AWS/GitHub/Stripe/private key) yang
+  ikut APK = critical; yang hanya di repo/riwayat = high (terbaca pemegang akses repo); jenis
+  generik = medium. Sebut severity ini apa adanya.
 - `gitleaks.ran=false` = tidak dicek, **bukan** bersih.
 - `config`: konfigurasi Android dari source (manifest, network_security_config, gradle),
   dinilai dengan aturan + CVSS yang **sama** dengan scan APK. `findings[].location` = file
@@ -246,6 +268,14 @@ TEMUAN    F001 high confirmed  MSTG-NETWORK-2
   dampak, dan langkah perbaikan, lalu user yang memutuskan mengirim.
 - **Temuan `needs-dynamic`**: tulis "belum bisa dipastikan secara statik", jangan
   dinaikkan jadi pasti dan jangan dibuang.
+
+**Laporan HTML/PDF: hanya atas permintaan.** Default-nya jawab di chat saja, jangan membuat
+file laporan. Tutup jawabanmu dengan satu baris tawaran, misalnya: "Mau saya buatkan laporan
+HTML (bisa disimpan jadi PDF lewat Ctrl-P) dari hasil scan ini?" Kalau user setuju:
+- APK: ulangi Langkah 1 dengan `--format html`.
+- Source: ulangi Langkah 2 dengan `--format html`.
+Laporan itu 100% hasil mesin. Penilaian Claude (tinjauan repo) tidak masuk ke file itu;
+kalau user ingin ikut dilampirkan, tulis terpisah dengan label **Penilaian Claude**.
 
 ## Langkah 4: perbaikan (usulkan dulu, edit setelah setuju)
 

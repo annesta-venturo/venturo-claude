@@ -142,6 +142,7 @@ def print_summary(report: dict, paths: dict) -> None:
 
 # ---------- doctor: tool apa yang ada → kemampuan apa yang terbuka ----------
 
+SOURCE_DEFAULT_FORMAT = "json"   # keputusan 14 Des: laporan HTML/PDF source hanya bila user memintanya
 REQUIRED_PY = ("androguard", "lxml", "loguru", "cvss")
 MIN_PY = (3, 9)
 
@@ -284,15 +285,25 @@ def run_source(repo: Path, a: argparse.Namespace) -> int:
     rep["config"] = source_config.scan(repo)   # manifest/NSC/gradle: aturan + CVSS sama dengan scan APK
     import osv
     rep["libraries"] = osv.scan(repo)          # pubspec.lock vs DB OSV lokal; tanpa jaringan
+    fmt = a.format or SOURCE_DEFAULT_FORMAT
     out = json.dumps(rep, indent=1, ensure_ascii=False)
     if a.stdout:
-        sys.stdout.write(out + "\n")
+        if fmt == "html":
+            import render_source
+            sys.stdout.write(render_source.render_source(rep))
+        else:
+            sys.stdout.write(out + "\n")
     else:
         out_dir = Path(a.out_dir).expanduser() if a.out_dir else Path.cwd()
         out_dir.mkdir(parents=True, exist_ok=True)
-        dest = out_dir / f"source-{Path(rep['repo']).name}.json"
-        dest.write_text(out)
-        print(f"json : {dest}")
+        stem = out_dir / f"source-{Path(rep['repo']).name}"
+        if fmt in ("json", "both"):
+            stem.with_suffix(".json").write_text(out)
+            print(f"json : {stem.with_suffix('.json')}")
+        if fmt in ("html", "both"):
+            import render_source
+            stem.with_suffix(".html").write_text(render_source.render_source(rep), encoding="utf-8")
+            print(f"html : {stem.with_suffix('.html')}  (buka di browser; Ctrl-P -> Save as PDF)")
     if not a.quiet:
         gl = rep["gitleaks"]
         if gl["ran"]:
@@ -322,7 +333,8 @@ def main() -> int:
                          "kosong = mode interaktif")
     ap.add_argument("--no-gitleaks", action="store_true", help="lewati scan secret gitleaks")
     ap.add_argument("-o", "--out-dir", metavar="DIR", help="folder output (default: folder APK)")
-    ap.add_argument("--format", choices=["both", "json", "html"], default="both", help="output yang ditulis (default: both)")
+    ap.add_argument("--format", choices=["both", "json", "html"], default=None,
+                    help="output yang ditulis (default: both untuk APK, json untuk --source; HTML source hanya bila diminta)")
     ap.add_argument("--stdout", action="store_true",
                     help="cetak hasil ke stdout (bukan file) untuk pipeline; --format json|html (default json)")
     ap.add_argument("--fail-under", type=int, metavar="N", help="exit 1 bila skor < N (gate CI/CD)")
@@ -352,6 +364,10 @@ def main() -> int:
         source_config._selfcheck()
         import osv
         osv._selfcheck()
+        import render_source
+        render_source._selfcheck()
+        assert SOURCE_DEFAULT_FORMAT == "json", "laporan HTML source tidak boleh dibuat tanpa diminta"
+        assert ap.get_default("format") is None, "--format tanpa default supaya --source jatuh ke json"
         print("cli selfcheck OK")
         return doctor()
 
@@ -403,7 +419,7 @@ def main() -> int:
             print(f"[flutterscan] {report['target'].get('package','?')} {sc}", file=sys.stderr)
     else:
         out_dir = Path(a.out_dir).expanduser() if a.out_dir else apk.parent
-        paths = write_outputs(report, apk, out_dir, a.format)
+        paths = write_outputs(report, apk, out_dir, a.format or "both")
         if not a.quiet:
             print_summary(report, paths)
         if a.open:
