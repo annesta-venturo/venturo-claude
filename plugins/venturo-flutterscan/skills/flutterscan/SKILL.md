@@ -61,7 +61,7 @@ untuk memasangnya. Exit 1 = yang wajib kurang, berhenti di sini.
 
 | Tingkat | Butuh | Kalau tidak ada |
 |---|---|---|
-| Scan APK statik | python + androguard (wajib) | berhenti, beri baris `cara:` dari doctor |
+| Scan APK statik | python + androguard + cvss (wajib) | berhenti, beri baris `cara:` dari doctor |
 | Secret di APK | gitleaks | dilewati; `scan_meta.gitleaks.ran=false` + alasannya. **Bukan berarti bersih** |
 | Kode Dart | `libapp.so` di APK (build rilis) | build debug: temuan kode Dart (kripto, pinning, host, obfuscation) dilewati, laporan memberi tahu |
 | Scan source | gitleaks + git + repo | lewati bagian source |
@@ -173,7 +173,9 @@ TINJAUAN  T01 usulan high  (Penilaian Claude)
 
 Kelima baris (`apa`, `di source`, `dampak`, `alasan`, `perbaiki`) wajib ada di tiap temuan.
 `alasan` wajib menyebut kenapa bukan satu tingkat di atas dan kenapa bukan satu tingkat di
-bawahnya (skalanya hanya high / medium / low; untuk high cukup "bukan medium karena ..."). Hanya tulis yang kamu lihat sendiri di file. Ragu = tulis di bagian "perlu dicek manusia",
+bawahnya (skalanya critical / high / medium / low, sama dengan mesin; untuk critical cukup
+"bukan high karena ..."). Critical hanya untuk yang bisa diserang lewat internet tanpa syarat
+dan membuka seluruh data (mis. key admin, tabel tanpa RLS yang terbukti di source). Hanya tulis yang kamu lihat sendiri di file. Ragu = tulis di bagian "perlu dicek manusia",
 jangan dijadikan temuan. Temuan tinjauan ikut masuk rencana perbaikan Langkah 4 seperti
 temuan mesin.
 
@@ -193,16 +195,21 @@ blok **"Wajib dicek: aturan akses backend"** tepat setelahnya, sebelum ringkasan
 per entri: judul + `steps` apa adanya. Lalu **tanya user**: "Sudah dicek di console? Hasilnya
 terbuka, aman, atau belum dicek?"
 - **terbuka** (mis. `allow read, write: if true`, tabel tanpa RLS): sebut temuan itu
-  **high (dikonfirmasi user)** di laporanmu dan taruh paling atas rencana perbaikan.
+  **critical (dikonfirmasi user, CVSS `cvss_if_open`)** di laporanmu dan taruh paling atas rencana perbaikan.
 - **aman**: tetap medium, tulis "sudah dicek user, aturan membatasi per user".
 - **belum dicek / tidak punya akses console**: tetap medium, ulangi bahwa ini wajib dicek
   pemegang console. Jangan menebak dan jangan menurunkan.
 
-Kenaikan ke high hanya di laporanmu; JSON mesin tidak diubah. Jangan pernah mencoba
+Kenaikan ke critical hanya di laporanmu; JSON mesin tidak diubah. Jangan pernah mencoba
 mengakses bucket/database/tabel itu sendiri untuk "membuktikan" (itu menyentuh server
 orang lain); yang memastikan adalah pemilik console.
 
-Lalu satu kalimat ringkasan (skor, jumlah high/medium, tingkat yang dilewati), lalu:
+Lalu satu kalimat ringkasan (skor, jumlah critical/high/medium, tingkat yang dilewati), lalu:
+
+Severity temuan critical/high/medium mesin berasal dari skor CVSS v4.0 di field `cvss`
+(`score`, `vector`, `basis`). Sebut skornya apa adanya ("CVSS 7.6"); jangan menghitung ulang,
+jangan menaikkan atau menurunkan severity mesin. `cvss.conditional=true` artinya skor itu
+berlaku hanya bila aturan aksesnya terbuka (lihat `must_check`).
 
 ```
 TEMUAN    F001 high confirmed  MSTG-NETWORK-2

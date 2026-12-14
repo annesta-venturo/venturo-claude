@@ -125,7 +125,8 @@ def build(apk_path, facts, re_facts, F) -> dict:
                       "path_count": re_facts.get("endpoint_count") or len(re_facts.get("endpoints") or [])},
         "findings": F.items,
         # aturan akses backend (Firebase Rules / Supabase RLS): tak terlihat statik, wajib dicek manusia
-        "must_check": [{"id": x["id"], "title": x["title"], "steps": x["must_check"]}
+        "must_check": [{"id": x["id"], "title": x["title"], "steps": x["must_check"],
+                        "cvss_if_open": (x.get("cvss") or {}).get("score")}
                        for x in F.items if x.get("must_check")],
     }
 
@@ -281,7 +282,7 @@ def _selfcheck() -> None:
     Fk = Findings(); _backend_key_findings([k for k in bk if k["kind"] == "public"], "t", Fk)
     assert [x["severity"] for x in Fk.items] == ["medium"] and Fk.items[0].get("must_check"), "public key: medium + wajib cek RLS, bukan high"
     Fk = Findings(); _backend_key_findings(bk, "t", Fk)
-    assert sorted(x["severity"] for x in Fk.items) == ["high", "medium", "medium"], "secret/token/public severities"
+    assert sorted(x["severity"] for x in Fk.items) == ["critical", "medium", "medium"], "secret/token/public severities"
     # FEI-95-5 (AppFlowy): NSC cleartext cuma ke localhost -> info, bukan high
     lo = '<network-security-config><domain-config cleartextTrafficPermitted="true"><domain>127.0.0.1</domain><domain>localhost</domain></domain-config></network-security-config>'
     real = lo.replace("<domain>localhost</domain>", "<domain>api.x.id</domain>")
@@ -397,7 +398,66 @@ def _selfcheck() -> None:
     assert pc["exported_guard"][".Impl"]["implicit"] is True, "implicit export must be flagged"
     assert pc["exported_guard"][".Guard"]["permission"] == "p.P", "permission guard must be captured"
     assert any(p["name"] == ".Prov" and p["grant"] for p in pc["providers"]), "grantUri provider must be captured"
+    _selfcheck_cvss(facts)
     print(f"selfcheck OK: {len(F.items)} findings, score {rep['summary']['score']}, cats={sorted(cats)}")
+
+
+def _selfcheck_cvss(facts: dict) -> None:
+    """FEI-97-1: severity high/medium ikut pita CVSS v4.0, level critical, aturan bersyarat."""
+    from cvss_map import _selfcheck as cvss_selfcheck
+    from findings import CRITICAL_FLOOR, CRITICAL_SOFT_CAP
+    import render as _rnd
+    cvss_selfcheck()
+    # severity yang tak cocok pita CVSS = bug aturan -> gagal keras, bukan diam
+    try:
+        Findings().add("t", "high", "confirmed", "c", "t", "l", "e", "r", cvss="DEBUGGABLE")
+        raise AssertionError("severity beda pita CVSS harus ValueError")
+    except ValueError:
+        pass
+    # semua temuan ber-CVSS di fixture lengkap: severity == pita (kecuali bersyarat = medium)
+    F = Findings()
+    apply_rules({**facts, "target_sdk": 26, "debuggable": True},
+                {"re_source": "strings", "rsa_pkcs1_java": True, "loc_stream": True, "webview": True,
+                 "webview_js": True, "embedded_secrets": [{"type": "AWS access key", "match": "AKIA" + "X" * 16}],
+                 "fb_buckets": ["b.appspot.com"], "cleartext_urls": ["http://api.x.id"]},
+                [{"RuleID": "generic-api-key", "File": "/a/b.xml"}], F)
+    rated = [x for x in F.items if x.get("cvss")]
+    assert len({x["cvss"]["id"] for x in rated}) >= 14, sorted({x["cvss"]["id"] for x in rated})
+    for x in rated:
+        want = "medium" if x["cvss"]["conditional"] else x["cvss"]["band"]
+        assert x["severity"] == want, (x["title"], x["severity"], x["cvss"])
+    unrated = [x["title"] for x in F.items if x["severity"] in ("critical", "high", "medium") and not x.get("cvss")]
+    assert not unrated, f"high/medium/critical tanpa CVSS: {unrated}"
+    lazy = [x["title"] for x in F.items if x["severity"] in ("critical", "high", "medium") and "Bukan " not in x["why"]]
+    assert not lazy, f"why tanpa 'Bukan ...': {lazy}"
+    sev = {x["title"]: x["severity"] for x in F.items}
+    assert sev["Aplikasi rilis masih dalam mode debug"] == "medium", "debuggable = CVSS 6.8 medium"
+    assert sev["Secret/kredensial tertanam di snapshot Dart (libapp.so)"] == "critical", "secret AWS = 9.3"
+    # skor: critical suspected -> maks 70; critical confirmed -> maks 50
+    def _score(conf):
+        S = Findings(); S.add("t", "critical", conf, "c", "t", "l", "e", "r")
+        return compute_score(S.items, True)
+    assert _score("suspected") == CRITICAL_SOFT_CAP and _score("confirmed") == CRITICAL_FLOOR, (_score("suspected"), _score("confirmed"))
+    # allowBackup: min & targetSdk 31+ -> info; targetSdk 31+ tapi minSdk < 31 -> 4.1; targetSdk < 31 -> 5.1
+    def _bk(mn, tsdk, attr):
+        Fb = Findings(); apply_rules({"min_sdk": mn, "target_sdk": tsdk, "allow_backup_attr": attr}, {}, [], Fb)
+        return [(x["severity"], (x.get("cvss") or {}).get("score")) for x in Fb.items if x["category"] == "MSTG-STORAGE-8"]
+    assert _bk(31, 31, "true") == [("info", None)] and _bk(31, 36, None) == [("info", None)], _bk(31, 31, "true")
+    assert _bk(24, 36, "true") == [("medium", 4.1)], _bk(24, 36, "true")   # HP Android 11- masih bisa di-backup
+    assert _bk(24, 30, None) == [("medium", 5.1)], _bk(24, 30, None)
+    # WRITE_EXTERNAL: minSdk 29+ & targetSdk 30+ -> info; selain itu low
+    def _we(mn, tg):
+        Fw = Findings(); apply_rules({"min_sdk": mn, "target_sdk": tg,
+                                      "permissions": ["android.permission.WRITE_EXTERNAL_STORAGE"]}, {}, [], Fw)
+        return [x["severity"] for x in Fw.items if x["category"] == "MSTG-STORAGE-2"]
+    assert _we(29, 30) == ["info"] and _we(24, 36) == ["low"] and _we(29, 29) == ["low"], (_we(29, 30), _we(24, 36))
+    # laporan: critical tampil, skor CVSS tampil, aturan akses bersyarat jadi peringatan
+    rep = build("c.apk", {**facts, "target_sdk": 26}, {"re_source": "strings"}, F)
+    assert rep["summary"]["counts"]["critical"] >= 1 and rep["summary"]["score"] <= CRITICAL_SOFT_CAP, rep["summary"]
+    assert rep["must_check"] and all(m["cvss_if_open"] == 9.1 for m in rep["must_check"]), rep["must_check"]
+    page = _rnd.render(rep)
+    for needle in ("temuan CRITICAL", "CVSS v4.0 9.3", "Bila ternyata terbuka: CVSS 9.1", "CVSS:4.0/AV:"):
+        assert needle in page, f"HTML tanpa '{needle}'"
 
 
 if __name__ == "__main__":

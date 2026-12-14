@@ -21,7 +21,7 @@ di laporan, bukan error.
 
 | Tingkat | Status | Butuh |
 |---|---|---|
-| Scan APK statik | wajib | Python 3.9+ dengan `androguard==4.1.4`, `lxml`, `loguru` |
+| Scan APK statik | wajib | Python 3.9+ dengan `androguard==4.1.4`, `lxml`, `loguru`, `cvss==3.6` |
 | Secret di APK + scan source | opsional | `gitleaks` (biner) + `git` |
 
 Cek kondisi mesinmu, mirip `flutter doctor`:
@@ -40,7 +40,7 @@ Exit 1 hanya kalau yang wajib kurang.
 
 ```bash
 python3 -m venv ~/.venturo/flutterscan-venv
-~/.venturo/flutterscan-venv/bin/pip install "androguard==4.1.4" lxml loguru
+~/.venturo/flutterscan-venv/bin/pip install "androguard==4.1.4" lxml loguru "cvss==3.6"
 # path ini dipakai otomatis oleh skill; set FLUTTERSCAN_PY hanya kalau venv di tempat lain
 ```
 
@@ -48,6 +48,12 @@ gitleaks dicari otomatis di `PATH`; set `FLUTTERSCAN_GITLEAKS` hanya kalau letak
 
 Semua jalan di mana saja Python jalan (Linux, macOS, Windows lewat WSL). Kode Dart dibaca
 dari string mentah `libapp.so`, jadi APK harus build Flutter **rilis**.
+
+Severity temuan critical/high/medium ikut pita skor **CVSS v4.0** (standar FIRST): 9,0+
+critical, 7,0+ high, 4,0+ medium, di bawahnya low. Tiap temuan membawa vektor, skor, dan dasar
+penilaiannya. Keyakinan (`confirmed` / `suspected` / `needs-dynamic`) dicatat terpisah, bukan
+bagian dari skor CVSS. Aturan akses Firebase/Supabase tetap medium karena tak terlihat dari APK,
+dengan peringatan: bila ternyata terbuka, nilainya CVSS 9,1 (critical).
 
 Laporan tidak memuat daftar jalur API, cukup host backend dan jumlah jalurnya:
 daftar jalur dari APK tidak bisa diandalkan, dan laporan yang beredar tidak boleh jadi
@@ -78,7 +84,8 @@ Langsung dari terminal, tanpa Claude:
 
 - `skills/flutterscan/SKILL.md`: instruksi untuk Claude.
 - `scripts/`: mesin scan **statik**. `cli.py` (pintu masuk), `facts.py` (ambil fakta dari
-  APK), `rules.py` (fakta jadi temuan), `findings.py` (temuan + skor), `flutterscan.py`
+  APK), `rules.py` (fakta jadi temuan), `cvss_map.py` (vektor CVSS v4.0 tiap aturan),
+  `findings.py` (temuan + skor), `flutterscan.py`
   (rakit laporan), `render.py` (HTML), `source_scan.py` (scan repo). Cek mandiri:
   `"$FLUTTERSCAN_PY" scripts/cli.py --selfcheck`.
 

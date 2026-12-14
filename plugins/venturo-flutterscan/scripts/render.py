@@ -13,8 +13,8 @@ import json
 import sys
 from pathlib import Path
 
-SEV_ORDER = {"high": 0, "medium": 1, "low": 2, "info": 3}
-SEV_LABEL = {"high": "High", "medium": "Medium", "low": "Low", "info": "Info"}
+SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+SEV_LABEL = {"critical": "Critical", "high": "High", "medium": "Medium", "low": "Low", "info": "Info"}
 SOURCE_LABEL = {"androguard": "androguard", "libapp-strings": "string libapp.so",
                 "gitleaks": "gitleaks"}
 # MSTG-<DOMAIN>-* -> halaman kategori OWASP MASVS v2 (diverifikasi live)
@@ -38,11 +38,22 @@ def masvs_url(category):
 
 
 def _counts(findings):
-    c = {"high": 0, "medium": 0, "low": 0, "info": 0}
+    c = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
     for f in findings:
         sev = f.get("severity", "info")
         c[sev] = c.get(sev, 0) + 1
     return c
+
+
+def _cvss_line(cv):
+    """Skor CVSS v4.0 + vektor + dasar penilaian. Aturan bersyarat = peringatan, bukan skor temuan."""
+    if not cv:
+        return ""
+    head = (f'<b>Peringatan:</b> bila aturan aksesnya ternyata terbuka, skornya CVSS {cv["score"]} '
+            f'({esc(SEV_LABEL.get(cv["band"], cv["band"]))}).' if cv.get("conditional")
+            else f'<b>CVSS v4.0 {cv["score"]}</b> ({esc(SEV_LABEL.get(cv["band"], cv["band"]))}).')
+    return (f'<p class="cvss{" warn" if cv.get("conditional") else ""}">{head} {esc(cv.get("basis", ""))}'
+            f'<br><code>{esc(cv["vector"])}</code></p>')
 
 
 def _card(f):
@@ -85,6 +96,7 @@ def _card(f):
         why = ""
     impact = (f'<p class="impact"><b>Kalau dibiarkan:</b> {esc(f["impact"])}</p>'
               if f.get("impact") else "")
+    impact += _cvss_line(f.get("cvss"))
     return f'''<article class="finding" data-sev="{esc("good" if pos else sev)}">
       <header class="fh">
         <span class="fid">{fid}</span>
@@ -125,8 +137,11 @@ def _exec_summary(score_display, in_scope, counts, context, controls):
     parts = []
     if in_scope and score_display not in ("—", None):
         parts.append(f"Skor postur keamanan statis <b>{esc(score_display)}/100</b>.")
-    hi, md = counts.get("high", 0), counts.get("medium", 0)
-    if hi:
+    cr, hi, md = counts.get("critical", 0), counts.get("high", 0), counts.get("medium", 0)
+    if cr:
+        parts.append(f"Ada <b>{cr} temuan CRITICAL</b>" + (f" dan <b>{hi} prioritas tinggi</b>" if hi else "")
+                     + " yang perlu segera ditangani.")
+    elif hi:
         parts.append(f"Ada <b>{hi} temuan prioritas tinggi</b> yang perlu segera ditangani.")
     elif md:
         parts.append(f"Tidak ada temuan kritis; <b>{md} hal berisiko sedang</b> untuk ditinjau.")
@@ -193,6 +208,13 @@ def _endpoints_block(data):
             '</section>')
 
 
+def _high_flag(counts):
+    cr, hi = counts.get("critical", 0), counts.get("high", 0)
+    if cr:
+        return f'<div class="hichip">⚠ {cr} temuan CRITICAL' + (f' · {hi} HIGH' if hi else "") + '</div>'
+    return f'<div class="hichip">⚠ {hi} temuan HIGH</div>' if hi else ""
+
+
 def render(data):
     t = data.get("target", {})
     scan = data.get("scan", {})
@@ -241,13 +263,15 @@ def render(data):
     if mc:   # aturan akses backend: tak terlihat dari APK, dampaknya seluruh data -> tampil paling atas
         notice += ('<div class="notice strong"><b>Wajib dicek: aturan akses backend.</b>'
                    'Tidak bisa dilihat dari APK, tapi kalau terbuka seluruh data bisa diakses orang luar.<ul>'
-                   + "".join(f'<li><b style="display:inline">{esc(m["title"])}</b> ({esc(m["id"])}): {esc(m["steps"])}</li>'
+                   + "".join(f'<li><b style="display:inline">{esc(m["title"])}</b> ({esc(m["id"])}): {esc(m["steps"])}'
+                             + (f' <b style="display:inline">Bila ternyata terbuka: CVSS {esc(m["cvss_if_open"])} (Critical).</b>'
+                                if m.get("cvss_if_open") else "") + '</li>'
                              for m in mc) + '</ul></div>')
 
     pills = "".join(
         f'<button class="pill sev-{s}" data-f="{s}">'
         f'<b>{counts.get(s,0)}</b> {SEV_LABEL[s]}</button>'
-        for s in ("high", "medium", "low", "info")
+        for s in ("critical", "high", "medium", "low", "info")
     )
     if goods:
         pills += f'<button class="pill good" data-f="good"><b>{len(goods)}</b> Baik</button>'
@@ -279,8 +303,7 @@ def render(data):
         score=esc(score_display),
         score_unit=("<small>/100</small>" if in_scope and raw_score is not None else ""),
         score_cap=score_cap,
-        high_flag=(f'<div class="hichip">⚠ {counts.get("high", 0)} temuan HIGH</div>'
-                   if in_scope and counts.get("high", 0) > 0 else ""),
+        high_flag=_high_flag(counts) if in_scope else "",
         total=len(allf),
         notice=notice,
         pills=pills,
@@ -297,7 +320,7 @@ TEMPLATE = """<!doctype html>
     --navy:#1f4e79; --navy-dark:#0f2a4a; --navy-mid:#24425f; --accent:#2b6aa3; --accent-lt:#6fb1e8;
     --bg:#eef1f5; --card:#fff; --ink:#1a1a1a; --muted:#6b7685; --muted2:#8a94a3;
     --line:#c8d3e0; --line2:#e3e8ef; --pre:#f6f8fa; --preln:#e1e4e8;
-    --high:#c0392b; --medium:#c47a08; --low:#9a8400; --info:#2b6aa3; --good:#2e8b50;
+    --critical:#7b1630; --high:#c0392b; --medium:#c47a08; --low:#9a8400; --info:#2b6aa3; --good:#2e8b50;
     --head:"Open Sans","Segoe UI",Roboto,"Noto Sans",system-ui,sans-serif;
     --mono:"JetBrains Mono",ui-monospace,"SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;
   }}
@@ -340,11 +363,12 @@ TEMPLATE = """<!doctype html>
     padding:5px 13px;font-size:13px;cursor:pointer;color:var(--navy)}}
   .pill b{{font-size:14px}}
   .pill[aria-pressed="true"]{{outline:2px solid currentColor;outline-offset:1px;font-weight:600}}
-  .sev-high{{color:var(--high)}} .sev-medium{{color:var(--medium)}}
+  .sev-critical{{color:var(--critical)}} .sev-high{{color:var(--high)}} .sev-medium{{color:var(--medium)}}
   .sev-low{{color:var(--low)}} .sev-info{{color:var(--info)}} .pill.good{{color:var(--good)}}
   /* --- kartu temuan --- */
   .finding{{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--muted);
     border-radius:10px;padding:16px 18px;margin:12px 0}}
+  .finding[data-sev="critical"]{{border-left-color:var(--critical);border-left-width:6px}}
   .finding[data-sev="high"]{{border-left-color:var(--high)}}
   .finding[data-sev="medium"]{{border-left-color:var(--medium)}}
   .finding[data-sev="low"]{{border-left-color:var(--low)}}
@@ -356,6 +380,7 @@ TEMPLATE = """<!doctype html>
   .badges{{display:flex;flex-wrap:wrap;gap:6px;margin:9px 0 12px}}
   .badge{{font-size:11.5px;padding:2px 9px;border-radius:5px;font-weight:600;
     background:#eef2f7;color:#3a4a5c;border:1px solid var(--line)}}
+  .badge.sev-critical{{background:var(--critical);color:#fff;border-color:var(--critical)}}
   .badge.sev-high{{background:#fdecea;color:var(--high);border-color:#f3c7c1}}
   .badge.sev-medium{{background:#fbf1df;color:#9a5f06;border-color:#ecd9b2}}
   .badge.sev-low{{background:#f9f6da;color:#7d6c00;border-color:#e6dda4}}
@@ -367,6 +392,11 @@ TEMPLATE = """<!doctype html>
   .impact{{margin:0 0 9px;padding:9px 12px;border-left:3px solid var(--medium);
     background:#fbf3e3;border-radius:0 6px 6px 0;font-size:13.5px;color:#4a3b1e}}
   .impact b{{color:#8a5a00}}
+  .finding[data-sev="critical"] .impact{{border-left-color:var(--critical);background:#f9e9ed}}
+  .finding[data-sev="critical"] .impact b{{color:var(--critical)}}
+  .cvss{{margin:0 0 9px;padding:7px 12px;font-size:12.5px;color:#3a4a5c;background:#f3f5f9;border-radius:6px}}
+  .cvss code{{font-size:11.5px;color:var(--muted)}}
+  .cvss.warn{{background:#f9e9ed;color:#5c1024}} .cvss.warn b{{color:var(--critical)}}
   .finding[data-sev="high"] .impact{{border-left-color:var(--high);background:#fdf0ee}}
   .finding[data-sev="high"] .impact b{{color:var(--high)}}
   .finding[data-sev="info"] .impact{{border-left-color:var(--info);background:#eaf1f8}}
@@ -484,8 +514,9 @@ TEMPLATE = """<!doctype html>
   </ul>
 </section>
 <footer>flutterscan — laporan klasifikasi statis (non-AI). Kategori: OWASP MASVS/MSTG. Nilai kredensial diredaksi.
-Skor = 100 − Σ(penalti severity × faktor keyakinan); high 15 / medium 8 / low 3, dikali confirmed 1,0 · suspected 0,5 · needs-dynamic 0,35.
-Temuan positif &amp; info = 0. Skor adalah panduan, bukan vonis — baca temuannya. Cetak ke PDF via Ctrl-P.</footer>
+Skor = 100 − Σ(penalti severity × faktor keyakinan); critical 25 / high 15 / medium 8 / low 3, dikali confirmed 1,0 · suspected 0,5 · needs-dynamic 0,35.
+Temuan positif &amp; info = 0. Ada critical: skor maks 60 (maks 50 bila confirmed/needs-dynamic); ada high: maks 85 (maks 70 bila confirmed/needs-dynamic).
+Severity aturan high/medium mengikuti pita skor CVSS v4.0 (FIRST): 9,0+ critical, 7,0+ high, 4,0+ medium, di bawahnya low. Skor adalah panduan, bukan vonis — baca temuannya. Cetak ke PDF via Ctrl-P.</footer>
 </div>
 <script>
   const pills=[...document.querySelectorAll('.pill')];

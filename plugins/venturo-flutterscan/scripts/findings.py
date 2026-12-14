@@ -1,7 +1,9 @@
 """Struktur temuan + skor (sumber tunggal angka skor). Dipakai rules.py & flutterscan.py."""
 from __future__ import annotations
 
-SEV_PENALTY = {"high": 15, "medium": 8, "low": 3, "info": 0}
+from cvss_map import rate
+
+SEV_PENALTY = {"critical": 25, "high": 15, "medium": 8, "low": 3, "info": 0}
 # penalti ditimbang keyakinan: temuan tak-terkonfirmasi tak dihukum penuh
 CONF_FACTOR = {"confirmed": 1.0, "suspected": 0.5, "needs-dynamic": 0.35}
 DANGEROUS = {
@@ -22,7 +24,7 @@ class Findings:
         self.items: list[dict] = []
 
     def add(self, source, severity, confidence, category, title, location, evidence,
-            remediation, cwe=None, tags=None, **extra) -> None:
+            remediation, cwe=None, tags=None, cvss=None, **extra) -> None:
         f = {
             "id": f"F{len(self.items) + 1:03d}",
             "source": source, "severity": severity, "confidence": confidence,
@@ -33,10 +35,24 @@ class Findings:
             f["cwe"] = cwe
         if tags:
             f["tags"] = tags
+        if cvss:
+            f["cvss"] = _cvss_for(cvss, severity)
         f.update(extra)
         self.items.append(f)
 
 
+def _cvss_for(rule_id: str, severity: str) -> dict:
+    """Lampirkan vektor CVSS. Severity wajib sama dengan pita skornya (kecuali aturan bersyarat,
+    yang severity-nya tetap medium dan skornya jadi peringatan). Beda = bug aturan -> gagal keras."""
+    r = rate(rule_id)
+    expected = "medium" if r["conditional"] else r["band"]
+    if severity != expected:
+        raise ValueError(f"severity {severity} tak cocok CVSS {r['score']} ({r['band']}) untuk {rule_id}")
+    return r
+
+
+CRITICAL_SOFT_CAP = 60  # CRITICAL apa pun (termasuk suspected) -> di bawah app yang "cuma" punya HIGH confirmed (maks 70)
+CRITICAL_FLOOR = 50     # CRITICAL confirmed/needs-dynamic -> tak boleh di atas ini
 HIGH_FLOOR = 70      # HIGH confirmed/needs-dynamic → tak boleh di atas ini
 HIGH_SOFT_CAP = 85   # HIGH apa pun (termasuk suspected) → tak boleh "kelihatan aman"
 
@@ -48,6 +64,11 @@ def compute_score(items: list[dict], in_scope: bool) -> int | None:
     penalties = sum(SEV_PENALTY[x["severity"]] * CONF_FACTOR.get(x.get("confidence"), 1.0)
                     for x in items if not x.get("positive"))
     score = max(0, round(100 - penalties))
+    crits = [x for x in items if x["severity"] == "critical" and not x.get("positive")]
+    if crits:
+        score = min(score, CRITICAL_SOFT_CAP)
+        if any(x.get("confidence") in ("confirmed", "needs-dynamic") for x in crits):
+            score = min(score, CRITICAL_FLOOR)
     highs = [x for x in items if x["severity"] == "high" and not x.get("positive")]
     if highs:
         score = min(score, HIGH_SOFT_CAP)   # ada HIGH apa pun → tak boleh "kelihatan aman"

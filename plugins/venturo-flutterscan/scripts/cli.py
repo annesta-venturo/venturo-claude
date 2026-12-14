@@ -26,7 +26,7 @@ sys.path.insert(0, str(HERE))
 import flutterscan as fscan  # noqa: E402  (classifier)
 import render as rnd         # noqa: E402  (renderer)
 
-VERSION = "0.2"
+VERSION = "0.3"
 # gitleaks: env eksplisit menang, selain itu cari di PATH (instalasi normal brew/distro)
 GITLEAKS = Path(os.environ.get("FLUTTERSCAN_GITLEAKS") or shutil.which("gitleaks") or "gitleaks")
 
@@ -130,7 +130,7 @@ def print_summary(report: dict, paths: dict) -> None:
     c = s["counts"]
     score_str = f"skor {s['score']}/100" if s.get("score") is not None else "skor — (di luar cakupan: native)"
     print(f"\n  {report['target'].get('package', '?')}  |  {score_str}")
-    print(f"  high {c['high']}  medium {c['medium']}  low {c['low']}  info {c['info']}"
+    print(f"  critical {c.get('critical', 0)}  high {c['high']}  medium {c['medium']}  low {c['low']}  info {c['info']}"
           f"  |  baik {s.get('good', 0)}")
     for m in report.get("must_check") or []:
         print(f"  WAJIB CEK {m['id']}: {m['title']}")
@@ -142,7 +142,7 @@ def print_summary(report: dict, paths: dict) -> None:
 
 # ---------- doctor: tool apa yang ada → kemampuan apa yang terbuka ----------
 
-REQUIRED_PY = ("androguard", "lxml", "loguru")
+REQUIRED_PY = ("androguard", "lxml", "loguru", "cvss")
 MIN_PY = (3, 9)
 
 
@@ -162,8 +162,8 @@ def _check_python() -> tuple[bool, str, str]:
     if sys.version_info[:2] < MIN_PY or missing:
         why = f"Python {py}" + (f", kurang: {', '.join(missing)}" if missing else " (butuh >= 3.9)")
         return False, why, ('python3 -m venv ~/.venturo/flutterscan-venv && ~/.venturo/flutterscan-venv/bin/pip '
-                            'install "androguard==4.1.4" lxml loguru  (path ini dipakai otomatis; lokasi lain: set FLUTTERSCAN_PY)')
-    return True, f"Python {py}, androguard {md.version('androguard')}, lxml, loguru", ""
+                            'install "androguard==4.1.4" lxml loguru "cvss==3.6"  (path ini dipakai otomatis; lokasi lain: set FLUTTERSCAN_PY)')
+    return True, f"Python {py}, androguard {md.version('androguard')}, lxml, loguru, cvss {md.version('cvss')}", ""
 
 
 def doctor() -> int:
@@ -324,6 +324,8 @@ def main() -> int:
     a = ap.parse_args()
 
     if a.selfcheck:
+        if not _check_python()[0]:   # tes aturan butuh lib wajib (cvss); tanpa itu tampilkan `cara:` saja
+            return doctor()
         fscan._selfcheck()
         rnd._selfcheck()
         # gitleaks_status JUJUR: diminta tapi biner absen → ran=False (bukan "0 secret = aman")
