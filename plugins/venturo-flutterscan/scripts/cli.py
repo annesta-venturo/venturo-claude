@@ -39,7 +39,8 @@ def status(msg: str) -> None:
 EPILOG = """\
 contoh:
   flutterscan                              wizard interaktif (pilih APK dari daftar/menu)
-  flutterscan app.apk                      scan (file di folder ini)
+  flutterscan app.apk                      scan APK Android (file di folder ini)
+  flutterscan app.ipa                      scan IPA iOS (statis) — laporan & skor satu format
   flutterscan ~/proj/build/app.apk         APK di folder lain — kasih path saja
   flutterscan "/path/with spaces/app.apk"  path berspasi → pakai tanda kutip
   flutterscan ./folder/                    folder berisi APK (dipilih bila cuma satu)
@@ -172,6 +173,8 @@ def doctor() -> int:
     """Seperti `flutter doctor`: cek tool, tampilkan kemampuan yang terbuka. Exit 1 hanya
     kalau yang WAJIB kurang; tool opsional yang absen cuma menutup kemampuan terkait."""
     gl_ok = GITLEAKS.is_file()
+    import importlib.util as _iu
+    lief_ok = _iu.find_spec("lief") is not None
     checks = [
         ("wajib", "scan APK statik", _check_python()),
         ("opsional", "secret di APK + scan kebocoran source/riwayat git",
@@ -179,6 +182,10 @@ def doctor() -> int:
           f"gitleaks {_tool_version([str(GITLEAKS), 'version'])}, git" if gl_ok
           else "gitleaks tidak ditemukan", "" if gl_ok else
           "pasang gitleaks (brew/paket distro/rilis GitHub); dicari di PATH atau FLUTTERSCAN_GITLEAKS")),
+        ("opsional", "scan IPA iOS statik (Info.plist, entitlements, Mach-O, string Dart)",
+         (True,
+          "parser Mach-O bawaan (pure-Python) aktif" + (" + LIEF (lebih teliti)" if lief_ok else ""),
+          "" if lief_ok else "LIEF opsional untuk parsing Mach-O lebih teliti: pip install \"lief>=0.15.0\" (tanpa ini, parser bawaan dipakai)")),
     ]
     print("\nflutterscan doctor")
     for level, unlocks, (ok, detail, hint) in checks:
@@ -409,14 +416,34 @@ def run_source(repo: Path, a: argparse.Namespace) -> int:
     return 0
 
 
+def run_ios(ipa: Path, a: argparse.Namespace) -> int:
+    """Scan IPA iOS statis → laporan satu format (render + skor yang sama dengan APK)."""
+    import ios_bridge
+    if not a.quiet:
+        status(f"  scan IPA iOS (statis: Info.plist, entitlements, Mach-O, string Dart) — {ipa.name} ...")
+    report = ios_bridge.scan(ipa)
+    if a.stdout:
+        fmt = a.format if a.format in ("json", "html") else "json"
+        out = rnd.render(report) if fmt == "html" else json.dumps(report, indent=1, ensure_ascii=False)
+        sys.stdout.write(out + ("\n" if not out.endswith("\n") else ""))
+    else:
+        out_dir = Path(a.out_dir).expanduser() if a.out_dir else ipa.parent
+        paths = write_outputs(report, ipa, out_dir, a.format or "both")
+        if not a.quiet:
+            print_summary(report, paths)
+        if a.open:
+            open_in_browser(paths.get("html"))
+    return fail_under_gate(report["summary"]["score"], a.fail_under, ipa.name)
+
+
 # ---------- entrypoint ----------
 
 def main() -> int:
     ap = argparse.ArgumentParser(
         prog="flutterscan", description="Scan statis APK Flutter (non-AI) → findings.json + report.html.",
         epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("apk", nargs="?", metavar="APK|FOLDER",
-                    help="path APK (relatif/absolut, folder mana pun), atau folder berisi APK; "
+    ap.add_argument("apk", nargs="?", metavar="APK|IPA|FOLDER",
+                    help="path APK Android, IPA iOS (.ipa → scan statis iOS), atau folder berisi APK; "
                          "kosong = mode interaktif")
     ap.add_argument("--no-gitleaks", action="store_true", help="lewati scan secret gitleaks")
     ap.add_argument("-o", "--out-dir", metavar="DIR", help="folder output (default: folder APK)")
@@ -453,6 +480,9 @@ def main() -> int:
         osv._selfcheck()
         import render_source
         render_source._selfcheck()
+        import ios_bridge
+        ios_bridge._selfcheck()
+        assert Path("x.ipa").suffix.lower() == ".ipa", "deteksi IPA pakai ekstensi"
         import merge
         merge._selfcheck()
         import merge as _mg
@@ -486,8 +516,10 @@ def main() -> int:
             return wizard()
         ap.error("APK wajib di mode non-interaktif. Contoh: flutterscan app.apk  (lihat --help)")
 
-    # arg bisa file APK atau folder berisi APK
+    # arg bisa file APK, IPA (iOS), atau folder berisi APK
     target = Path(a.apk).expanduser()
+    if target.is_file() and target.suffix.lower() == ".ipa":
+        return run_ios(target, a)   # iOS = jalur tersendiri (bukan combined dengan --source)
     if target.is_dir():
         found = find_apks(target, depth=2)
         if not found:

@@ -231,10 +231,8 @@ def render(data):
     else:
         score_display, score_cap = str(raw_score), "Skor Keamanan"
     tools = ", ".join(scan.get("static_tools", []))
-    if t.get("flutter"):
-        platform = "Flutter"
-    else:
-        platform = "Native (non-Flutter)"
+    # platform_label/sdk_label: diisi bridge iOS supaya meta tak ketulis "SDK min/target" ala Android
+    platform = t.get("platform_label") or ("Flutter" if t.get("flutter") else "Native (non-Flutter)")
 
     tool_list = scan.get("static_tools", [])
     if not t.get("flutter"):
@@ -242,6 +240,8 @@ def render(data):
                   'Pindai ini hanya <b style="display:inline">permukaan</b> (manifest, resources, secret). '
                   'Kode aplikasi (DEX/Kotlin) <b style="display:inline">tidak dibongkar/dianalisis</b> — '
                   'pemindai kode ini khusus Flutter. Skor &amp; temuan hanya mencakup yang diperiksa, bukan logika aplikasi.</div>')
+    elif t.get("platform") == "ios":
+        notice = ""   # iOS: libapp.so/APK tak relevan; catatan khusus Android dilewati
     elif "libapp-strings" not in tool_list and t.get("libapp_too_large"):
         notice = ('<div class="notice"><b>Kode Dart tidak dianalisis.</b>'
                   'libapp.so melebihi batas ukuran analisis (512 MB), jadi temuan kripto, pinning, '
@@ -281,11 +281,13 @@ def render(data):
                   + "\n".join(_card(f) for f in goods))
     app = esc(t.get("app_name") or t.get("package") or "APK")
 
+    # blok "postur" (ringkasan/sensitivitas/kontrol) khusus APK; bridge iOS tak kirim context/controls
+    has_posture = bool(data.get("context"))
     context = data.get("context") or {"level": "low", "signals": []}
     controls = data.get("controls") or []
-    execsum = _exec_summary(score_display, in_scope, counts, context, controls) if in_scope else ""
-    sensitivity = _sensitivity_block(context) if in_scope else ""
-    controls_html = _controls_block(controls) if in_scope else ""
+    execsum = _exec_summary(score_display, in_scope, counts, context, controls) if in_scope and has_posture else ""
+    sensitivity = _sensitivity_block(context) if in_scope and has_posture else ""
+    controls_html = _controls_block(controls) if in_scope and has_posture else ""
     endpoints_html = _endpoints_block(data) if in_scope else ""
 
     return TEMPLATE.format(
@@ -297,7 +299,7 @@ def render(data):
         pkg=esc(t.get("package", "")),
         version=esc(t.get("version_name") or "—"),
         dart=esc(platform),
-        sdk=esc(f'min {t.get("min_sdk","?")} / target {t.get("target_sdk","?")}'),
+        sdk=esc(t.get("sdk_label") or f'min {t.get("min_sdk","?")} / target {t.get("target_sdk","?")}'),
         tools=esc(tools or "—"),
         ts=esc(scan.get("timestamp", "")),
         score=esc(score_display),

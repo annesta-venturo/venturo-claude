@@ -1,8 +1,9 @@
 # venturo-flutterscan
 
-Scan keamanan APK Flutter yang **deterministik, tanpa AI**. Mesin menghasilkan temuan
-(OWASP MASVS/MSTG) plus skor 0-100. Claude lewat skill `flutterscan` membaca JSON-nya
-dan mengarahkan ke perbaikan di source code.
+Scan keamanan aplikasi Flutter yang **deterministik, tanpa AI** — APK Android dan IPA iOS,
+**statik saja**. Mesin menghasilkan temuan (OWASP MASVS/MSTG) plus skor 0-100 dalam satu
+format laporan. Claude lewat skill `flutterscan` membaca JSON-nya dan mengarahkan ke
+perbaikan di source code.
 
 Plugin ini **opsional**: tidak dipasang oleh `arsenal-setup.sh`. Pasang kalau kamu
 mengurus app mobile atau keamanan.
@@ -23,6 +24,7 @@ di laporan, bukan error.
 |---|---|---|
 | Scan APK statik | wajib | Python 3.9+ dengan `androguard==4.1.4`, `lxml`, `loguru`, `cvss==3.6` |
 | Secret di APK + scan source | opsional | `gitleaks` (biner) + `git` |
+| Scan IPA iOS statik | opsional | Python 3.9+ saja (parser Mach-O bawaan). `lief>=0.15.0` opsional untuk parsing lebih teliti |
 
 Cek kondisi mesinmu, mirip `flutter doctor`:
 
@@ -33,7 +35,8 @@ Cek kondisi mesinmu, mirip `flutter doctor`:
 ```
 [✓] scan APK statik  (wajib)
 [✓] secret di APK + scan kebocoran source/riwayat git  (opsional)
-2 dari 2 kemampuan aktif.
+[✓] scan IPA iOS statik (Info.plist, entitlements, Mach-O, string Dart)  (opsional)
+3 dari 3 kemampuan aktif.
 ```
 
 Exit 1 hanya kalau yang wajib kurang.
@@ -54,6 +57,14 @@ critical, 7,0+ high, 4,0+ medium, di bawahnya low. Tiap temuan membawa vektor, s
 penilaiannya. Keyakinan (`confirmed` / `suspected` / `needs-dynamic`) dicatat terpisah, bukan
 bagian dari skor CVSS. Aturan akses Firebase/Supabase tetap medium karena tak terlihat dari APK,
 dengan peringatan: bila ternyata terbuka, nilainya CVSS 9,1 (critical).
+
+**iOS (IPA):** `flutterscan app.ipa` memindai IPA secara statis — Info.plist (App Transport
+Security, file sharing, URL scheme), entitlements (`get-task-allow`), hardening Mach-O
+(PIE, stack canary) lewat parser bawaan (LIEF opsional), pola secret, dan string Dart dari
+`App.framework`. Temuannya masuk ke **skema laporan yang sama** dengan scan APK (severity +
+skor + HTML yang sama). Catatan jujur: vektor **CVSS v4.0 untuk aturan iOS belum dipasang**
+(severity apa adanya dulu, CVSS menyusul), dan jalur iOS **belum diuji dengan IPA nyata di
+Linux** — verifikasi memakai IPA asli dilakukan di macOS.
 
 Library dengan celah dikenal dicek dari `pubspec.lock` terhadap database OSV (ekosistem Pub)
 yang disimpan lokal. Database diunduh sekali (sekitar 25 KB) hanya dengan
@@ -82,6 +93,7 @@ Langsung dari terminal, tanpa Claude:
 
 ```bash
 "$FLUTTERSCAN_PY" scripts/cli.py app-release.apk -o ./hasil --format json
+"$FLUTTERSCAN_PY" scripts/cli.py app-release.ipa -o ./hasil            # iOS: scan IPA statik
 "$FLUTTERSCAN_PY" scripts/cli.py app-release.apk --fail-under 70 --quiet   # gate CI
 "$FLUTTERSCAN_PY" scripts/cli.py app-release.apk --source ./my_app -o ./hasil   # APK + repo, satu laporan
 "$FLUTTERSCAN_PY" scripts/cli.py app-release.apk --source ./my_app -o ./hasil --format html   # + 3 laporan HTML: gabungan, apk, source
@@ -95,11 +107,14 @@ Langsung dari terminal, tanpa Claude:
   `findings.py` (temuan + skor), `source_config.py` (konfigurasi Android dari source,
   aturan sama dengan scan APK), `osv.py` (library dengan celah dikenal dari
   pubspec.lock, database OSV offline), `flutterscan.py`
-  (rakit laporan), `render.py` (HTML APK), `render_source.py` (HTML scan source / gabungan, hanya bila diminta), `merge.py`
-  (gabung APK + source jadi satu laporan, deterministik), `source_scan.py` (scan repo). Cek mandiri:
+  (rakit laporan), `render.py` (HTML, dipakai APK & iOS), `render_source.py` (HTML scan source / gabungan, hanya bila diminta), `merge.py`
+  (gabung APK + source jadi satu laporan, deterministik), `source_scan.py` (scan repo),
+  `ios_bridge.py` (jembatan: petakan temuan iOS ke skema `Findings` + skor di sini),
+  `ios/` (mesin statik iOS: `ios_scanner.py` baca IPA, `macho_analyzer.py` parser Mach-O
+  LIEF/bawaan, `common.py` tipe & pola, `_tools.py` helper, `patterns.json` aturan). Cek mandiri:
   `"$FLUTTERSCAN_PY" scripts/cli.py --selfcheck`.
 
-Kode di sini milik plugin sendiri. Asalnya diambil dari riset flutterscan (commit
-`0837025`, 2026-12-09), lalu bagian dinamis, capture HTTPS, dan lapisan AI dibuang dan
-beberapa bug diperbaiki. Perubahan
-aturan statik berikutnya dilakukan di sini.
+Kode di sini milik plugin sendiri. Scan APK/source berasal dari riset flutterscan (commit
+`0837025`, 2026-12-09); scan statik iOS diadaptasi dari plugin venturo-flutter-security dan
+dipetakan ke skema laporan tunggal di sini. Bagian dinamis (frida/mitm/MobSF), capture HTTPS,
+dan lapisan AI tidak ikut. Perubahan aturan statik berikutnya dilakukan di sini.

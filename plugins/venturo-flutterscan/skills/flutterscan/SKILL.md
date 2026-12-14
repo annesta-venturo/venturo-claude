@@ -1,6 +1,6 @@
 ---
 name: flutterscan
-description: Use when the user wants a security check of a Flutter Android app, asks for /flutterscan, has an APK to audit, wants a security review of a Flutter repo before building, wants to know if secrets leaked from a Flutter repo or its git history, or asks what to fix before a mobile release.
+description: Use when the user wants a security check of a Flutter app (Android APK or iOS IPA, static only), asks for /flutterscan, has an APK or IPA to audit, wants a security review of a Flutter repo before building, wants to know if secrets leaked from a Flutter repo or its git history, or asks what to fix before a mobile release.
 ---
 
 # flutterscan: fakta dari mesin, perbaikan di source
@@ -65,6 +65,7 @@ untuk memasangnya. Exit 1 = yang wajib kurang, berhenti di sini.
 | Secret di APK | gitleaks | dilewati; `scan_meta.gitleaks.ran=false` + alasannya. **Bukan berarti bersih** |
 | Kode Dart | `libapp.so` di APK (build rilis) | build debug: temuan kode Dart (kripto, pinning, host, obfuscation) dilewati, laporan memberi tahu |
 | Scan source | gitleaks + git + repo | lewati bagian source |
+| Scan IPA iOS | file `.ipa` | parser Mach-O bawaan selalu ada; `lief` opsional (lebih teliti) |
 
 Selalu sebutkan di laporan tingkat mana yang **jalan** dan mana yang **dilewati**.
 
@@ -124,6 +125,23 @@ Field penting per temuan: `severity`, `confidence` (`confirmed` / `suspected` /
 `needs-dynamic`), `category`, `location`, `evidence`, `impact`, `remediation`.
 `positive: true` = postur yang sudah benar. HTML/PDF hanya kalau user memintanya (lihat
 akhir Langkah 3).
+
+## Langkah 1a: scan IPA iOS (kalau yang diberi `.ipa`)
+
+iOS = jalur tersendiri (bukan gabungan dengan `--source`). Perintahnya sama, target `.ipa`:
+
+```bash
+"$PY" "${CLAUDE_PLUGIN_ROOT}/scripts/cli.py" "<path.ipa>" -o "$OUT" --format json
+```
+
+Hasilnya laporan **format yang sama** (findings, severity, skor, HTML) dengan scan APK, jadi
+baca dan laporkan dengan cara yang sama (Langkah 3). Yang perlu kamu sampaikan jujur:
+- Temuan iOS **belum punya vektor CVSS v4.0** (severity apa adanya; `cvss` tidak ada di temuan iOS).
+  Sampaikan skornya tetap dari penalti severity, CVSS iOS menyusul.
+- Jalur iOS **belum diuji dengan IPA nyata**; parser Mach-O bawaan dipakai bila `lief` tak ada.
+  Kalau ragu pada temuan Mach-O (PIE/stack canary/simbol native), tandai perlu verifikasi di macOS.
+- Field `confidence`: `confirmed` untuk fakta Info.plist/entitlements/berkas terkemas, `suspected`
+  untuk temuan berbasis string/simbol.
 
 ## Langkah 1b: cari source-nya (wajib, walau user cuma minta bongkar APK)
 
