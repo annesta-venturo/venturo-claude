@@ -169,12 +169,26 @@ def _check_python() -> tuple[bool, str, str]:
     return True, f"Python {py}, androguard {md.version('androguard')}, lxml, loguru, cvss {md.version('cvss')}", ""
 
 
+IOS_REQUIRED_PY = ("cvss",)   # severity secret iOS dihitung CVSS; lief opsional
+IOS_INSTALL_HINT = ('pasang venv yang sama dengan scan APK: python3 -m venv ~/.venturo/flutterscan-venv && '
+                    '~/.venturo/flutterscan-venv/bin/pip install "cvss==3.6"  (lief opsional: pip install "lief>=0.15.0")')
+
+
+def _ios_ready() -> tuple[bool, str, str]:
+    """Kemampuan scan IPA: (ok, detail, cara). Tanpa lib cvss, scan error begitu ketemu secret."""
+    import importlib.util as iu
+    missing = [m for m in IOS_REQUIRED_PY if iu.find_spec(m) is None]
+    if missing:
+        return False, f"kurang: {', '.join(missing)}", IOS_INSTALL_HINT
+    lief_ok = iu.find_spec("lief") is not None
+    return (True, "cvss, parser Mach-O bawaan (pure-Python)" + (" + LIEF (lebih teliti)" if lief_ok else ""),
+            "" if lief_ok else 'LIEF opsional untuk parsing Mach-O lebih teliti: pip install "lief>=0.15.0"')
+
+
 def doctor() -> int:
     """Seperti `flutter doctor`: cek tool, tampilkan kemampuan yang terbuka. Exit 1 hanya
     kalau yang WAJIB kurang; tool opsional yang absen cuma menutup kemampuan terkait."""
     gl_ok = GITLEAKS.is_file()
-    import importlib.util as _iu
-    lief_ok = _iu.find_spec("lief") is not None
     checks = [
         ("wajib", "scan APK statik", _check_python()),
         ("opsional", "secret di APK + scan kebocoran source/riwayat git",
@@ -182,10 +196,7 @@ def doctor() -> int:
           f"gitleaks {_tool_version([str(GITLEAKS), 'version'])}, git" if gl_ok
           else "gitleaks tidak ditemukan", "" if gl_ok else
           "pasang gitleaks (brew/paket distro/rilis GitHub); dicari di PATH atau FLUTTERSCAN_GITLEAKS")),
-        ("opsional", "scan IPA iOS statik (Info.plist, entitlements, Mach-O, string Dart)",
-         (True,
-          "parser Mach-O bawaan (pure-Python) aktif" + (" + LIEF (lebih teliti)" if lief_ok else ""),
-          "" if lief_ok else "LIEF opsional untuk parsing Mach-O lebih teliti: pip install \"lief>=0.15.0\" (tanpa ini, parser bawaan dipakai)")),
+        ("opsional", "scan IPA iOS statik (Info.plist, entitlements, Mach-O, string Dart)", _ios_ready()),
     ]
     print("\nflutterscan doctor")
     for level, unlocks, (ok, detail, hint) in checks:
@@ -418,6 +429,10 @@ def run_source(repo: Path, a: argparse.Namespace) -> int:
 
 def run_ios(ipa: Path, a: argparse.Namespace) -> int:
     """Scan IPA iOS statis → laporan satu format (render + skor yang sama dengan APK)."""
+    ok, detail, hint = _ios_ready()
+    if not ok:   # cek di depan: tanpa cvss scan baru error di tengah, begitu ketemu secret
+        print(f"Scan IPA iOS butuh lib Python yang belum terpasang ({detail}).\ncara: {hint}", file=sys.stderr)
+        return 2
     import ios_bridge
     if not a.quiet:
         status(f"  scan IPA iOS (statis: Info.plist, entitlements, Mach-O, string Dart) — {ipa.name} ...")
@@ -488,6 +503,7 @@ def main() -> int:
         import ios_bridge
         ios_bridge._selfcheck()
         assert Path("x.ipa").suffix.lower() == ".ipa", "deteksi IPA pakai ekstensi"
+        assert _ios_ready()[0], "lib wajib scan iOS (cvss) ada -> kemampuan iOS aktif"
         import merge
         merge._selfcheck()
         import merge as _mg

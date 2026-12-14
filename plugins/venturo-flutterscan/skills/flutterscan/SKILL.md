@@ -65,7 +65,7 @@ untuk memasangnya. Exit 1 = yang wajib kurang, berhenti di sini.
 | Secret di APK | gitleaks | dilewati; `scan_meta.gitleaks.ran=false` + alasannya. **Bukan berarti bersih** |
 | Kode Dart | `libapp.so` di APK (build rilis) | build debug: temuan kode Dart (kripto, pinning, host, obfuscation) dilewati, laporan memberi tahu |
 | Scan source | gitleaks + git + repo | lewati bagian source |
-| Scan IPA iOS | file `.ipa` | parser Mach-O bawaan selalu ada; `lief` opsional (lebih teliti) |
+| Scan IPA iOS | file `.ipa` + lib `cvss` (venv yang sama) | tanpa `cvss`: berhenti dengan baris `cara:`; `lief` opsional (lebih teliti) |
 
 Selalu sebutkan di laporan tingkat mana yang **jalan** dan mana yang **dilewati**.
 

@@ -24,7 +24,7 @@ di laporan, bukan error.
 |---|---|---|
 | Scan APK statik | wajib | Python 3.9+ dengan `androguard==4.1.4`, `lxml`, `loguru`, `cvss==3.6` |
 | Secret di APK + scan source | opsional | `gitleaks` (biner) + `git` |
-| Scan IPA iOS statik | opsional | Python 3.9+ saja (parser Mach-O bawaan). `lief>=0.15.0` opsional untuk parsing lebih teliti |
+| Scan IPA iOS statik | opsional | Python 3.9+ dengan `cvss==3.6` (venv yang sama dengan scan APK; parser Mach-O bawaan). `lief>=0.15.0` opsional untuk parsing lebih teliti |
 
 Cek kondisi mesinmu, mirip `flutter doctor`:
 
