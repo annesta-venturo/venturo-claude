@@ -51,7 +51,8 @@ REKAM_TIMEOUT_EXTRA = 30  # detik tambahan untuk adb di atas lama rekam
 MIN_BEDA_UKURAN = 0.005  # frame disimpan bila ukuran PNG beda > 0,5% dari frame tersimpan terakhir (toast kecil ikut)
 ADB_IME_PKG = "com.android.adbkeyboard"
 ADB_IME = f"{ADB_IME_PKG}/.AdbIME"
-IME_WAIT = 1  # detik tunggu keyboard aktif sebelum broadcast teks
+IME_POLL = 0.5  # detik antar cek keyboard sudah terikat ke field
+IME_POLL_MAKS = 20  # pemakaian pertama setelah install bisa >1 detik sampai layanan keyboard terikat
 KEYBOARD_INSTALL_TIMEOUT = 180  # detik
 IME_OK = "IME_OK"  # penanda dari HP: ADB Keyboard aktif dan teks terkirim
 DIRECTIONS = ("up", "down", "left", "right")
@@ -386,13 +387,15 @@ def perlu_ime(text):
 
 
 def ketik_ime_cmd(text, kembali):
-    """Aktifkan ADB Keyboard, kirim teks (base64: aman dari quoting shell) hanya bila keyboard benar-benar aktif
-    (cetak IME_OK), lalu kembali ke keyboard `kembali`."""
+    """Aktifkan ADB Keyboard, tunggu sampai layanannya terikat ke field (setelan default_input_method sudah
+    berubah sebelum itu, jadi broadcast terlalu cepat hilang diam-diam), kirim teks (base64: aman dari quoting
+    shell) dan cetak IME_OK, lalu kembali ke keyboard `kembali`."""
     b64 = base64.b64encode(text.encode("utf-8")).decode()
     back = f"; ime set {shlex.quote(kembali)} >/dev/null" if kembali else ""
-    return (f"ime enable {ADB_IME} >/dev/null; ime set {ADB_IME} >/dev/null; sleep {IME_WAIT}; "
-            f'if [ "$(settings get secure default_input_method)" = "{ADB_IME}" ]; then '
-            f"am broadcast -a ADB_INPUT_B64 --es msg {b64} >/dev/null && echo {IME_OK}; fi{back}")
+    terikat = f'dumpsys input_method | grep "mCurId={ADB_IME} " | grep -q "mBoundToMethod=true"'
+    return (f"ime enable {ADB_IME} >/dev/null; ime set {ADB_IME} >/dev/null; i=0; "
+            f"until {terikat} || [ $i -ge {IME_POLL_MAKS} ]; do sleep {IME_POLL}; i=$((i+1)); done; "
+            f"if {terikat}; then am broadcast -a ADB_INPUT_B64 --es msg {b64} >/dev/null && echo {IME_OK}; fi{back}")
 
 
 def bisa_utf8(text):

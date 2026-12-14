@@ -223,6 +223,8 @@ class KetikNonAscii(unittest.TestCase):
         b64 = base64.b64encode("café 😀".encode()).decode()
         self.assertIn(f"ADB_INPUT_B64 --es msg {b64}", cmd)
         self.assertLess(cmd.index("ime set com.android.adbkeyboard/.AdbIME"), cmd.index("am broadcast"))
+        self.assertLess(cmd.index("mBoundToMethod=true"), cmd.index("am broadcast"))
+        self.assertNotIn("default_input_method", cmd)
         self.assertTrue(cmd.endswith("ime set com.x/.Ime >/dev/null"))
         self.assertNotIn("; ime set com.x", device.ketik_ime_cmd("é", ""))
 
