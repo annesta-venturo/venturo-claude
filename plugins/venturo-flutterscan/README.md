@@ -62,9 +62,10 @@ dengan peringatan: bila ternyata terbuka, nilainya CVSS 9,1 (critical).
 Security, file sharing, URL scheme), entitlements (`get-task-allow`), hardening Mach-O
 (PIE, stack canary) lewat parser bawaan (LIEF opsional), pola secret, dan string Dart dari
 `App.framework`. Temuannya masuk ke **skema laporan yang sama** dengan scan APK (severity +
-skor + HTML yang sama). Catatan jujur: vektor **CVSS v4.0 untuk aturan iOS belum dipasang**
+skor + HTML yang sama). Secret di IPA dinilai dengan **CVSS v4.0 yang sama dengan Android**.
+Catatan jujur: aturan iOS lain (ATS, Mach-O, entitlements) **belum punya vektor CVSS**
 (severity apa adanya dulu, CVSS menyusul), dan jalur iOS **belum diuji dengan IPA nyata di
-Linux** — verifikasi memakai IPA asli dilakukan di macOS.
+Linux**; verifikasi memakai IPA asli dilakukan di macOS.
 
 Library dengan celah dikenal dicek dari `pubspec.lock` terhadap database OSV (ekosistem Pub)
 yang disimpan lokal. Database diunduh sekali (sekitar 25 KB) hanya dengan

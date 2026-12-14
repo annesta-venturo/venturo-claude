@@ -136,8 +136,8 @@ iOS = jalur tersendiri (bukan gabungan dengan `--source`). Perintahnya sama, tar
 
 Hasilnya laporan **format yang sama** (findings, severity, skor, HTML) dengan scan APK, jadi
 baca dan laporkan dengan cara yang sama (Langkah 3). Yang perlu kamu sampaikan jujur:
-- Temuan iOS **belum punya vektor CVSS v4.0** (severity apa adanya; `cvss` tidak ada di temuan iOS).
-  Sampaikan skornya tetap dari penalti severity, CVSS iOS menyusul.
+- Temuan secret iOS sudah ber-CVSS v4.0 (sama dengan Android). Aturan iOS lain **belum punya
+  vektor CVSS** (severity apa adanya, `cvss` tidak ada di temuan itu); CVSS-nya menyusul.
 - Jalur iOS **belum diuji dengan IPA nyata**; parser Mach-O bawaan dipakai bila `lief` tak ada.
   Kalau ragu pada temuan Mach-O (PIE/stack canary/simbol native), tandai perlu verifikasi di macOS.
 - Field `confidence`: `confirmed` untuk fakta Info.plist/entitlements/berkas terkemas, `suspected`

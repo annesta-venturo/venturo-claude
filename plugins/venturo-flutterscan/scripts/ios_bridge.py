@@ -6,9 +6,9 @@ pola secret), lalu TEMUANNYA dipetakan ke `Findings` milik engine ini (severity 
 yang sama dengan scan APK). Keputusan desain, bukan salin format.
 
 Batas yang disengaja (jembatan minimal, keputusan 14 Des):
-- Belum ada vektor CVSS v4.0 untuk aturan iOS: severity dipakai apa adanya dari mesin iOS,
-  skor tetap dari `compute_score` (penalti severity × keyakinan). CVSS penuh menyusul setelah
-  Rifki bisa uji di Mac dengan IPA nyata.
+- Temuan SECRET iOS sudah pakai CVSS v4.0 yang sama dengan Android (lihat SECRET_CVSS).
+  Aturan iOS lain (ATS, Mach-O, entitlements, dst) belum punya vektor CVSS: severity dipakai apa
+  adanya dari mesin iOS. CVSS untuk aturan itu menyusul setelah diuji di Mac dengan IPA nyata.
 - iOS TIDAK diuji dengan IPA nyata di mesin ini (Linux, tanpa Mac/IPA). Yang terbukti: import,
   selfcheck, dan pemetaan temuan → laporan. Verifikasi pakai IPA asli = Rifki di Mac.
 """
@@ -23,7 +23,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 from findings import SEV_PENALTY, Findings, compute_score  # noqa: E402
-from ios.common import Finding, ScanSummary  # noqa: E402
+from ios.common import Finding, ScanSummary, load_patterns, redact_secret  # noqa: E402
 from ios.ios_scanner import scan_ipa  # noqa: E402
 
 # Mesin iOS pakai HIGH/MEDIUM/LOW/INFO; engine ini pakai huruf kecil + level critical.
@@ -38,12 +38,66 @@ CONFIRMED_IOS_RULES = frozenset({
 })
 
 
+# Secret di IPA = ikut ke app (sama seperti isi APK) -> severity dari CVSS v4.0 yang SAMA dengan
+# Android, bukan angka tetap mesin iOS. Sentry DSN sengaja tak ada di sini: publik by design (info).
+SECRET_CVSS = {"SEC-AWS-KEY": "EMBEDDED_SECRET", "SEC-PRIVATE-KEY": "EMBEDDED_SECRET",
+               "SEC-FIREBASE-APIKEY": "GOOGLE_KEY", "SEC-GENERIC-SECRET": "GENERIC_SECRET"}
+SECRET_WHY = {
+    "EMBEDDED_SECRET": ("Severity critical (suspected): pola secret berketepatan tinggi (AWS/private key) ikut "
+                        "terbundel di IPA (CVSS 9.3). Bukan high: siapa pun yang punya IPA bisa mengambilnya tanpa "
+                        "syarat dan nilainya memberi akses penuh. Tetap suspected karena statik tak bisa memastikan "
+                        "key masih aktif."),
+    "GOOGLE_KEY": ("Severity medium (suspected): key Google/Firebase ada di IPA dan tak terbukti dibatasi. "
+                   "Bukan high: key ini tidak membuka data dengan sendirinya, data tetap dijaga Rules. "
+                   "Bukan low: tanpa batasan bundle ID/API bisa dipakai dari luar (kuota/biaya)."),
+    "GENERIC_SECRET": ("Severity medium (suspected): pola mirip secret ada di file yang ikut IPA. Bukan high: "
+                       "pola ini sering cocok dengan nilai publik, perlu dilihat manusia. Bukan low: kalau "
+                       "ternyata rahasia sungguhan, siapa pun yang punya IPA bisa memakainya."),
+}
+
+
+def _secret_rating(rule_id: str) -> tuple[str, str] | None:
+    """(severity, id CVSS) untuk temuan secret iOS; None = bukan secret, severity mesin iOS dipakai."""
+    from cvss_map import rate
+    if rule_id.startswith("GITLEAKS:"):   # gitleaks: jenis dari RuleID, fungsi CVSS sama dgn scan source
+        from source_scan import rate_secret
+        r = rate_secret(rule_id.split(":", 1)[1], ships=True)
+        return r["severity"], r["cvss"]["id"]
+    cid = SECRET_CVSS.get(rule_id)
+    return (rate(cid)["band"], cid) if cid else None
+
+
+import re as _re
+from dataclasses import replace as _replace
+
+# Pengaman di batas keluar: cuplikan mesin iOS hanya menyamarkan secret milik temuannya sendiri,
+# jadi secret LAIN di baris yang sama bisa tampil utuh (bug bawaan common.scan_text_with_rules).
+# Semua teks temuan disaring ulang dengan SEMUA pola secret sebelum masuk laporan.
+_SECRET_RX = [_re.compile(r["regex"], _re.M) for r in load_patterns().get("secret_patterns", [])]
+
+
+def _scrub(text: str) -> str:
+    """Samarkan setiap nilai yang cocok pola secret (nilai tidak pernah keluar utuh)."""
+    for rx in _SECRET_RX:
+        text = rx.sub(lambda m: m.group(0).replace(m.group(m.lastindex or 0), redact_secret(m.group(m.lastindex or 0))), text)
+    return text
+
+
 def _to_findings(summary: ScanSummary) -> Findings:
     """Petakan tiap Finding mesin iOS ke skema Findings engine ini."""
     F = Findings()
     for f in summary.findings:
+        f = _replace(f, evidence=_scrub(f.evidence or ""), code_snippet=_scrub(f.code_snippet or ""))
         sev = SEV_MAP.get((f.severity or "").upper(), "info")
         conf = "confirmed" if f.rule_id in CONFIRMED_IOS_RULES else "suspected"
+        rated = _secret_rating(f.rule_id)
+        if rated:
+            sev, cid = rated
+            F.add("ios-static", sev, "suspected", f.masvs, f.title, f.location, f.evidence,
+                  f.recommendation, cwe="CWE-798", tags=["secret"], cvss=cid,
+                  why=SECRET_WHY.get(cid) or f.description or None,
+                  detail=f.code_snippet or None, rule_id=f.rule_id)
+            continue
         F.add(
             source="ios-static",
             severity=sev,
@@ -121,6 +175,7 @@ def _selfcheck() -> None:
         Finding("IOS-URL-SCHEMES", "Custom URL scheme", "INFO", "MASVS-PLATFORM", "Info.plist",
                 "Scheme bisa dibajak app lain.", evidence="myapp", recommendation="Pakai Universal Links."),
     ]
+    import json as _json
     rep = _report(s)
 
     # pemetaan severity + keyakinan
@@ -131,7 +186,26 @@ def _selfcheck() -> None:
     assert conf["IOS-ATS-ARBITRARY-LOADS"] == "confirmed", "fakta Info.plist = confirmed"
     assert conf["IOS-NATIVE-SSL-BYPASS"] == "suspected", "temuan simbol Mach-O = suspected"
     assert all(x["source"] == "ios-static" for x in rep["findings"]), "sumber iOS harus jujur"
-    assert all("cvss" not in x for x in rep["findings"]), "iOS belum pasang CVSS (jembatan minimal)"
+    assert all("cvss" not in x for x in rep["findings"]), "aturan iOS non-secret belum ber-CVSS"
+
+    # secret iOS: severity dari CVSS yang sama dgn Android, bukan angka tetap mesin iOS
+    def _sec(rid):
+        sx = ScanSummary(platform="ios", target_path="s.ipa", is_flutter=True)
+        sx.findings = [Finding(rid, "t", "HIGH", "MASVS-STORAGE", "App", "d", evidence="redacted")]
+        x = _report(sx)["findings"][0]
+        return x["severity"], (x.get("cvss") or {}).get("score")
+    assert _sec("SEC-AWS-KEY") == ("critical", 9.3), _sec("SEC-AWS-KEY")
+    assert _sec("SEC-FIREBASE-APIKEY")[0] == "medium" and _sec("SEC-GENERIC-SECRET")[0] == "medium"
+    assert _sec("GITLEAKS:generic-api-key")[0] == "medium", "gitleaks generik = medium (CVSS), bukan HIGH"
+    assert _sec("GITLEAKS:aws-access-token")[0] == "critical", "gitleaks prefiks kuat = critical"
+    assert _sec("SEC-SENTRY-DSN") == ("high", None), "non-secret: severity mesin iOS apa adanya"
+    # regresi bocor: dua secret di baris yang sama, cuplikan satu temuan tak boleh memuat secret lainnya
+    from ios.common import scan_text_with_rules
+    aws, gkey = "AKIA" + "Z7Q3LPKW4RHN2XVD", "AIza" + "S" * 35
+    sl = ScanSummary(platform="ios", target_path="l.ipa", is_flutter=True)
+    scan_text_with_rules(f"{aws} {gkey}", "App", load_patterns(), sl.findings, set(), is_binary_strings=True)
+    dumped = _json.dumps(_report(sl))
+    assert len(sl.findings) == 2 and aws not in dumped and gkey not in dumped, "NILAI SECRET iOS BOCOR"
 
     # skor: ada HIGH confirmed → floor <= 70; in_scope; counts konsisten
     assert rep["summary"]["in_scope"] is True
@@ -140,7 +214,6 @@ def _selfcheck() -> None:
 
     # render: satu format, meta jujur iOS, tanpa jejak Android
     page = rnd.render(rep)
-    import json as _json
     assert "<!doctype html>" in page and "Contoh App" in page
     assert "MinimumOSVersion 12.0" in page and "Flutter (iOS IPA)" in page, "meta iOS harus tampil"
     assert "SDK</span>" not in page or "min ?" not in page, "jangan tampilkan SDK min/target ala Android"

@@ -119,7 +119,7 @@ def run_gitleaks(target_dir: Path) -> Tuple[bool, List[Finding], str]:
         findings.append(Finding(
             rule_id=f"GITLEAKS:{rule}",
             title=f"Potensi Secret Terkemas di IPA ({rule})",
-            severity="HIGH",
+            severity="MEDIUM",   # sementara; severity final dari CVSS di ios_bridge._secret_rating
             masvs="MASVS-STORAGE",
             location=f"{rel}:{line}" if line else rel,
             description="Secret terdeteksi gitleaks di aset yang ikut dibundel ke IPA.",
