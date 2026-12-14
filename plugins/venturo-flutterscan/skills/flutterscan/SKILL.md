@@ -190,6 +190,7 @@ Isi `source-<repo>.json`:
     Kalau setuju: `"$PY" "${CLAUDE_PLUGIN_ROOT}/scripts/cli.py" --update-osv`, lalu ulangi
     Langkah 2. Kalau menolak atau gagal: tulis "library tidak dicek", **bukan** aman.
   - `warning` (database lebih dari 30 hari): sebutkan, dan tawarkan unduh ulang dengan izin yang sama.
+  - `unparsed_versions`: paket yang versinya tak bisa dibandingkan, jadi **tidak dicek**. Sebutkan namanya.
 
 **Cara membaca `ships_in_apk`** (sudah dihitung script dari path + `assets:` pubspec):
 - `lib/**` dikompilasi ke `libapp.so`; file di `flutter: assets:` (mis. `.env` untuk

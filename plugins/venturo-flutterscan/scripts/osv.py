@@ -129,14 +129,21 @@ def scan(app: Path, db: Path = DB_PATH, now: float | None = None) -> dict:
         advisories = [json.loads(zipfile.ZipFile(db).read(n)) for n in zipfile.ZipFile(db).namelist()]
     except (zipfile.BadZipFile, json.JSONDecodeError) as e:
         return {"ran": False, "reason": f"database OSV rusak ({e}); unduh ulang dengan --update-osv"}
-    findings = []
+    findings, skipped = [], set()
     for adv in advisories:
         if adv.get("withdrawn"):
             continue
         for entry in adv.get("affected", []):
             pkg = entry.get("package") or {}
             name = pkg.get("name")
-            if pkg.get("ecosystem") != "Pub" or name not in pkgs or not _affects(entry, pkgs[name]):
+            if pkg.get("ecosystem") != "Pub" or name not in pkgs:
+                continue
+            try:
+                hit = _affects(entry, pkgs[name])
+            except ValueError:   # versi tak berbentuk semver: catat, jangan gagalkan seluruh scan
+                skipped.add(name)
+                continue
+            if not hit:
                 continue
             sev, cv = _severity(adv)
             findings.append({"package": name, "version": pkgs[name], "id": adv["id"],
@@ -146,6 +153,7 @@ def scan(app: Path, db: Path = DB_PATH, now: float | None = None) -> dict:
             "stale": age > MAX_AGE_DAYS,
             "warning": (f"database OSV berumur {age} hari: advisory baru tidak ikut dicek. "
                         "Unduh ulang dengan --update-osv.") if age > MAX_AGE_DAYS else None,
+            "unparsed_versions": sorted(skipped),   # paket yang versinya tak bisa dibandingkan = tidak dicek
             "findings": sorted(findings, key=lambda f: (f["package"], f["id"]))}
 
 
@@ -180,6 +188,8 @@ def _selfcheck() -> None:
         assert scan(app, db, now=time.time() + 31 * 86400)["stale"], "umur > 30 hari -> peringatan"
         (app / "pubspec.lock").write_text(Path(app / "pubspec.lock").read_text().replace('"4.0.6"', '"5.4.0"'))
         assert scan(app, db)["findings"] == [], "versi sudah diperbaiki -> tidak kena"
+        (app / "pubspec.lock").write_text(Path(app / "pubspec.lock").read_text().replace('"5.4.0"', '"weird"'))
+        assert scan(app, db)["unparsed_versions"] == ["dio"], "versi aneh tidak boleh menggagalkan scan"
     print("osv selfcheck OK")
 
 
