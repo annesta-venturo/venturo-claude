@@ -76,6 +76,9 @@ Repo hampir selalu ada; APK rilis belum tentu sudah di-build. Aturannya:
   `"$PY" "${CLAUDE_PLUGIN_ROOT}/scripts/cli.py" "<path.apk>" --source "<folder app>" -o "$OUT"`
 - **Hanya repo** -> Langkah 2 saja (tanpa skor).
 - **Hanya APK** -> Langkah 1, lalu Langkah 1b mencari repo-nya.
+- **Cek repo dulu sebelum scan apa pun**: kalau folder kerja (atau induknya sampai root git) berisi
+  `pubspec.yaml` dan user memberi APK, langsung jalankan perintah gabungan, jangan scan APK dulu
+  lalu mengulang (APK jadi di-scan dua kali). Repo yang salah tertangkap `package_match=false` di hasil.
 - Laporan terpisah hanya bila user **secara spesifik** minta salah satu ("cek repo-nya saja",
   "bongkar APK ini saja") atau memang cuma satu yang tersedia.
 
@@ -130,7 +133,8 @@ Kebocoran secret di repo bisa critical dan tidak terlihat dari APK, jadi setelah
 2. Kalau tidak, cek folder kerja dan folder induknya (sampai root git) untuk `pubspec.yaml`.
    Cocokkan `applicationId` di `android/app/build.gradle(.kts)` dengan `target.package` di
    JSON APK (cukup `grep -h applicationId`, file ini tidak berisi secret).
-   - Cocok: jalankan ulang sebagai **perintah gabungan** (APK + `--source`) tanpa bertanya.
+   - Cocok: jalankan **perintah gabungan** (APK + `--source`) tanpa bertanya. Repo yang baru ketemu
+     setelah scan APK (di luar folder kerja) memang perlu menjalankan ulang sebagai perintah gabungan.
    - Ketemu tapi beda / `applicationId` berupa variabel: tanya "Ini repo app tersebut?"
 3. Tidak ketemu: tanya **sekali**: "Ada source code app ini? Tunjuk foldernya; secret di
    repo dan riwayat git wajib dicek." Kalau user bilang tidak ada, tulis di laporan
