@@ -85,18 +85,13 @@ def version_check(repo: Path, apk_version: str | None) -> dict:
     """Apakah repo = versi APK? Git tag versi APK (kuat) lalu `version:` pubspec (lemah). Hanya baca git lokal."""
     pub = repo / "pubspec.yaml"
     m = re.search(r"^version:\s*([^\s#]+)", pub.read_text(errors="replace"), re.M) if pub.is_file() else None
-    pub_name = m.group(1).split("+")[0] if m else None
+    pub_name = m.group(1).strip("'\"").split("+")[0] if m else None
     out = {"apk": apk_version, "pubspec": pub_name, "tag": None, "ahead": None, "behind": None}
-    tag = None
-    for cand in ((apk_version, f"v{apk_version}") if apk_version else ()):
-        r = subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", f"refs/tags/{cand}"],
-                           capture_output=True, text=True)
-        if r.returncode == 0:
-            tag = cand
-            break
+    try:
+        tag, ahead, behind = _tag_distance(repo, apk_version)
+    except (OSError, subprocess.CalledProcessError):   # git tak ada / repo tanpa commit: jangan buang hasil scan
+        tag = ahead = behind = None
     if tag:
-        ahead = int(_git(repo, "rev-list", "--count", f"{tag}..HEAD").strip())
-        behind = int(_git(repo, "rev-list", "--count", f"HEAD..{tag}").strip())
         status = ("sama" if not ahead and not behind else "repo_lebih_baru" if not behind
                   else "repo_lebih_lama" if not ahead else "bercabang")
         out.update(tag=tag, ahead=ahead, behind=behind)
@@ -105,6 +100,17 @@ def version_check(repo: Path, apk_version: str | None) -> dict:
     else:
         status = "tidak_diketahui"
     return {**out, "status": status, "note": VERSION_NOTE[status].format(**{**out, "tag": tag})}
+
+
+def _tag_distance(repo: Path, apk_version: str | None) -> tuple[str | None, int | None, int | None]:
+    """Git tag versi APK (`1.2.0` / `v1.2.0`) + jumlah commit HEAD maju/mundur darinya."""
+    for cand in ((apk_version, f"v{apk_version}") if apk_version else ()):
+        r = subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", f"refs/tags/{cand}"],
+                           capture_output=True, text=True)
+        if r.returncode == 0:
+            return (cand, int(_git(repo, "rev-list", "--count", f"{cand}..HEAD").strip()),
+                    int(_git(repo, "rev-list", "--count", f"HEAD..{cand}").strip()))
+    return None, None, None
 
 
 def ships_in_apk(path: str, assets: list[str], app_prefix: str = "") -> bool:
@@ -262,6 +268,7 @@ def _selfcheck(gitleaks: Path | None) -> None:
         shutil.rmtree(outside)
         (repo / "pubspec.yaml").write_text((repo / "pubspec.yaml").read_text() + "version: 1.2.0+5\n")
         assert version_check(repo, "1.2.0")["status"] == "sama" and version_check(repo, "1.3.0")["status"] == "versi_beda"
+        assert version_check(Path(tempfile.mkdtemp()), "1.2.0")["status"] == "tidak_diketahui", "bukan repo git -> tak crash"
         subprocess.run(["git", "-C", str(repo), "tag", "v1.2.0"], check=True)
         (repo / "x.txt").write_text("x")
         subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)

@@ -310,8 +310,12 @@ REPORT_AUDIENCE = {"gabungan": "untuk tim: APK + repo, satu daftar perbaikan",
 
 
 def _slug(comb: dict) -> str:
-    name = (comb["apk"].get("target") or {}).get("app_name") or comb.get("package") or "app"
-    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "app"
+    """Nama file laporan dari nama app; nama non-Latin jatuh ke nama paket supaya file app lain tak tertimpa."""
+    for name in ((comb["apk"].get("target") or {}).get("app_name"), comb.get("package")):
+        slug = re.sub(r"[^a-z0-9]+", "-", (name or "").lower()).strip("-")
+        if slug:
+            return slug
+    return "app"
 
 
 def report_set(comb: dict) -> dict[str, str]:
@@ -340,7 +344,7 @@ def run_combined(apk_report: dict, apk: Path, repo: Path, a: argparse.Namespace)
     if a.stdout:
         sys.stdout.write(render_source.render_combined(comb) if fmt == "html"
                          else json.dumps(comb, indent=1, ensure_ascii=False) + "\n")
-        return 0
+        return fail_under_gate(comb["summary"]["score"], a.fail_under, apk.name)
     write_report(comb, None, out_dir / f"combined-{apk.stem}", "json", False)   # selalu: bahan olahan Claude
     if fmt in ("html", "both"):
         # laporan atas permintaan: 3 sekaligus supaya bisa dibagikan sesuai pembaca
@@ -355,6 +359,19 @@ def run_combined(apk_report: dict, apk: Path, repo: Path, a: argparse.Namespace)
                f"source saja {s['by_origin']['source']}")
         if comb["package_match"] is False:
             status(f"  PERINGATAN: paket APK {comb['package']} beda dengan repo {comb['application_id']}")
+    return fail_under_gate(comb["summary"]["score"], a.fail_under, apk.name)
+
+
+def fail_under_gate(score: int | None, threshold: int | None, name: str) -> int:
+    """Gate CI --fail-under: 1 bila skor < ambang. App native (tanpa skor) dilewati, bukan crash."""
+    if threshold is None:
+        return 0
+    if score is None:
+        print(f"[flutterscan] --fail-under dilewati: {name} di luar cakupan (native, tak diberi skor)", file=sys.stderr)
+        return 0
+    if score < threshold:
+        print(f"GAGAL: skor {score} < ambang {threshold}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -443,6 +460,9 @@ def main() -> int:
         assert sorted(rs) == ["apk", "gabungan", "source"] and all("<html" in h for h in rs.values()), "3 laporan"
         assert "lib/k.dart" not in rs["apk"] and "lib/k.dart" in rs["gabungan"], "laporan APK tak boleh memuat isi repo"
         assert _slug({"apk": {"target": {"app_name": "Todo App!"}}}) == "todo-app"
+        assert _slug({"apk": {"target": {"app_name": "待办"}}, "package": "com.x.todo"}) == "com-x-todo", "non-Latin -> paket"
+        assert [fail_under_gate(60, 70, "a"), fail_under_gate(80, 70, "a"), fail_under_gate(None, 70, "a"),
+                fail_under_gate(10, None, "a")] == [1, 0, 0, 0], "gate --fail-under"
         assert [scan_mode("a.apk", "repo"), scan_mode(None, "repo"), scan_mode("a.apk", None)] == [
             "combined", "source", "apk"], "APK + repo wajib jadi satu laporan"
         assert SOURCE_DEFAULT_FORMAT == "json", "laporan HTML source tidak boleh dibuat tanpa diminta"
@@ -507,15 +527,7 @@ def main() -> int:
         if a.open:
             open_in_browser(paths.get("html"))
 
-    score = report["summary"]["score"]
-    if a.fail_under is not None:
-        if score is None:   # native/di luar cakupan → gate dilewati, bukan crash (regresi P4 CTO)
-            print(f"[flutterscan] --fail-under dilewati: {apk.name} di luar cakupan (native, tak diberi skor)",
-                  file=sys.stderr)
-        elif score < a.fail_under:
-            print(f"GAGAL: skor {score} < ambang {a.fail_under}", file=sys.stderr)
-            return 1
-    return 0
+    return fail_under_gate(report["summary"]["score"], a.fail_under, apk.name)
 
 
 if __name__ == "__main__":

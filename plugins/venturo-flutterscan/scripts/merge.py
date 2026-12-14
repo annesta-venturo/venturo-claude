@@ -69,16 +69,22 @@ def library_items(lib: dict) -> list[dict]:
     } for i, f in enumerate(lib.get("findings") or [], 1)]
 
 
-def _same_place(apk_loc: str, src_loc: str) -> bool:
-    """Lokasi aturan sama; komponen relatif `.Pay` di source = `com.x.Pay` di APK."""
-    return apk_loc == src_loc or (src_loc.startswith(".") and apk_loc.endswith(src_loc))
+def _place_rank(apk_loc: str, src_loc: str, app_id: str | None) -> int | None:
+    """Kecocokan lokasi aturan: 0 = persis / `.Pay` = `<applicationId>.Pay`, 1 = hanya sufiks
+    (namespace beda dari applicationId), None = tidak cocok. Rank rendah dipakai lebih dulu supaya
+    komponen plugin `io.plugin.Pay` tidak merebut pasangan `com.x.Pay`."""
+    if apk_loc == src_loc or (src_loc.startswith(".") and app_id and apk_loc == app_id + src_loc):
+        return 0
+    return 1 if src_loc.startswith(".") and apk_loc.endswith(src_loc) else None
 
 
-def _match_config(apk_items: list[dict], src_items: list[dict]) -> list[dict]:
+def _match_config(apk_items: list[dict], src_items: list[dict], app_id: str | None = None) -> list[dict]:
     used, out = set(), []
     for s in src_items:
-        hit = next((i for i, a in enumerate(apk_items) if i not in used and a["category"] == s["category"]
-                    and _same_place(a["location"], s.get("rule_location", ""))), None)
+        src_loc = s.get("rule_location") or ""
+        ranked = sorted((r, i) for i, a in enumerate(apk_items) if i not in used and a["category"] == s["category"]
+                        for r in [_place_rank(a["location"], src_loc, app_id)] if r is not None)
+        hit = ranked[0][1] if ranked else None
         if hit is None:
             out.append({**s, "origin": "source", "fix_in": s["location"]})
             continue
@@ -122,7 +128,7 @@ def _link_placeholders(merged: list[dict], uncertain: list[dict]) -> None:
 def merge(apk_rep: dict, src_rep: dict) -> dict:
     cfg = src_rep.get("config") or {}
     apk_items = [x for x in apk_rep.get("findings", []) if not x.get("positive")]
-    merged = _match_config(apk_items, cfg.get("findings") or [])
+    merged = _match_config(apk_items, cfg.get("findings") or [], cfg.get("application_id"))
     merged += [{**x, "origin": "source", "fix_in": x["location"]} for x in secret_items(src_rep)]
     merged += [{**x, "origin": "source", "fix_in": "pubspec.lock"} for x in library_items(src_rep.get("libraries") or {})]
     uncertain = _resolve_uncertain(cfg.get("uncertain") or [], apk_rep.get("target") or {})
@@ -198,6 +204,11 @@ def _selfcheck() -> None:
     assert [u["apk_value"] for u in m["uncertain"]] == ["absen (default platform)", 24], m["uncertain"]
     assert len(m["good"]) == 1 and not any(x.get("positive") for x in m["merged"]), "positif dipisah"
     assert merge(apk, src) == m, "deterministik: input sama -> output sama"
+    plug = {"id": "F000", "severity": "medium", "category": "MSTG-PLATFORM-1", "title": "Exported",
+            "location": "io.plugin.Pay"}
+    mp = merge({**apk, "findings": [plug] + apk["findings"]}, src)
+    assert [x["location"] for x in mp["merged"] if x["origin"] == "keduanya" and x["title"] == "Exported"] == ["com.x.Pay"], \
+        "komponen app harus menang atas komponen plugin bernama sama"
     dbg = {"id": "F010", "severity": "high", "category": "MSTG-CODE-1", "title": "Debug", "location": "META-INF",
            "cvss": {"id": "DEBUG_SIGNED"}}
     m3 = merge({**apk, "findings": apk["findings"] + [dbg]}, {**src, "config": {**src["config"], "sdk": {"gradle": "android/app/build.gradle"}}})

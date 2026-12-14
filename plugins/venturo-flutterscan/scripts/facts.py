@@ -70,10 +70,11 @@ def parse_components(app, NS: str) -> dict:
 
 def nsc_facts(nsc_xml: str) -> dict:
     """network_security_config (teks XML, dari APK atau source) -> fakta. Fungsi murni."""
+    nsc_xml = re.sub(r"<!--.*?-->", "", nsc_xml, flags=re.S)   # source mentah: komentar bukan konfigurasi
     low = nsc_xml.lower()
     return {"found": True,
-            "trust_user_ca": bool(re.search(r'<certificates[^>]*src="user"', nsc_xml)),
-            "cleartext_permitted": 'cleartexttrafficpermitted="true"' in low,
+            "trust_user_ca": bool(re.search(r"""<certificates[^>]*src\s*=\s*["']user["']""", nsc_xml)),
+            "cleartext_permitted": bool(re.search(r"""cleartexttrafficpermitted\s*=\s*["']true["']""", low)),
             "cleartext_domains": _nsc_cleartext_domains(nsc_xml),
             "pinning": "<pin-set" in low or "<pin " in low,
             "raw": re.sub(r"\n\s*\n", "\n", nsc_xml).strip()}

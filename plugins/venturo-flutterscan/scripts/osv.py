@@ -39,12 +39,16 @@ def update_db(path: Path = DB_PATH) -> dict:
         t.write(data)
     tmp = Path(t.name)
     try:
-        count = len(zipfile.ZipFile(tmp).namelist())
+        with zipfile.ZipFile(tmp) as z:
+            count = len([n for n in z.namelist() if n.endswith(".json")])
+        if not count:   # zip kosong jangan menimpa DB lama lalu terbaca "0 celah = aman"
+            return {"ok": False, "reason": "unduhan tidak berisi advisory, database lama dipertahankan"}
+        tmp.replace(path)
+        return {"ok": True, "path": str(path), "advisories": count}
     except zipfile.BadZipFile:
-        tmp.unlink()
         return {"ok": False, "reason": "isi unduhan bukan zip yang valid"}
-    tmp.replace(path)
-    return {"ok": True, "path": str(path), "advisories": count}
+    finally:
+        tmp.unlink(missing_ok=True)   # sudah dipindah = tak ada; gagal = dibersihkan
 
 
 def read_lock(app: Path) -> dict[str, str]:
@@ -126,8 +130,11 @@ def scan(app: Path, db: Path = DB_PATH, now: float | None = None) -> dict:
                 "needs_download": True}
     age = int(((now or time.time()) - db.stat().st_mtime) // 86400)
     try:
-        advisories = [json.loads(zipfile.ZipFile(db).read(n)) for n in zipfile.ZipFile(db).namelist()]
-    except (zipfile.BadZipFile, json.JSONDecodeError) as e:
+        with zipfile.ZipFile(db) as z:
+            advisories = [json.loads(z.read(n)) for n in z.namelist() if n.endswith(".json")]
+        if not all(isinstance(a, dict) for a in advisories):
+            raise ValueError("advisory bukan objek JSON")
+    except (zipfile.BadZipFile, ValueError, UnicodeDecodeError) as e:   # JSONDecodeError turunan ValueError
         return {"ran": False, "reason": f"database OSV rusak ({e}); unduh ulang dengan --update-osv"}
     findings, skipped = [], set()
     for adv in advisories:
@@ -190,6 +197,9 @@ def _selfcheck() -> None:
         assert scan(app, db)["findings"] == [], "versi sudah diperbaiki -> tidak kena"
         (app / "pubspec.lock").write_text(Path(app / "pubspec.lock").read_text().replace('"5.4.0"', '"weird"'))
         assert scan(app, db)["unparsed_versions"] == ["dio"], "versi aneh tidak boleh menggagalkan scan"
+        with zipfile.ZipFile(db, "w") as z:
+            z.writestr("x.json", "[1, 2]")
+        assert scan(app, db)["ran"] is False, "DB berisi bukan objek -> tidak dicek, bukan crash"
     print("osv selfcheck OK")
 
 

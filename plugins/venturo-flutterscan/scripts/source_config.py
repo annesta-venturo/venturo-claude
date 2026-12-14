@@ -28,6 +28,7 @@ GRADLE_FILES = ("android/app/build.gradle.kts", "android/app/build.gradle")
 FLUTTER_EXT = "packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt"
 PLACEHOLDER_RX = re.compile(r"\$\{[^}]+\}")
 APP_FLAGS = ("usesCleartextTraffic", "allowBackup", "debuggable", "networkSecurityConfig")
+NSC_NAME_RX = re.compile(r"^[A-Za-z0-9_]+$")   # nama resource Android; cegah @xml/../.. keluar dari res/xml
 MERGER_NOTE = ("Komponen dan izin dari plugin Flutter baru digabung saat build (manifest merger), "
                "jadi hanya terlihat di scan APK.")
 
@@ -76,9 +77,16 @@ def _gradle_sdk(app: Path) -> dict:
     return out
 
 
+def _parse_manifest(app: Path):
+    """Parse manifest repo (tak tepercaya) tanpa entity eksternal / jaringan. XMLSyntaxError diteruskan."""
+    from lxml import etree
+    parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False)
+    return etree.parse(str(app / MANIFEST), parser).getroot()
+
+
 def _read_nsc(app: Path, ref: str | None) -> tuple[dict, str | None]:
     """android:networkSecurityConfig="@xml/nama" -> fakta NSC. Kembalikan (fakta, path atau None)."""
-    if not ref or not ref.startswith("@xml/"):
+    if not ref or not ref.startswith("@xml/") or not NSC_NAME_RX.match(ref[5:]):
         return {}, None
     rel = f"android/app/src/main/res/xml/{ref[5:]}.xml"
     p = app / rel
@@ -88,8 +96,7 @@ def _read_nsc(app: Path, ref: str | None) -> tuple[dict, str | None]:
 def config_facts(app: Path) -> dict:
     """Fakta konfigurasi dari source, kunci sama dengan apk_facts. `uncertain` = nilai yang baru
     ditentukan saat build (placeholder) atau tak terbaca."""
-    from lxml import etree
-    mani = etree.parse(str(app / MANIFEST)).getroot()
+    mani = _parse_manifest(app)
     app_el = mani.find("application")
     flags, uncertain = {}, []
     for name in APP_FLAGS:
@@ -126,7 +133,11 @@ def scan(app: Path) -> dict:
     """Temuan konfigurasi dari source. Tanpa manifest -> found=False (bukan "aman")."""
     if not (app / MANIFEST).is_file():
         return {"found": False, "reason": f"{MANIFEST} tidak ada (bukan app Android, atau folder salah)"}
-    facts = config_facts(app)
+    from lxml import etree
+    try:
+        facts = config_facts(app)
+    except etree.XMLSyntaxError as e:   # manifest rusak tak boleh menggagalkan scan secret/library
+        return {"found": False, "reason": f"{MANIFEST} tidak bisa dibaca ({e}); konfigurasi tidak dicek"}
     F = Findings()
     apply_rules(facts, {}, [], F)
     findings = [{**x, "source": "source-config", "location": _location(x, facts), "rule_location": x["location"]}
@@ -139,9 +150,11 @@ def app_label(app: Path) -> str | None:
     """Nama app dari source: android:label literal / @string/... di strings.xml, lalu `name:` pubspec."""
     from lxml import etree
     label = None
-    mani = app / MANIFEST
-    if mani.is_file():
-        el = etree.parse(str(mani)).getroot().find("application")
+    if (app / MANIFEST).is_file():
+        try:
+            el = _parse_manifest(app).find("application")
+        except etree.XMLSyntaxError:
+            el = None
         label = el.get(NS + "label") if el is not None else None
     if label and label.startswith("@string/"):
         strings = app / "android/app/src/main/res/values/strings.xml"
@@ -201,6 +214,12 @@ def _selfcheck() -> None:
         assert _gradle_sdk(app)["target_source"].startswith("flutter.targetSdkVersion ->"), _gradle_sdk(app)
         (app / "android/app/build.gradle.kts").write_text("android {\n  minSdk = a ? 24 : 23\n  targetSdk = 35\n}\n")
         assert [u["what"] for u in scan(app)["uncertain"]] == ["android:allowBackup", "minSdk"], scan(app)["uncertain"]
+        (app / "android/app/src/main/res/xml/luar.xml").write_text('<network-security-config><base-config '
+                                                                  'cleartextTrafficPermitted="true"/></network-security-config>')
+        assert _read_nsc(app, "@xml/../xml/luar") == ({}, None), "@xml/.. tak boleh keluar dari res/xml"
+        (app / MANIFEST).write_text('<?xml version="1.0"?><!DOCTYPE m [<!ENTITY x SYSTEM "file:///etc/hostname">]>'
+                                    '<manifest><application android:label="&x;"/></manifest>')
+        assert scan(app)["found"] is False and "tidak bisa dibaca" in scan(app)["reason"], "manifest rusak/entity -> dilewati"
         (app / MANIFEST).unlink()
         assert scan(app)["found"] is False, "tanpa manifest -> found False"
     print("source_config selfcheck OK")

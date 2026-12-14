@@ -48,7 +48,7 @@ def _cvss_for(rule_id: str, severity: str) -> dict:
     expected = "medium" if r["conditional"] else r["band"]
     if severity != expected:
         raise ValueError(f"severity {severity} tak cocok CVSS {r['score']} ({r['band']}) untuk {rule_id}")
-    return r
+    return dict(r)   # salinan: dict hasil rate() di-cache, jangan sampai termutasi lewat satu temuan
 
 
 CRITICAL_SOFT_CAP = 60  # CRITICAL apa pun (termasuk suspected) -> di bawah app yang "cuma" punya HIGH confirmed (maks 70)
