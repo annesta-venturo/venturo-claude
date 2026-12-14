@@ -55,6 +55,11 @@ penilaiannya. Keyakinan (`confirmed` / `suspected` / `needs-dynamic`) dicatat te
 bagian dari skor CVSS. Aturan akses Firebase/Supabase tetap medium karena tak terlihat dari APK,
 dengan peringatan: bila ternyata terbuka, nilainya CVSS 9,1 (critical).
 
+Library dengan celah dikenal dicek dari `pubspec.lock` terhadap database OSV (ekosistem Pub)
+yang disimpan lokal. Database diunduh sekali (sekitar 25 KB) hanya dengan
+`scripts/cli.py --update-osv`; scan sendiri tidak menghubungi jaringan. Belum diunduh = "tidak
+dicek", bukan aman; umur lebih dari 30 hari diberi peringatan.
+
 Laporan tidak memuat daftar jalur API, cukup host backend dan jumlah jalurnya:
 daftar jalur dari APK tidak bisa diandalkan, dan laporan yang beredar tidak boleh jadi
 peta untuk penyerang.
@@ -86,7 +91,8 @@ Langsung dari terminal, tanpa Claude:
 - `scripts/`: mesin scan **statik**. `cli.py` (pintu masuk), `facts.py` (ambil fakta dari
   APK), `rules.py` (fakta jadi temuan), `cvss_map.py` (vektor CVSS v4.0 tiap aturan),
   `findings.py` (temuan + skor), `source_config.py` (konfigurasi Android dari source,
-  aturan sama dengan scan APK), `flutterscan.py`
+  aturan sama dengan scan APK), `osv.py` (library dengan celah dikenal dari
+  pubspec.lock, database OSV offline), `flutterscan.py`
   (rakit laporan), `render.py` (HTML), `source_scan.py` (scan repo). Cek mandiri:
   `"$FLUTTERSCAN_PY" scripts/cli.py --selfcheck`.
 

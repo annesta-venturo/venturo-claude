@@ -282,6 +282,8 @@ def run_source(repo: Path, a: argparse.Namespace) -> int:
         return 2
     import source_config
     rep["config"] = source_config.scan(repo)   # manifest/NSC/gradle: aturan + CVSS sama dengan scan APK
+    import osv
+    rep["libraries"] = osv.scan(repo)          # pubspec.lock vs DB OSV lokal; tanpa jaringan
     out = json.dumps(rep, indent=1, ensure_ascii=False)
     if a.stdout:
         sys.stdout.write(out + "\n")
@@ -302,6 +304,10 @@ def run_source(repo: Path, a: argparse.Namespace) -> int:
         cfg = rep["config"]
         status(f"  konfigurasi Android: {len(cfg['findings'])} temuan, {len(cfg['uncertain'])} tak pasti"
                if cfg["found"] else f"  konfigurasi Android dilewati: {cfg['reason']}")
+        lib = rep["libraries"]
+        status(f"  library: {len(lib['findings'])} celah dikenal dari {lib['checked']} paket"
+               + (f"  PERINGATAN: {lib['warning']}" if lib.get("warning") else "")
+               if lib["ran"] else f"  library TIDAK dicek: {lib['reason']}")
     return 0
 
 
@@ -324,6 +330,8 @@ def main() -> int:
     ap.add_argument("--open", action="store_true", help="buka laporan HTML di browser setelah selesai")
     ap.add_argument("--source", metavar="REPO",
                     help="scan kebocoran dari repo Flutter (gitleaks --redact riwayat+file, file kredensial ter-commit)")
+    ap.add_argument("--update-osv", action="store_true",
+                    help="unduh database celah library Dart (OSV, ~25 KB) ke ~/.venturo; hanya bila user setuju")
     ap.add_argument("--selfcheck", action="store_true", help="tes aturan classifier + renderer, tanpa APK")
     ap.add_argument("-V", "--version", action="version", version=f"flutterscan {VERSION}")
     a = ap.parse_args()
@@ -342,8 +350,17 @@ def main() -> int:
         source_scan._selfcheck(GITLEAKS)
         import source_config
         source_config._selfcheck()
+        import osv
+        osv._selfcheck()
         print("cli selfcheck OK")
         return doctor()
+
+    if a.update_osv:
+        import osv
+        res = osv.update_db()
+        print(f"database OSV: {res['advisories']} advisory -> {res['path']}" if res["ok"]
+              else f"database OSV gagal diunduh: {res['reason']}", file=sys.stderr if not res["ok"] else sys.stdout)
+        return 0 if res["ok"] else 2
 
     if a.source:
         return run_source(Path(a.source).expanduser(), a)

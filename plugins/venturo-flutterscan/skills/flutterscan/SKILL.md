@@ -127,6 +127,14 @@ Isi `source-<repo>.json`:
   muncul di APK (manifest merger), jadi scan APK tetap perlu.
   Kunci penanda tangan **tidak** dinilai dari gradle (signingConfig debug di gradle sering tak
   sama dengan APK rilis); itu dicek mesin dari sertifikat APK.
+- `libraries`: paket di `pubspec.lock` yang punya celah dikenal (database OSV, offline).
+  Tiap temuan: paket, versi, id advisory + `url`, severity + `cvss` resmi advisory, versi
+  `fixed`. Perbaikannya: naikkan paket ke versi `fixed` (sebut kalau itu major version baru).
+  - `ran=false` + `needs_download=true`: database belum ada. **Tanya user dulu**: "Boleh unduh
+    database celah library Dart dari OSV (sekitar 25 KB, osv-vulnerabilities.storage.googleapis.com)?"
+    Kalau setuju: `"$PY" "${CLAUDE_PLUGIN_ROOT}/scripts/cli.py" --update-osv`, lalu ulangi
+    Langkah 2. Kalau menolak atau gagal: tulis "library tidak dicek", **bukan** aman.
+  - `warning` (database lebih dari 30 hari): sebutkan, dan tawarkan unduh ulang dengan izin yang sama.
 
 **Cara membaca `ships_in_apk`** (sudah dihitung script dari path + `assets:` pubspec):
 - `lib/**` dikompilasi ke `libapp.so`; file di `flutter: assets:` (mis. `.env` untuk
@@ -157,8 +165,9 @@ Yang ditinjau:
 1. **Android:** manifest dan NSC sudah dinilai mesin (`config`), jangan diulang. Tinjau
    `build.gradle(.kts)` saja: minify/obfuscate rilis dan password signing yang tertulis.
 2. **iOS** kalau ada: `Info.plist` (`NSAllowsArbitraryLoads` dan pengecualian ATS).
-3. **Library:** `pubspec.lock`. Sebut paket yang kamu **yakin** usang atau bermasalah.
-   Tanpa database celah, jangan menebak nomor CVE; katakan "perlu dicek ke database celah".
+3. **Library:** celah dikenal sudah dicek mesin (`libraries`), jangan menebak nomor CVE
+   sendiri. Kamu boleh menyebut paket yang **jelas** tak terawat (mis. discontinued di pub.dev)
+   sebagai catatan, bukan temuan.
 4. **Kode Dart (`lib/`):** `badCertificateCallback` yang mengembalikan true, token/password
    ke SharedPreferences, `Random()` untuk kunci/token (bukan `Random.secure()`), WebView
    dengan JavaScript bebas atau JavaScriptChannel, `print`/`log` berisi data sensitif, deep
