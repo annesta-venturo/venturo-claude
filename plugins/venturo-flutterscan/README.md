@@ -84,6 +84,7 @@ Langsung dari terminal, tanpa Claude:
 "$FLUTTERSCAN_PY" scripts/cli.py app-release.apk -o ./hasil --format json
 "$FLUTTERSCAN_PY" scripts/cli.py app-release.apk --fail-under 70 --quiet   # gate CI
 "$FLUTTERSCAN_PY" scripts/cli.py app-release.apk --source ./my_app -o ./hasil   # APK + repo, satu laporan
+"$FLUTTERSCAN_PY" scripts/cli.py app-release.apk --source ./my_app -o ./hasil --format html   # + 3 laporan HTML: gabungan, apk, source
 ```
 
 ## Isi plugin

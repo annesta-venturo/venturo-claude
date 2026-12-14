@@ -52,7 +52,7 @@ def render_source(rep: dict) -> str:
                                   + (" (template)" if c["template"] else "") + (" · IKUT APK" if c["ships_in_apk"] else "")
                                   + "</li>" for c in creds) + "</ul>") if creds else '<p class="note">Tidak ada.</p>'
     summary = " · ".join(f"<b>{counts[s]}</b> {SEV_LABEL[s]}" for s in SEV_LABEL if counts[s])
-    name = esc((rep.get("repo") or "").rstrip("/").rsplit("/", 1)[-1])
+    name = esc(cfg.get("app_label") or (rep.get("repo") or "").rstrip("/").rsplit("/", 1)[-1])
     return f"""<!doctype html><html lang="id"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Scan source {name}</title>{CSS}
 <style>.note{{color:var(--muted);font-size:13.5px}} h2.sec{{margin-top:26px;color:var(--navy)}}</style></head>
@@ -113,7 +113,7 @@ def render_combined(comb: dict) -> str:
     notices.append(_notices(src, comb["uncertain"]))
     good = comb.get("good") or []
     good_html = ("\n".join(_card(g) for g in good)) if good else ""
-    name = esc(t.get("package") or "app")
+    name = esc(t.get("app_name") or t.get("package") or "app")
     return f"""<!doctype html><html lang="id"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Laporan {name}</title>{CSS}
 <style>.note{{color:var(--muted);font-size:13.5px}} h2.sec{{margin-top:26px;color:var(--navy)}}</style></head>
@@ -125,6 +125,7 @@ def render_combined(comb: dict) -> str:
   <div class="sub">APK yang dirilis dan repo-nya dalam satu laporan (non-AI, OWASP MASVS/MSTG, CVSS v4.0)</div>
 </header>
 <section class="meta">
+  <div><span class="mk">Paket</span><span class="mv mono">{esc(t.get("package"))}</span></div>
   <div><span class="mk">Versi APK</span><span class="mv">{esc(t.get("version_name") or "-")}</span></div>
   <div><span class="mk">SDK APK</span><span class="mv">min {esc(t.get("min_sdk"))} / target {esc(t.get("target_sdk"))}</span></div>
   <div><span class="mk">Repo</span><span class="mv mono">{esc(src.get("repo"))}</span></div>

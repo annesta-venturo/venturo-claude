@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -303,6 +304,26 @@ def write_report(data: dict, html: str | None, stem: Path, fmt: str, stdout: boo
         print(f"html : {stem.with_suffix('.html')}  (buka di browser; Ctrl-P -> Save as PDF)")
 
 
+REPORT_AUDIENCE = {"gabungan": "untuk tim: APK + repo, satu daftar perbaikan",
+                   "apk": "aman dibagikan ke luar: hanya app yang dirilis",
+                   "source": "untuk tim: secret repo/riwayat git, konfigurasi, library"}
+
+
+def _slug(comb: dict) -> str:
+    name = (comb["apk"].get("target") or {}).get("app_name") or comb.get("package") or "app"
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "app"
+
+
+def report_set(comb: dict) -> dict[str, str]:
+    """Tiga laporan HTML dari satu scan gabungan: gabungan, APK saja, source saja."""
+    import render_source
+    return {"gabungan": render_source.render_combined(comb), "apk": rnd.render(comb["apk"]),
+            # judul seragam: nama app dari APK (label di source bisa @string yang tak terbaca)
+            "source": render_source.render_source({**comb["source"], "config": {
+                **(comb["source"].get("config") or {}),
+                "app_label": (comb["apk"].get("target") or {}).get("app_name")}})}
+
+
 def run_combined(apk_report: dict, apk: Path, repo: Path, a: argparse.Namespace) -> int:
     """APK + source jadi satu laporan (merge deterministik). Skor dari APK."""
     import merge
@@ -313,9 +334,18 @@ def run_combined(apk_report: dict, apk: Path, repo: Path, a: argparse.Namespace)
         return 2
     comb = merge.merge(apk_report, src)
     fmt = a.format or SOURCE_DEFAULT_FORMAT
-    html = render_source.render_combined(comb) if fmt in ("html", "both") else None
     out_dir = Path(a.out_dir).expanduser() if a.out_dir else apk.parent
-    write_report(comb, html, out_dir / f"combined-{apk.stem}", fmt, a.stdout)
+    if a.stdout:
+        sys.stdout.write(render_source.render_combined(comb) if fmt == "html"
+                         else json.dumps(comb, indent=1, ensure_ascii=False) + "\n")
+        return 0
+    write_report(comb, None, out_dir / f"combined-{apk.stem}", "json", False)   # selalu: bahan olahan Claude
+    if fmt in ("html", "both"):
+        # laporan atas permintaan: 3 sekaligus supaya bisa dibagikan sesuai pembaca
+        for kind, html in report_set(comb).items():
+            dest = out_dir / f"laporan-{_slug(comb)}-{kind}.html"
+            dest.write_text(html, encoding="utf-8")
+            print(f"html : {dest}  ({REPORT_AUDIENCE[kind]})")
     if not a.quiet:
         s = comb["summary"]
         status(f"  skor APK {s['score']}  |  " + "  ".join(f"{k} {v}" for k, v in s["counts"].items())
@@ -406,6 +436,11 @@ def main() -> int:
         render_source._selfcheck()
         import merge
         merge._selfcheck()
+        import merge as _mg
+        rs = report_set(_mg.merge(*_mg._fixture()))
+        assert sorted(rs) == ["apk", "gabungan", "source"] and all("<html" in h for h in rs.values()), "3 laporan"
+        assert "lib/k.dart" not in rs["apk"] and "lib/k.dart" in rs["gabungan"], "laporan APK tak boleh memuat isi repo"
+        assert _slug({"apk": {"target": {"app_name": "Todo App!"}}}) == "todo-app"
         assert [scan_mode("a.apk", "repo"), scan_mode(None, "repo"), scan_mode("a.apk", None)] == [
             "combined", "source", "apk"], "APK + repo wajib jadi satu laporan"
         assert SOURCE_DEFAULT_FORMAT == "json", "laporan HTML source tidak boleh dibuat tanpa diminta"

@@ -133,6 +133,7 @@ def apk_facts(apk_path: str) -> dict:
     deeplinks = comps["deeplinks"]
     return {
         "package": a.get_package(),
+        "app_label": _safe(a.get_app_name),                # nama yang tampil di HP (judul laporan)
         "version_name": _safe(a.get_androidversion_name),
         "min_sdk": int(a.get_min_sdk_version() or 0),
         "target_sdk": int(a.get_target_sdk_version() or 0),

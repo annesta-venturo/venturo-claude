@@ -131,8 +131,28 @@ def scan(app: Path) -> dict:
     apply_rules(facts, {}, [], F)
     findings = [{**x, "source": "source-config", "location": _location(x, facts), "rule_location": x["location"]}
                 for x in F.items if not x.get("positive")]
-    return {"found": True, "manifest": MANIFEST, "application_id": _application_id(app), "nsc": facts["nsc_path"], "sdk": facts["sdk"],
+    return {"found": True, "manifest": MANIFEST, "application_id": _application_id(app), "app_label": app_label(app), "nsc": facts["nsc_path"], "sdk": facts["sdk"],
             "findings": findings, "uncertain": facts["uncertain"], "notes": [MERGER_NOTE]}
+
+
+def app_label(app: Path) -> str | None:
+    """Nama app dari source: android:label literal / @string/... di strings.xml, lalu `name:` pubspec."""
+    from lxml import etree
+    label = None
+    mani = app / MANIFEST
+    if mani.is_file():
+        el = etree.parse(str(mani)).getroot().find("application")
+        label = el.get(NS + "label") if el is not None else None
+    if label and label.startswith("@string/"):
+        strings = app / "android/app/src/main/res/values/strings.xml"
+        m = re.search(rf'<string name="{re.escape(label[8:])}">([^<]+)</string>',
+                      strings.read_text(errors="replace")) if strings.is_file() else None
+        label = m.group(1).strip() if m else None
+    if label and not label.startswith(("@", "$")):
+        return label
+    pub = app / "pubspec.yaml"
+    m = re.search(r"^name:\s*(\S+)", pub.read_text(errors="replace"), re.M) if pub.is_file() else None
+    return m.group(1) if m else None
 
 
 def _application_id(app: Path) -> str | None:

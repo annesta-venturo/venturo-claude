@@ -103,7 +103,7 @@ def build(apk_path, facts, re_facts, F) -> dict:
     return {
         "tool": "flutterscan", "schema": "0.1",
         "target": {
-            "app_name": facts.get("package", "?"), "package": facts.get("package"),
+            "app_name": facts.get("app_label") or facts.get("package", "?"), "package": facts.get("package"),
             "version_name": facts.get("version_name"), "flutter": facts.get("is_flutter"),
             "min_sdk": facts.get("min_sdk"), "target_sdk": facts.get("target_sdk"),
             "libapp_too_large": bool(facts.get("libapp_too_large")),

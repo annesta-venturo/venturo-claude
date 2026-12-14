@@ -298,7 +298,11 @@ TEMUAN    F001 high confirmed  MSTG-NETWORK-2
 **Laporan HTML/PDF: hanya atas permintaan.** Default-nya jawab di chat saja, jangan membuat
 file laporan. Tutup jawabanmu dengan satu baris tawaran, misalnya: "Mau saya buatkan laporan
 HTML (bisa disimpan jadi PDF lewat Ctrl-P) dari hasil scan ini?" Kalau user setuju:
-- Gabungan: ulangi perintah gabungan dengan `--format html` (satu laporan, skor dari APK).
+- APK + repo: ulangi perintah gabungan dengan `--format html`. Mesin membuat **tiga** file
+  sekaligus, sebutkan semuanya ke user beserta peruntukannya:
+  `laporan-<app>-gabungan.html` (untuk tim: satu daftar perbaikan),
+  `laporan-<app>-apk.html` (aman dibagikan ke klien/pihak luar: hanya app yang dirilis, tanpa isi repo),
+  `laporan-<app>-source.html` (untuk tim: secret repo/riwayat git, konfigurasi, library).
 - APK saja: ulangi Langkah 1 dengan `--format html`.
 - Source saja: ulangi Langkah 2 dengan `--format html`.
 Laporan itu 100% hasil mesin. Penilaian Claude (tinjauan repo) tidak masuk ke file itu;
