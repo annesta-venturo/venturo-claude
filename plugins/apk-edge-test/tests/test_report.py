@@ -1,6 +1,8 @@
 """Cek report.py: laporan terisi, password tersamar: python -m unittest discover tests"""
+import base64
 import io
 import json
+import struct
 import sys
 import tempfile
 import unittest
@@ -71,17 +73,59 @@ class Report(unittest.TestCase):
 
     def test_detail_test_case(self):
         baru = {"kode": "TC-01", "kategori": "edge-input", "hasil": "fail", "judul": "Login 300 karakter", "layar": "Login",
-                "langkah": ["Buka Login", "Isi email 300 karakter"], "expected": "Pesan validasi", "actual": "Dialog <error>"}
-        lama = {"kategori": "edge-input", "hasil": "pass", "judul": "Cari kosong", "catatan": "Semua data tampil"}
-        html = report.test_case_section([baru, lama])
-        for teks in ("TC-01", "<li>Isi email 300 karakter</li>", "Pesan validasi", "Dialog &lt;error&gt;", "Layar: Login",
-                     "TC-02", "Semua data tampil", "Bermasalah", "Aman"):
+                "langkah": ["Buka Login", "Isi email 300 karakter"], "expected": "Pesan validasi", "actual": "Dialog <error>",
+                "temuan": ["T-02"]}
+        lama = {"kode": "TC-02", "kategori": "edge-input", "hasil": "pass", "judul": "Cari kosong", "catatan": "Semua data tampil"}
+        html = report.kategori_html("edge-input", {"selesai": 2, "menit": 1.5, "ringkasan": "ok"}, [baru, lama])
+        for teks in ('id="tc-01"', "<li>Isi email 300 karakter</li>", "Pesan validasi", "Dialog &lt;error&gt;", "Layar Login",
+                     'href="#t-02">Lihat T-02', "Semua data tampil", "Bermasalah", "Aman", "1.5 menit, 1 aman, 1 bermasalah"):
             self.assertIn(teks, html)
         args = record.build_parser().parse_args(["case", "edge-input", "pass", "x", "--langkah", "a", "--expected", "b",
-                                                 "--actual", "c"])
-        self.assertEqual((args.langkah, args.expected, args.actual), (["a"], "b", "c"))
+                                                 "--actual", "c", "--temuan", "T-01"])
+        self.assertEqual((args.langkah, args.expected, args.actual, args.temuan), (["a"], "b", "c", ["T-01"]))
         with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
             record.build_parser().parse_args(["case", "edge-input", "pass", "x"])
+
+    def test_cek_temuan(self):
+        sesi = mock.Mock()
+        sesi.read_jsonl.return_value = [{"kode": "T-01"}]
+        self.assertEqual(record.cek_temuan(sesi, ["T-01", "T-01"]), ["T-01"])
+        for bad in (["T-09"], ["S-01"], ["<b>"]):
+            with self.assertRaises(common.Gagal):
+                record.cek_temuan(sesi, bad)
+
+    def test_cmd_kesimpulan_pertahankan_nilai_lama(self):
+        sesi = mock.Mock()
+        sesi.data = {"alasan_blocked": "butuh QR", "catatan_laporan": ["x"]}
+        sesi.mask.side_effect = lambda t: t.replace("Rahasia123", "***")
+        record.cmd_kesimpulan(sesi, record.build_parser().parse_args(["kesimpulan", "Baru Rahasia123"]))
+        self.assertEqual(sesi.data, {"kesimpulan": "Baru ***", "alasan_blocked": "butuh QR", "catatan_laporan": ["x"]})
+        record.cmd_kesimpulan(sesi, record.build_parser().parse_args(["kesimpulan", "a", "--alasan", "b", "--catatan", "c"]))
+        self.assertEqual((sesi.data["alasan_blocked"], sesi.data["catatan_laporan"]), ("b", ["c"]))
+
+    def test_kesimpulan_dan_matriks(self):
+        cases = [{"kode": "TC-01", "kategori": "edge-input", "hasil": "fail", "judul": "a"},
+                 {"kode": "TC-02", "kategori": "edge-input", "hasil": "blocked", "judul": "b"},
+                 {"kode": "TC-03", "kategori": "edge-jaringan", "hasil": "pass", "judul": "c"}]
+        audit = [{"severity": "high", "title": "APK bisa di-debug"}]
+        self.assertIn("<b>1 dari 3 test case bermasalah</b>, dan 1 lagi tidak bisa diuji karena butuh QR. "
+                      "Audit APK menemukan satu masalah tinggi: APK bisa di-debug.",
+                      report.verdict({"alasan_blocked": "butuh QR"}, cases, audit))
+        self.assertIn("lagi tidak bisa diuji. Ringkas.</p>", report.verdict({"kesimpulan": "Ringkas."}, cases, audit))
+        groups = report.group_cases(cases, {"edge-siklus": {"mulai": 1}})
+        self.assertEqual([g for g, _ in groups], ["edge-input", "edge-jaringan", "edge-siklus"])
+        html = report.matrix(groups, cases)
+        for teks in ('class="cell c-fail" href="#tc-01"', "2 kasus, <b>1 bermasalah</b>", "Aman, 1", "Tidak bisa diuji, 1"):
+            self.assertIn(teks, html)
+
+    def test_urut_temuan_dan_ukuran_gambar(self):
+        items = [{"kode": "T-01", "sev": "low"}, {"kode": "S-02", "sev": "info"}, {"kode": "T-02", "sev": "medium"},
+                 {"kode": "S-01", "sev": "low"}, {"kode": "S-03", "sev": "high"}]
+        self.assertEqual([f["kode"] for f in report.urut_temuan(items)], ["S-03", "T-02", "S-01", "T-01", "S-02"])
+        png = common.PNG_MAGIC + b"\0\0\0\rIHDR" + struct.pack(">II", 720, 1600) + b"\x08\x02\0\0\0"
+        uri = report.DATA_URI_PREFIX + base64.b64encode(png).decode()
+        self.assertEqual(report.png_size(uri), (720, 1600))
+        self.assertEqual(report.png_size(report.DATA_URI_PREFIX + "iVBO"), (0, 0))
 
     def test_nama_file(self):
         s = {"app": "NJS QC", "versi": "1.0.7", "mulai": "2026-12-10T09:00:00+07:00"}

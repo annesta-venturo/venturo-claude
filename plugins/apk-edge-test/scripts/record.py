@@ -3,17 +3,21 @@
   record.py status                       kategori selesai / berjalan / belum
   record.py mulai <kategori>             tandai kategori mulai (batas waktu dihitung dari sini)
   record.py case <kategori> pass|fail|blocked "<judul>" --langkah "1" --langkah "2" --expected E --actual A
-                 [--layar L] [--catatan ..]
+                 [--layar L] [--catatan ..] [--temuan T-01]
   record.py temuan --kategori K --judul J --tingkat high|medium|low|info --layar L
                    --langkah "1" --langkah "2" --expected E --actual A [--shot path]
   record.py selesai <kategori> "<ringkasan 1-3 kalimat>"
+  record.py kesimpulan "<1-2 kalimat untuk pembuka laporan>" [--alasan "<kenapa case tidak bisa diuji>"]
+                       [--catatan "<catatan kaki>"]
 """
 import argparse
+import re
 import time
 from pathlib import Path
 
 from common import DETIK_PER_MENIT, LIMIT_MENIT, PNG_MAGIC, Gagal, Sesi, main, now_wib
 
+RE_KODE_TEMUAN = re.compile(r"T-\d{2,}")
 KATEGORI = ["edge-input", "edge-interaksi", "edge-jaringan", "edge-navigasi",
             "edge-siklus", "edge-destruktif", "edge-keamanan"]
 
@@ -67,9 +71,21 @@ def cmd_case(sesi, a):
            "expected": a.expected, "actual": a.actual, "catatan": a.catatan or ""}
     rec = {k: sesi.mask(v) if isinstance(v, str) else v for k, v in rec.items()}
     rec["langkah"] = [sesi.mask(s) for s in a.langkah]
+    if a.temuan:
+        rec["temuan"] = cek_temuan(sesi, a.temuan)
     sesi.append_jsonl("cases.jsonl", rec)
     sesi.log(f"case {kode} {a.kategori} {a.hasil}: {a.judul}")
     print(f"OK case {kode} dicatat ({a.hasil})")
+
+
+def cek_temuan(sesi, kode):
+    """--temuan harus kode temuan yang sudah dicatat (T-01): baris case di laporan menaut ke kartu temuannya."""
+    ada = {f["kode"] for f in sesi.read_jsonl("findings.jsonl")}
+    salah = [k for k in kode if not RE_KODE_TEMUAN.fullmatch(k) or k not in ada]
+    if salah:
+        raise Gagal(f"--temuan tidak dikenal: {sesi.mask(', '.join(salah))}. Catat dulu dengan `record.py temuan`; yang ada: "
+                    f"{', '.join(sorted(ada)) or '-'}")
+    return list(dict.fromkeys(kode))  # --temuan ganda disimpan sekali
 
 
 def cek_shot(sesi, shot):
@@ -120,6 +136,17 @@ def cmd_selesai(sesi, a):
     print(f"OK {a.kategori} selesai ({p['menit']} menit), HP direset. Belum: {', '.join(sisa) or '-'}")
 
 
+def cmd_kesimpulan(sesi, a):
+    """Kalimat pembuka laporan (setelah jumlah test case bermasalah) dan catatan kaki, mis. kategori berhenti lebih awal."""
+    sesi.data["kesimpulan"] = sesi.mask(a.kesimpulan)
+    if a.alasan is not None:  # tanpa --alasan/--catatan: nilai sebelumnya dipertahankan
+        sesi.data["alasan_blocked"] = sesi.mask(a.alasan)
+    if a.catatan is not None:
+        sesi.data["catatan_laporan"] = [sesi.mask(c) for c in a.catatan]
+    sesi.save()
+    print("OK kesimpulan laporan disimpan")
+
+
 def build_parser():
     p = argparse.ArgumentParser(prog="record.py")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -136,6 +163,7 @@ def build_parser():
     s.add_argument("--actual", required=True)
     s.add_argument("--layar")
     s.add_argument("--catatan")
+    s.add_argument("--temuan", action="append")
     s.set_defaults(fn=cmd_case)
     s = sub.add_parser("temuan")
     for name in ("kategori", "judul", "layar", "expected", "actual"):
@@ -148,6 +176,11 @@ def build_parser():
     s.add_argument("kategori")
     s.add_argument("ringkasan")
     s.set_defaults(fn=cmd_selesai)
+    s = sub.add_parser("kesimpulan")
+    s.add_argument("kesimpulan")
+    s.add_argument("--alasan")
+    s.add_argument("--catatan", action="append")
+    s.set_defaults(fn=cmd_kesimpulan)
     return p
 
 

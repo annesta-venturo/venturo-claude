@@ -33,17 +33,18 @@ Skrip: `${CLAUDE_PLUGIN_ROOT}/scripts/` (dev checkout: dua tingkat di atas file 
    - `GAGAL: ... --timpa-app-terpasang` → app production sudah ada di HP dan akan ditimpa (tes jalan di data/login asli HP itu). Tanya user; ya → ulangi dengan `--timpa-app-terpasang`.
    - `GAGAL` lain (HP tidak tersambung, unauthorized, aapt tidak ada) → sampaikan pesannya ke user dan berhenti.
    - Output menyebut "Lanjutan sesi: kategori selesai = ..." → sesi hari ini dilanjutkan; lewati kategori itu.
+   - Output menyebut "Sesi sebelumnya: ... Uji ulang dulu" → di tiap kategori, uji ulang temuan lama kategori itu lebih dulu (langkahnya sama), catat hasilnya sebagai case (masih ada → `temuan` + case `fail --temuan`; sudah benar → case `pass` dengan judul yang menyebut kondisi temuan lama), baru eksplorasi. Laporan otomatis memuat bagian "Dibanding pengujian sebelumnya" (Masih ada / Baru / Sudah diperbaiki / Tidak diuji ulang).
 2. **Per kategori** (urut sesuai pilihan user):
    1. `S/record.py mulai <kategori>` (HP direset: jaringan nyala, potret, izin yang dicabut diberikan lagi; batas 15 menit dihitung).
    2. Baca `charters/<kategori>.md`.
    3. Loop: `S/device.py layar` → pilih edge case → aksi → `layar` lagi untuk melihat hasil. Login normal hanya untuk mencapai layar uji, bukan test case.
-   4. Tiap edge case selesai: `S/record.py case <kategori> pass|fail|blocked "<kondisi tak wajar>" --layar "<layar>" --langkah "<langkah 1>" --langkah "<langkah 2>" --expected "<seharusnya>" --actual "<yang terlihat>"`. Judul menyebut kondisinya, mis. "Kirim form dengan nama 300 karakter". Langkah ditulis dalam bahasa user (menu/tombol yang ditekan, isian), bukan perintah adb: semua case tampil di bagian Detail Test Case laporan. Case `blocked`: `--actual` berisi alasannya.
+   4. Tiap edge case selesai: `S/record.py case <kategori> pass|fail|blocked "<kondisi tak wajar>" --layar "<layar>" --langkah "<langkah 1>" --langkah "<langkah 2>" --expected "<seharusnya>" --actual "<yang terlihat>"`. Judul menyebut kondisinya, mis. "Kirim form dengan nama 300 karakter". Langkah ditulis dalam bahasa user (menu/tombol yang ditekan, isian), bukan perintah adb: semua case tampil di tabel test case per kategori di laporan. Case `blocked`: `--actual` berisi alasannya. Case `fail` karena temuan: catat temuannya dulu (langkah 5), lalu tambahkan `--temuan T-xx` agar baris case dan kartu temuan saling tertaut (satu temuan boleh untuk beberapa case).
    5. Tiap masalah: `S/record.py temuan --kategori .. --judul .. --tingkat high|medium|low|info --layar .. --langkah "..." --langkah "..." --expected .. --actual ..` (screenshot otomatis). Hanya yang benar-benar terlihat; jangan mengarang.
    6. Setelah aksi berisiko, `S/device.py crash --clear`: FATAL/ANR/Unhandled Exception = temuan high, KECUALI app mati tepat sesudah `destruct.py kill` atau `deny-permissions` (itu disengaja).
    7. Output skrip berisi `APP TIDAK BERJALAN` setelah aksi biasa → temuan high, lalu `device.py buka`.
    8. Muncul `BATAS WAKTU` atau ±40 aksi → tutup: `S/record.py selesai <kategori> "<ringkasan 1-3 kalimat>"` (HP direset).
 3. **Audit keamanan.** Setelah kategori selesai (app masih terpasang, sudah login bila ada akun): `S/security_audit.py` → `audit.json`.
-4. **Laporan.** `S/report.py` → `./hasil/Laporan-Pengujian-<App>-v<versi>-<Staging|Production>-<tanggal>.pdf` + `.html`. Beri user path PDF, jumlah temuan per tingkat, dan 3 temuan terpenting.
+4. **Laporan.** Dulu `S/record.py kesimpulan "<1-2 kalimat terpenting, mis. masalah tinggi dari audit>" --alasan "<kenapa case tidak bisa diuji, mis. butuh QR fisik>" [--catatan "<catatan kaki, mis. kategori yang berhenti lebih awal>"]`: kalimat pembuka laporan menjadi "X dari N test case bermasalah, dan Y lagi tidak bisa diuji karena <alasan>. <kesimpulan>". Lalu `S/report.py` → `./hasil/Laporan-Pengujian-<App>-v<versi>-<Staging|Production>-<tanggal>.pdf` + `.html`. Beri user path PDF, jumlah temuan per tingkat, dan 3 temuan terpenting.
 5. **Akhir.** `S/device.py reset` (setelan HP kembali seperti sebelum sesi pertama di HP ini; izin yang dicabut `deny-permissions` diberikan lagi). Juga wajib saat user menghentikan sesi. Jangan uninstall app tanpa izin user.
 
 ## Perintah
@@ -52,7 +53,9 @@ Skrip: `${CLAUDE_PLUGIN_ROOT}/scripts/` (dev checkout: dua tingkat di atas file 
 |---|---|
 | `device.py layar [nama]` | screenshot + daftar elemen `#n Class text=.. (x,y) clickable` |
 | `device.py tap n` / `tap x y` | tap elemen nomor n dari `layar` terakhir (tulis `tap 3`, bukan `tap #3`: `#` tanpa kutip dibaca shell sebagai komentar) / koordinat |
+| `device.py tap-rekam n` / `tap-rekam x y [--detik 4] [--nama login-300]` | tap lalu screenshot beruntun tanpa daftar elemen; hanya frame yang berubah disimpan ke `shots/`. Pakai bila aksi memunculkan dialog/toast/snackbar yang hilang sendiri dalam 1-2 detik (mis. error login, info offline); `layar` (3-4 detik) sering melewatkannya. Jadikan bukti: `record.py temuan ... --shot <path frame>` |
 | `device.py ketik "<teks>"` / `ketik --akun email\|password` | ketik ke field fokus (tap field dulu). Teks diawali `-`: `ketik -- "-12"` |
+| `device.py pasang-keyboard <ADBKeyboard.apk>` | pasang ADB Keyboard untuk `ketik` non-ASCII (hanya setelah user setuju) |
 | `device.py hapus-teks`, `back`, `buka` | kosongkan field (Android < 13: maks 500 karakter), tombol back, buka app |
 | `device.py reset` | akhir sesi: setelan HP asli + izin yang dicabut dikembalikan |
 | `device.py swipe up\|down\|left\|right` | swipe terskala ukuran screenshot `layar` terakhir (`up` = scroll ke bawah). Setelah `rotate` atau `record.py mulai`, jalankan `layar` dulu |
@@ -64,6 +67,8 @@ Skrip: `${CLAUDE_PLUGIN_ROOT}/scripts/` (dev checkout: dua tingkat di atas file 
 | `destruct.py rotate landscape\|portrait` | putar layar. Selalu `portrait` lagi |
 | `destruct.py deny-permissions` | cabut semua izin runtime lalu buka lagi |
 | `record.py status` | kategori selesai/berjalan/belum |
+| `record.py case ... --temuan T-xx` | tautkan case ke temuan yang sudah dicatat (boleh berulang) |
+| `record.py kesimpulan "<teks>" [--alasan ..] [--catatan ..]` | kalimat pembuka + catatan kaki laporan |
 
 Nama tool di charter → skrip: network → `destruct.py network`, background_app → `background`, kill_app → `kill`, monkey → `monkey`, rotate → `rotate`, deny_permissions → `deny-permissions`, observe → `device.py layar`.
 
@@ -75,4 +80,4 @@ User menghentikan kamu (Esc) kapan saja. Sesi berikutnya: `device.py setup` deng
 
 - HP tanpa scan QR fisik: langkah yang butuh scan dicatat `blocked`, bukan bug.
 - Layar tanpa elemen terbaca (Flutter tanpa Semantics): baca screenshot, tap koordinat.
-- Teks di `ketik` diketik apa adanya lewat `adb input text` (karakter shell sudah di-escape). Emoji/non-ASCII dan `%s` ditolak skrip: catat case `blocked`.
+- Teks ASCII di `ketik` diketik lewat `adb input text` (karakter shell sudah di-escape). Emoji/non-ASCII/zero-width dan `%s` otomatis lewat ADB Keyboard; bila skrip menjawab `GAGAL: ... butuh ADB Keyboard`, tanya user (AskUserQuestion) apakah boleh memasang ADB Keyboard di HP. Ya → user memberi path ADBKeyboard.apk → `S/device.py pasang-keyboard <apk>` lalu ulangi `ketik`; tidak → case `blocked`. Baris baru/tab tidak bisa diketik: `blocked`.
