@@ -100,6 +100,9 @@ def render_combined(comb: dict) -> str:
     summary = " · ".join(f"<b>{counts[s]}</b> {SEV_LABEL[s]}" for s in SEV_LABEL if counts.get(s))
     origin = summ["by_origin"]
     notices = []
+    ver = comb.get("version") or {}
+    if ver.get("status") and ver["status"] != "sama":
+        notices.append(f'<div class="notice strong"><b>APK dan repo mungkin bukan versi yang sama.</b>{esc(ver["note"])}</div>')
     if comb["package_match"] is False:
         notices.append(f'<div class="notice strong"><b>Paket APK dan repo berbeda.</b>APK <code>{esc(comb["package"])}</code>, '
                        f'repo <code>{esc(comb["application_id"])}</code>. Pastikan keduanya app yang sama.</div>')
@@ -162,6 +165,8 @@ def _selfcheck() -> None:
     assert "Scan secret TIDAK dijalankan" in off, "gitleaks tak jalan harus diberi tahu, bukan dianggap bersih"
     import merge as _merge
     comb = render_combined(_merge.merge(*_merge._fixture()))
+    vcomb = render_combined({**_merge.merge(*_merge._fixture()), "version": {"status": "versi_beda", "note": "beda"}})
+    assert "mungkin bukan versi yang sama" in vcomb, "peringatan versi harus tampil"
     for needle in ("Skor APK", "APK + source", "perbaiki di android/app/src/main/AndroidManifest.xml",
                    "dijawab dari APK", "Ditemukan di keduanya: 2", "absen (default platform)"):
         assert needle in comb, f"HTML gabungan tanpa '{needle}'"

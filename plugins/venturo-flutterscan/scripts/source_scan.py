@@ -69,6 +69,44 @@ def pubspec_assets(repo: Path) -> list[str]:
     return out
 
 
+VERSION_NOTE = {
+    "sama": "APK dan repo versi yang sama.",
+    "repo_lebih_baru": "Repo sudah {ahead} commit di depan tag {tag} (versi APK): temuan 'APK saja' bisa sudah "
+                       "diperbaiki di repo, dan temuan 'source saja' bisa belum ada di APK yang dirilis.",
+    "repo_lebih_lama": "Repo {behind} commit di belakang tag {tag} (versi APK): perbarui checkout repo dulu.",
+    "bercabang": "Repo dan tag {tag} (versi APK) berbeda cabang ({ahead} maju, {behind} mundur): cek checkout repo.",
+    "versi_beda": "Versi pubspec ({pubspec}) beda dengan APK ({apk}) dan tak ada git tag versi APK. Bisa karena APK "
+                  "versi lain, atau versi diisi saat build (--build-name / CI). Pastikan sebelum memakai temuan gabungan.",
+    "tidak_diketahui": "Versi APK atau pubspec tidak terbaca, kecocokan versi tidak bisa dicek.",
+}
+
+
+def version_check(repo: Path, apk_version: str | None) -> dict:
+    """Apakah repo = versi APK? Git tag versi APK (kuat) lalu `version:` pubspec (lemah). Hanya baca git lokal."""
+    pub = repo / "pubspec.yaml"
+    m = re.search(r"^version:\s*([^\s#]+)", pub.read_text(errors="replace"), re.M) if pub.is_file() else None
+    pub_name = m.group(1).split("+")[0] if m else None
+    out = {"apk": apk_version, "pubspec": pub_name, "tag": None, "ahead": None, "behind": None}
+    tag = None
+    for cand in ((apk_version, f"v{apk_version}") if apk_version else ()):
+        r = subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", f"refs/tags/{cand}"],
+                           capture_output=True, text=True)
+        if r.returncode == 0:
+            tag = cand
+            break
+    if tag:
+        ahead = int(_git(repo, "rev-list", "--count", f"{tag}..HEAD").strip())
+        behind = int(_git(repo, "rev-list", "--count", f"HEAD..{tag}").strip())
+        status = ("sama" if not ahead and not behind else "repo_lebih_baru" if not behind
+                  else "repo_lebih_lama" if not ahead else "bercabang")
+        out.update(tag=tag, ahead=ahead, behind=behind)
+    elif apk_version and pub_name:
+        status = "sama" if apk_version == pub_name else "versi_beda"
+    else:
+        status = "tidak_diketahui"
+    return {**out, "status": status, "note": VERSION_NOTE[status].format(**{**out, "tag": tag})}
+
+
 def ships_in_apk(path: str, assets: list[str], app_prefix: str = "") -> bool:
     """lib/** dikompilasi ke libapp.so; assets ikut dibundel. Entri asset berakhiran / = folder.
     `path` relatif ke root git; `app_prefix` = folder app Flutter di dalamnya (monorepo), mis. "mobile/"."""
@@ -222,6 +260,14 @@ def _selfcheck(gitleaks: Path | None) -> None:
         subprocess.run(["git", "-C", str(repo), *g, "commit", "-qm", "x"], check=True)
         rep = scan(repo, gitleaks)
         shutil.rmtree(outside)
+        (repo / "pubspec.yaml").write_text((repo / "pubspec.yaml").read_text() + "version: 1.2.0+5\n")
+        assert version_check(repo, "1.2.0")["status"] == "sama" and version_check(repo, "1.3.0")["status"] == "versi_beda"
+        subprocess.run(["git", "-C", str(repo), "tag", "v1.2.0"], check=True)
+        (repo / "x.txt").write_text("x")
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(repo), *g, "commit", "-qm", "y"], check=True)
+        vc = version_check(repo, "1.2.0")
+        assert (vc["status"], vc["tag"], vc["ahead"]) == ("repo_lebih_baru", "v1.2.0", 1), vc
         assert not any(f["File"] == "link.env" for f in rep["working_tree"]), "symlink ke luar repo ikut dipindai"
         dumped = json.dumps(rep)
         assert fake not in dumped and fake[4:] not in dumped, "NILAI SECRET BOCOR ke output"

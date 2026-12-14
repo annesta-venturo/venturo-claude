@@ -333,6 +333,8 @@ def run_combined(apk_report: dict, apk: Path, repo: Path, a: argparse.Namespace)
     if src is None:
         return 2
     comb = merge.merge(apk_report, src)
+    import source_scan
+    comb["version"] = source_scan.version_check(repo, (apk_report.get("target") or {}).get("version_name"))
     fmt = a.format or SOURCE_DEFAULT_FORMAT
     out_dir = Path(a.out_dir).expanduser() if a.out_dir else apk.parent
     if a.stdout:

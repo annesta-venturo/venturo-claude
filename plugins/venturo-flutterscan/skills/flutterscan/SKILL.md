@@ -91,6 +91,9 @@ Output gabungan `combined-<apk>.json` (deterministik, dibuat mesin):
 - `summary.score` = skor APK (yang dirilis). `summary.by_origin` = jumlah per asal.
 - `uncertain[].apk_value` = nilai placeholder/SDK source yang sudah dijawab dari APK.
 - `package_match=false` = paket APK beda dengan `applicationId` repo: tanya user sebelum lanjut.
+- `version.status`: apakah repo = versi APK (git tag versi APK dulu, lalu `version:` pubspec).
+  Selain `sama`, sampaikan `version.note` di awal laporan: temuan `apk`/`source` bisa beda karena
+  versinya beda, bukan karena salah satu scanner keliru. Jangan menyimpulkan sendiri versi mana yang benar.
 - `good` = postur baik dari APK. `apk` / `source` = laporan mentah masing-masing (rincian).
 Laporkan dari `merged`; jangan menggabung ulang sendiri.
 
