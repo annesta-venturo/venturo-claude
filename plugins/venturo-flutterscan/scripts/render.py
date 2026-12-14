@@ -97,6 +97,8 @@ def _card(f):
     impact = (f'<p class="impact"><b>Kalau dibiarkan:</b> {esc(f["impact"])}</p>'
               if f.get("impact") else "")
     impact += _cvss_line(f.get("cvss"))
+    if f.get("cvss_note"):
+        impact += f'<p class="cvss">{esc(f["cvss_note"])}</p>'
     return f'''<article class="finding" data-sev="{esc("good" if pos else sev)}">
       <header class="fh">
         <span class="fid">{fid}</span>
@@ -147,7 +149,10 @@ def _exec_summary(score_display, in_scope, counts, context, controls):
         parts.append(f"Tidak ada temuan kritis; <b>{md} hal berisiko sedang</b> untuk ditinjau.")
     else:
         parts.append("Tidak ada temuan berisiko tinggi/sedang dari pindai statis.")
-    parts.append(f"Data yang dipegang diperkirakan <b>bersensitivitas {SENS_LABEL.get(lvl, lvl).lower()}</b>.")
+    if lvl == "unknown":
+        parts.append("Sensitivitas data belum dapat diperkirakan dari IPA.")
+    else:
+        parts.append(f"Data yang dipegang diperkirakan <b>bersensitivitas {SENS_LABEL.get(lvl, lvl).lower()}</b>.")
     if any(c.get("id") == "rasp" and c.get("state") == "present" for c in controls):
         parts.append("App memakai <b>proteksi runtime (RASP/anti-tamper)</b>: tahan terhadap root, "
                      "debugger, dan alat instrumentasi.")
@@ -166,11 +171,11 @@ def _sensitivity_block(context):
             "low": "Kontrol berat (mis. certificate pinning) opsional untuk app ini."}.get(lvl, "")
     return (f'<section class="sens sens-{lvl}"><div class="sens-head">'
             f'<span class="sens-lbl">Sensitivitas data (perkiraan statis)</span>'
-            f'<span class="sens-badge sens-b-{lvl}">{SENS_LABEL.get(lvl, lvl)}</span></div>'
+            f'<span class="sens-badge sens-b-{lvl}">{SENS_LABEL.get(lvl, "Belum dinilai")}</span></div>'
             f'<div class="sigs">{chips}</div><p class="sens-note">{esc(note)}</p></section>')
 
 
-def _controls_block(controls):
+def _controls_block(controls, artifact="APK"):
     if not controls:
         return ""
     rows = []
@@ -184,7 +189,7 @@ def _controls_block(controls):
                     f'<span class="ctl-lbl">{esc(c["label"])}{tag}</span>{note}</div>')
     return ('<section class="controls"><h2>Checklist kontrol keamanan</h2>'
             '<div class="ctl-grid">' + "".join(rows) + '</div>'
-            '<p class="ctl-legend">✓ ada · ✗ tidak ada · ? tak bisa dipastikan dari APK ini. '
+            f'<p class="ctl-legend">✓ ada · ✗ tidak ada · ? tak bisa dipastikan dari {artifact} ini. '
             '<b>diharapkan</b> = penting untuk tingkat sensitivitas app ini.</p></section>')
 
 
@@ -200,11 +205,14 @@ def _endpoints_block(data):
         or '<span class="muted">tak terdeteksi (mungkin di konfigurasi/runtime)</span>'
     style = ('<style>.ep-host{display:inline-block;background:var(--pre);border:1px solid var(--line2);'
              'border-radius:4px;padding:1px 7px;margin:2px 4px 2px 0;font-size:12px}</style>')
+    ios = data.get("target", {}).get("platform") == "ios"
+    path_note = "" if ios else (
+        f'<p class="muted" style="font-size:13px">{n} jalur API terbaca dari APK. Daftarnya sengaja '
+        'tidak ditampilkan: laporan ini bisa beredar, dan daftar jalur = peta untuk penyerang. '
+        'Keamanan API harus dijaga di server (otorisasi per user), bukan dengan menyembunyikan alamat.</p>')
     return (style + '<section class="endpoints"><h2 class="sec" style="color:var(--navy);border-top-color:var(--line)">'
             f'Server backend</h2><p>Host: {host_html}</p>'
-            f'<p class="muted" style="font-size:13px">{n} jalur API terbaca dari APK. Daftarnya sengaja '
-            'tidak ditampilkan: laporan ini bisa beredar, dan daftar jalur = peta untuk penyerang. '
-            'Keamanan API harus dijaga di server (otorisasi per user), bukan dengan menyembunyikan alamat.</p>'
+            + path_note +
             '</section>')
 
 
@@ -213,6 +221,14 @@ def _high_flag(counts):
     if cr:
         return f'<div class="hichip">⚠ {cr} temuan CRITICAL' + (f' · {hi} HIGH' if hi else "") + '</div>'
     return f'<div class="hichip">⚠ {hi} temuan HIGH</div>' if hi else ""
+
+
+ANDROID_SCOPE = """<li><b>Tidak diperiksa:</b> proteksi runtime (FLAG_SECURE/anti-screenshot, deteksi root/tamper, mutabilitas PendingIntent), konfigurasi WebView saat berjalan, dan <i>aturan keamanan Firebase sebenarnya</i> (hanya bisa dipastikan dengan uji dinamis).</li>
+    <li><b>Aplikasi native</b> (non-Flutter): kode DEX/Kotlin tidak dibongkar, pemindai ini khusus Dart/Flutter.</li>"""
+IOS_SCOPE = (
+    "<li><b>Tidak diperiksa:</b> efektivitas deteksi jailbreak, penyimpanan Keychain saat aplikasi "
+    "berjalan, perilaku WKWebView, dan aturan akses Firebase di server.</li>"
+)
 
 
 def render(data):
@@ -235,13 +251,15 @@ def render(data):
     platform = t.get("platform_label") or ("Flutter" if t.get("flutter") else "Native (non-Flutter)")
 
     tool_list = scan.get("static_tools", [])
-    if not t.get("flutter"):
+    ios = t.get("platform") == "ios"
+    artifact = "IPA" if ios else "APK"
+    if ios:
+        notice = "" if t.get("flutter") else '<div class="notice">IPA native. Analisis terbatas pada paket dan konfigurasi.</div>'
+    elif not t.get("flutter"):
         notice = ('<div class="notice strong"><b>Aplikasi native — bukan Flutter.</b>'
                   'Pindai ini hanya <b style="display:inline">permukaan</b> (manifest, resources, secret). '
                   'Kode aplikasi (DEX/Kotlin) <b style="display:inline">tidak dibongkar/dianalisis</b> — '
                   'pemindai kode ini khusus Flutter. Skor &amp; temuan hanya mencakup yang diperiksa, bukan logika aplikasi.</div>')
-    elif t.get("platform") == "ios":
-        notice = ""   # iOS: libapp.so/APK tak relevan; catatan khusus Android dilewati
     elif "libapp-strings" not in tool_list and t.get("libapp_too_large"):
         notice = ('<div class="notice"><b>Kode Dart tidak dianalisis.</b>'
                   'libapp.so melebihi batas ukuran analisis (512 MB), jadi temuan kripto, pinning, '
@@ -262,7 +280,7 @@ def render(data):
     mc = data.get("must_check") or []
     if mc:   # aturan akses backend: tak terlihat dari APK, dampaknya seluruh data -> tampil paling atas
         notice += ('<div class="notice strong"><b>Wajib dicek: aturan akses backend.</b>'
-                   'Tidak bisa dilihat dari APK, tapi kalau terbuka seluruh data bisa diakses orang luar.<ul>'
+                   f'Tidak bisa dilihat dari {artifact}, tapi kalau terbuka data bisa diakses orang luar.<ul>'
                    + "".join(f'<li><b style="display:inline">{esc(m["title"])}</b> ({esc(m["id"])}): {esc(m["steps"])}'
                              + (f' <b style="display:inline">Bila ternyata terbuka: CVSS {esc(m["cvss_if_open"])} (Critical).</b>'
                                 if m.get("cvss_if_open") else "") + '</li>'
@@ -281,17 +299,18 @@ def render(data):
                   + "\n".join(_card(f) for f in goods))
     app = esc(t.get("app_name") or t.get("package") or "APK")
 
-    # blok "postur" (ringkasan/sensitivitas/kontrol) khusus APK; bridge iOS tak kirim context/controls
     has_posture = bool(data.get("context"))
     context = data.get("context") or {"level": "low", "signals": []}
     controls = data.get("controls") or []
     execsum = _exec_summary(score_display, in_scope, counts, context, controls) if in_scope and has_posture else ""
     sensitivity = _sensitivity_block(context) if in_scope and has_posture else ""
-    controls_html = _controls_block(controls) if in_scope and has_posture else ""
+    controls_html = _controls_block(controls, artifact) if in_scope and has_posture else ""
     endpoints_html = _endpoints_block(data) if in_scope else ""
 
     return TEMPLATE.format(
         app=app,
+        artifact=artifact,
+        platform_scope=IOS_SCOPE if ios else ANDROID_SCOPE,
         execsum=execsum,
         sensitivity=sensitivity,
         controls=controls_html,
@@ -484,7 +503,7 @@ TEMPLATE = """<!doctype html>
   <div class="eyebrow">Laporan Pindai Statis · flutterscan</div>
   <h1>{app}</h1>
   <div class="rule"></div>
-  <div class="sub">Analisis Keamanan Statis APK — klasifikasi non-AI (OWASP MASVS/MSTG)</div>
+  <div class="sub">Analisis Keamanan Statis {artifact} — klasifikasi non-AI (OWASP MASVS/MSTG)</div>
 </header>
 <section class="meta">
   <div><span class="mk">Paket</span><span class="mv mono">{pkg}</span></div>
@@ -509,8 +528,7 @@ TEMPLATE = """<!doctype html>
   <h2 class="sec" style="color:var(--navy);border-top-color:var(--line)">Cakupan &amp; batasan</h2>
   <ul>
     <li><b>Statis saja</b> — aplikasi tidak dijalankan; perilaku runtime &amp; sisi server tidak diuji.</li>
-    <li><b>Tidak diperiksa:</b> proteksi runtime (FLAG_SECURE/anti-screenshot, deteksi root/tamper, mutabilitas PendingIntent), konfigurasi WebView saat berjalan, dan <i>aturan keamanan Firebase sebenarnya</i> (hanya bisa dipastikan dengan uji dinamis).</li>
-    <li><b>Aplikasi native</b> (non-Flutter): kode DEX/Kotlin tidak dibongkar, pemindai ini khusus Dart/Flutter.</li>
+    {platform_scope}
     <li>Temuan <code>needs-dynamic</code>/<code>suspected</code> adalah indikasi, <b>perlu konfirmasi</b> manual atau pengujian dinamis.</li>
     <li>Deteksi kripto/pinning/WebView berbasis pola pada string kode Dart — <b>keberadaan pola ≠ bukti pasti</b> implementasi aman/tidak.</li>
   </ul>

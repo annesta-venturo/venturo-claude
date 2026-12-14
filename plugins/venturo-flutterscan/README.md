@@ -63,9 +63,10 @@ Security, file sharing, URL scheme), entitlements (`get-task-allow`), hardening 
 (PIE, stack canary) lewat parser bawaan (LIEF opsional), pola secret, dan string Dart dari
 `App.framework`. Temuannya masuk ke **skema laporan yang sama** dengan scan APK (severity +
 skor + HTML yang sama). Secret di IPA dinilai dengan **CVSS v4.0 yang sama dengan Android**.
-Catatan jujur: aturan iOS lain (ATS, Mach-O, entitlements) **belum punya vektor CVSS**
-(severity apa adanya dulu, CVSS menyusul), dan jalur iOS **belum diuji dengan IPA nyata di
-Linux**; verifikasi memakai IPA asli dilakukan di macOS.
+Laporan iOS mencantumkan CVSS v4.0 untuk aturan yang dapat dinilai, termasuk ATS,
+file sharing dan `get-task-allow`. Sinyal simbol atau string tanpa bukti dampak tampil
+sebagai informasi. Host backend diambil dari `App.framework/App` dan disaring dengan
+aturan host Dart yang sama. Pemindaian IPA asli telah diuji di macOS dengan dua parser.
 
 Library dengan celah dikenal dicek dari `pubspec.lock` terhadap database OSV (ekosistem Pub)
 yang disimpan lokal. Database diunduh sekali (sekitar 25 KB) hanya dengan

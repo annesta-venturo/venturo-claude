@@ -37,6 +37,12 @@ RULES: dict[str, tuple[str, str]] = {
                      "Skor ini berlaku HANYA bila aturan akses di server ternyata terbuka (AT:P): siapa pun bisa "
                      "membaca dan mengubah seluruh data lewat internet tanpa login."),
     "CLEARTEXT": _ON_PATH_CLEARTEXT,
+    "IOS_DEBUGGABLE": ("AV:P/AC:L/AT:P/PR:N/UI:P/VC:H/VI:H/VA:N",
+                       "Akses fisik dan perangkat yang mengizinkan debugging diperlukan. "
+                       "Debugger dapat membaca dan mengubah memori proses."),
+    "IOS_FILE_SHARING": ("AV:P/AC:L/AT:N/PR:N/UI:A/VC:L/VI:L/VA:N",
+                         "Perangkat harus memberikan akses ke dokumen yang dibagikan. "
+                         "Dampak terbatas pada direktori Documents."),
     "DEBUGGABLE": ("AV:P/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:N",
                    "Butuh HP korban secara fisik (sambung adb lewat USB, AV:P); malware di HP tidak bisa "
                    "menyambungkan debugger. Setelah tersambung, memori dan perilaku app terbuka penuh."),

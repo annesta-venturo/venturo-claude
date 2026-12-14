@@ -111,25 +111,9 @@ def _check_macho_otool_fallback(binary_path: Path, display_name: str, summary: S
 def _extract_entitlements_dict(
     app_dir: Path, main_macho: Optional[MachOInfo], summary: ScanSummary
 ) -> Optional[dict]:
-    """Read entitlements cross-platform via LC_CODE_SIGNATURE, mobileprovision, or macOS codesign."""
-    if main_macho and main_macho.entitlements:
+    """Read entitlements cross-platform via LC_CODE_SIGNATURE or macOS codesign."""
+    if main_macho and main_macho.entitlements is not None:
         return main_macho.entitlements
-
-    prov_path = app_dir / "embedded.mobileprovision"
-    if prov_path.exists():
-        raw_prov = prov_path.read_bytes()
-        start = raw_prov.find(b"<?xml")
-        if start == -1:
-            start = raw_prov.find(b"<plist")
-        end = raw_prov.find(b"</plist>")
-        if start != -1 and end != -1:
-            try:
-                parsed = plistlib.loads(raw_prov[start : end + len(b"</plist>")])
-                if isinstance(parsed, dict) and isinstance(parsed.get("Entitlements"), dict):
-                    summary.tools_used.append("mobileprovision-parser (built-in)")
-                    return parsed["Entitlements"]
-            except Exception:
-                pass
 
     codesign_bin = find_executable("codesign")
     if codesign_bin:
@@ -159,8 +143,10 @@ def _check_entitlements(
     app_dir: Path, main_macho: Optional[MachOInfo], summary: ScanSummary
 ) -> None:
     entitlements = _extract_entitlements_dict(app_dir, main_macho, summary)
-    if not entitlements:
+    summary.metadata["entitlements_read"] = entitlements is not None
+    if entitlements is None:
         return
+    summary.metadata["debuggable"] = entitlements.get("get-task-allow") is True
 
     if entitlements.get("get-task-allow") is True:
         summary.findings.append(
@@ -221,6 +207,7 @@ def _analyze_info_plist(plist_bytes: bytes, summary: ScanSummary) -> str:
         )
 
     ats = info.get("NSAppTransportSecurity")
+    summary.metadata["ats"] = ats if isinstance(ats, dict) else {}
     if isinstance(ats, dict):
         if ats.get("NSAllowsArbitraryLoads") is True:
             summary.findings.append(
@@ -546,6 +533,8 @@ def scan_ipa(
                 combined_ascii.extend(ascii_lines)
                 all_urls.update(extract_urls(ascii_lines, ignore_prefixes=ignore_prefixes))
                 joined_ios_strings = "\n".join(ascii_lines)
+                from facts import _facts_from_text
+                summary.metadata["dart_facts"] = _facts_from_text(joined_ios_strings)
                 scan_text_with_rules(
                     joined_ios_strings,
                     "Frameworks/App.framework/App",

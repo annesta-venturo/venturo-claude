@@ -136,10 +136,11 @@ iOS = jalur tersendiri (bukan gabungan dengan `--source`). Perintahnya sama, tar
 
 Hasilnya laporan **format yang sama** (findings, severity, skor, HTML) dengan scan APK, jadi
 baca dan laporkan dengan cara yang sama (Langkah 3). Yang perlu kamu sampaikan jujur:
-- Temuan secret iOS sudah ber-CVSS v4.0 (sama dengan Android). Aturan iOS lain **belum punya
-  vektor CVSS** (severity apa adanya, `cvss` tidak ada di temuan itu); CVSS-nya menyusul.
-- Jalur iOS **belum diuji dengan IPA nyata**; parser Mach-O bawaan dipakai bila `lief` tak ada.
-  Kalau ragu pada temuan Mach-O (PIE/stack canary/simbol native), tandai perlu verifikasi di macOS.
+- Temuan dengan dasar CVSS memakai v4.0. Catatan informasional seperti simbol native dan
+  referensi HTTP tanpa bukti izin ATS tidak diberi skor CVSS. Jika ada kotak **Wajib dicek**,
+  jelaskan bahwa status aturan akses Firebase perlu diperiksa di konsol.
+- IPA asli sudah diuji di macOS. Parser Mach-O bawaan tetap dipakai bila `lief` tak ada.
+  Jika entitlements tidak terbaca, sampaikan bahwa status `get-task-allow` belum diketahui.
 - Field `confidence`: `confirmed` untuk fakta Info.plist/entitlements/berkas terkemas, `suspected`
   untuk temuan berbasis string/simbol.
 
