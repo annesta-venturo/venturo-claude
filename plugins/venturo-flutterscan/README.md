@@ -83,6 +83,7 @@ Langsung dari terminal, tanpa Claude:
 ```bash
 "$FLUTTERSCAN_PY" scripts/cli.py app-release.apk -o ./hasil --format json
 "$FLUTTERSCAN_PY" scripts/cli.py app-release.apk --fail-under 70 --quiet   # gate CI
+"$FLUTTERSCAN_PY" scripts/cli.py app-release.apk --source ./my_app -o ./hasil   # APK + repo, satu laporan
 ```
 
 ## Isi plugin
@@ -93,7 +94,8 @@ Langsung dari terminal, tanpa Claude:
   `findings.py` (temuan + skor), `source_config.py` (konfigurasi Android dari source,
   aturan sama dengan scan APK), `osv.py` (library dengan celah dikenal dari
   pubspec.lock, database OSV offline), `flutterscan.py`
-  (rakit laporan), `render.py` (HTML APK), `render_source.py` (HTML scan source, hanya bila diminta), `source_scan.py` (scan repo). Cek mandiri:
+  (rakit laporan), `render.py` (HTML APK), `render_source.py` (HTML scan source / gabungan, hanya bila diminta), `merge.py`
+  (gabung APK + source jadi satu laporan, deterministik), `source_scan.py` (scan repo). Cek mandiri:
   `"$FLUTTERSCAN_PY" scripts/cli.py --selfcheck`.
 
 Kode di sini milik plugin sendiri. Asalnya diambil dari riset flutterscan (commit

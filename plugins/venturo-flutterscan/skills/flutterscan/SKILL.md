@@ -68,6 +68,32 @@ untuk memasangnya. Exit 1 = yang wajib kurang, berhenti di sini.
 
 Selalu sebutkan di laporan tingkat mana yang **jalan** dan mana yang **dilewati**.
 
+## Mana yang di-scan: repo, APK, atau keduanya (satu laporan)
+
+Repo hampir selalu ada; APK rilis belum tentu sudah di-build. Aturannya:
+- **Repo + APK rilis tersedia** -> **satu perintah gabungan** (satu laporan, temuan yang sama
+  dihitung sekali):
+  `"$PY" "${CLAUDE_PLUGIN_ROOT}/scripts/cli.py" "<path.apk>" --source "<folder app>" -o "$OUT"`
+- **Hanya repo** -> Langkah 2 saja (tanpa skor).
+- **Hanya APK** -> Langkah 1, lalu Langkah 1b mencari repo-nya.
+- Laporan terpisah hanya bila user **secara spesifik** minta salah satu ("cek repo-nya saja",
+  "bongkar APK ini saja") atau memang cuma satu yang tersedia.
+
+Mulai dari repo: kalau user menunjuk repo, cari juga APK rilisnya (user menyebutnya, atau ada
+`build/app/outputs/flutter-apk/app-release.apk`). APK hasil build lokal belum tentu yang dirilis:
+tanya sekali "Ini APK yang dirilis?" sebelum memakainya. Jangan mem-build sendiri.
+
+Output gabungan `combined-<apk>.json` (deterministik, dibuat mesin):
+- `merged`: satu daftar temuan, urut severity. `origin` = `keduanya` / `apk` / `source`;
+  `fix_in` = file yang diperbaiki (termasuk placeholder gradle dan `signingConfigs`);
+  `source_severity` muncul bila source menilai beda (severity resmi tetap dari APK).
+  Temuan `kind: secret` dan `kind: library` berasal dari source.
+- `summary.score` = skor APK (yang dirilis). `summary.by_origin` = jumlah per asal.
+- `uncertain[].apk_value` = nilai placeholder/SDK source yang sudah dijawab dari APK.
+- `package_match=false` = paket APK beda dengan `applicationId` repo: tanya user sebelum lanjut.
+- `good` = postur baik dari APK. `apk` / `source` = laporan mentah masing-masing (rincian).
+Laporkan dari `merged`; jangan menggabung ulang sendiri.
+
 ## Langkah 1: scan APK
 
 ```bash
@@ -101,13 +127,13 @@ Kebocoran secret di repo bisa critical dan tidak terlihat dari APK, jadi setelah
 2. Kalau tidak, cek folder kerja dan folder induknya (sampai root git) untuk `pubspec.yaml`.
    Cocokkan `applicationId` di `android/app/build.gradle(.kts)` dengan `target.package` di
    JSON APK (cukup `grep -h applicationId`, file ini tidak berisi secret).
-   - Cocok: jalankan Langkah 2 tanpa bertanya.
+   - Cocok: jalankan ulang sebagai **perintah gabungan** (APK + `--source`) tanpa bertanya.
    - Ketemu tapi beda / `applicationId` berupa variabel: tanya "Ini repo app tersebut?"
 3. Tidak ketemu: tanya **sekali**: "Ada source code app ini? Tunjuk foldernya; secret di
    repo dan riwayat git wajib dicek." Kalau user bilang tidak ada, tulis di laporan
    "source tidak dicek".
 
-Begitu repo ketemu, Langkah 2 dijalankan **lengkap, termasuk gitleaks riwayat git**. Jangan
+Begitu repo ketemu, scan source dijalankan **lengkap, termasuk gitleaks riwayat git**. Jangan
 melewatinya karena repo besar atau lambat: beberapa menit itu kewajiban, lebih murah daripada
 secret bocor yang terlewat. Beri tahu user bahwa scan sedang berjalan dan bisa makan waktu.
 
@@ -272,8 +298,9 @@ TEMUAN    F001 high confirmed  MSTG-NETWORK-2
 **Laporan HTML/PDF: hanya atas permintaan.** Default-nya jawab di chat saja, jangan membuat
 file laporan. Tutup jawabanmu dengan satu baris tawaran, misalnya: "Mau saya buatkan laporan
 HTML (bisa disimpan jadi PDF lewat Ctrl-P) dari hasil scan ini?" Kalau user setuju:
-- APK: ulangi Langkah 1 dengan `--format html`.
-- Source: ulangi Langkah 2 dengan `--format html`.
+- Gabungan: ulangi perintah gabungan dengan `--format html` (satu laporan, skor dari APK).
+- APK saja: ulangi Langkah 1 dengan `--format html`.
+- Source saja: ulangi Langkah 2 dengan `--format html`.
 Laporan itu 100% hasil mesin. Penilaian Claude (tinjauan repo) tidak masuk ke file itu;
 kalau user ingin ikut dilampirkan, tulis terpisah dengan label **Penilaian Claude**.
 

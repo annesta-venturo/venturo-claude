@@ -336,7 +336,7 @@ TEMPLATE = """<!doctype html>
   .cover .eyebrow{{font-size:11px;letter-spacing:.24em;text-transform:uppercase;
     color:#b9cde3;font-weight:600}}
   .cover h1{{margin:12px 0 0;font-family:var(--head);font-size:31px;font-weight:700;
-    line-height:1.12;max-width:72%}}
+    line-height:1.12;max-width:72%;overflow-wrap:anywhere}}
   .cover .rule{{width:58px;height:3px;background:var(--accent-lt);border-radius:2px;margin:14px 0 10px}}
   .cover .sub{{font-size:14px;font-weight:300;color:#e3edf7}}
   .cover .scorebox{{position:absolute;top:26px;right:30px;text-align:right}}

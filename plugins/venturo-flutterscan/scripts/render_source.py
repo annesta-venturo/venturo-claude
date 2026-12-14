@@ -6,60 +6,17 @@ commit), nilai secret tidak pernah ada.
 """
 from __future__ import annotations
 
+from merge import library_items, secret_items
 from render import SEV_LABEL, SEV_ORDER, TEMPLATE, _card, esc
 
 CSS = TEMPLATE[TEMPLATE.index("<style>"):TEMPLATE.index("</style>") + 8].replace("{{", "{").replace("}}", "}")
-FIX_SHIPPED = ("Cabut dan rotasi secret ini di layanannya sekarang, lalu hapus dari kode. Nilainya sudah ikut "
-               "APK yang pernah dirilis, jadi siapa pun bisa mengambilnya.")
-FIX_REPO = ("Rotasi secret ini di layanannya, lalu hapus dari repo. Menghapus saja tidak cukup: riwayat git "
-            "tetap menyimpannya untuk semua yang punya akses repo.")
-
-
-def _secret_cards(rep: dict) -> list[dict]:
-    """Gabungkan temuan file sekarang + riwayat git per (jenis, file, baris) jadi satu kartu."""
-    groups: dict[tuple, dict] = {}
-    for where, items in (("file sekarang", rep.get("working_tree") or []), ("riwayat git", rep.get("history") or [])):
-        for s in items:
-            key = (s.get("RuleID"), s.get("File"), s.get("StartLine"))
-            g = groups.setdefault(key, {"s": s, "now": False, "commits": []})
-            g["now"] = g["now"] or where == "file sekarang"
-            if where == "riwayat git" and s.get("Commit"):
-                g["commits"].append(s["Commit"][:7])
-    cards = []
-    for i, ((rule, path, line), g) in enumerate(sorted(groups.items(), key=lambda kv: (
-            SEV_ORDER.get(kv[1]["s"]["severity"], 9), kv[0][1] or "", kv[0][2] or 0)), 1):
-        s = g["s"]
-        where = ("ada di file sekarang" if g["now"] else "sudah dihapus dari file, masih di riwayat git")
-        if g["commits"]:
-            where += f"; tercatat di {len(g['commits'])} commit ({', '.join(sorted(set(g['commits']))[:5])})"
-        cards.append({
-            "id": f"S{i:02d}", "severity": s["severity"], "confidence": "suspected", "category": "MSTG-STORAGE-1",
-            "cwe": "CWE-798", "source": "gitleaks",
-            "title": f"Kemungkinan secret ({rule})" + (f": {s['Name']}" if s.get("Name") else ""),
-            "location": f"{path}:{line}", "evidence": where + ("; IKUT ke APK" if s["ships_in_apk"] else "; tidak ikut APK"),
-            "remediation": FIX_SHIPPED if s["ships_in_apk"] else FIX_REPO,
-            "cvss": {**s["cvss"], "band": s["severity"]},
-        })
-    return cards
-
-
-def _library_cards(lib: dict) -> list[dict]:
-    return [{
-        "id": f"L{i:02d}", "severity": f["severity"], "confidence": "confirmed", "category": "MSTG-CODE-5",
-        "source": "osv", "title": f"{f['package']} {f['version']}: {f['summary'] or f['id']}",
-        "location": "pubspec.lock", "evidence": f"{f['id']} ({f['url']})",
-        "remediation": ("Naikkan ke versi " + " / ".join(f["fixed"])) if f["fixed"] else "Belum ada versi perbaikan; cari pengganti paket.",
-        **({"cvss": {"score": f["cvss"]["score"], "vector": f["cvss"]["vector"], "band": f["severity"],
-                     "basis": "Skor resmi advisory (" + f["cvss"]["version"].replace("_", " ") + ")."}} if f.get("cvss") else {}),
-    } for i, f in enumerate(lib.get("findings") or [], 1)]
-
 
 def _section(title: str, cards: list[dict], empty: str) -> str:
     body = "\n".join(_card(c) for c in cards) if cards else f'<p class="note">{esc(empty)}</p>'
     return f'<h2 class="sec">{esc(title)}</h2>\n{body}'
 
 
-def _notices(rep: dict) -> str:
+def _notices(rep: dict, resolved: list[dict] | None = None) -> str:
     out = []
     gl, lib, cfg = rep.get("gitleaks") or {}, rep.get("libraries") or {}, rep.get("config") or {}
     if not gl.get("ran"):
@@ -71,7 +28,12 @@ def _notices(rep: dict) -> str:
         out.append(f'<div class="notice"><b>Database celah library sudah lama.</b>{esc(lib["warning"])}</div>')
     if not cfg.get("found"):
         out.append(f'<div class="notice"><b>Konfigurasi Android tidak dicek.</b>{esc(cfg.get("reason"))}</div>')
-    if cfg.get("uncertain"):
+    if resolved:
+        out.append('<div class="notice"><b>Nilai yang di source baru ditentukan saat build, dijawab dari APK.</b><ul>'
+                   + "".join(f'<li><code>{esc(u["what"])}</code> = <code>{esc(u["value"])}</code> di source; di APK: '
+                             f'<b style="display:inline">{esc(u["apk_value"] if u["apk_value"] is not None else "tak terbaca")}</b></li>'
+                             for u in resolved) + "</ul></div>")
+    elif cfg.get("uncertain"):
         out.append('<div class="notice"><b>Tak pasti, cek di APK rilis.</b>Nilai ini baru ditentukan saat build:<ul>'
                    + "".join(f'<li><code>{esc(u["what"])}</code> = <code>{esc(u["value"])}</code>: {esc(u["why"])}</li>'
                              for u in cfg["uncertain"]) + "</ul></div>")
@@ -80,7 +42,7 @@ def _notices(rep: dict) -> str:
 
 def render_source(rep: dict) -> str:
     cfg, lib = rep.get("config") or {}, rep.get("libraries") or {}
-    secrets, libs = _secret_cards(rep), _library_cards(lib)
+    secrets, libs = secret_items(rep), library_items(lib)
     configs = sorted(cfg.get("findings") or [], key=lambda f: SEV_ORDER.get(f["severity"], 9))
     allc = secrets + configs + libs
     counts = {s: sum(1 for c in allc if c["severity"] == s) for s in SEV_LABEL}
@@ -117,6 +79,68 @@ dan commit dari gitleaks --redact. Severity mengikuti pita CVSS v4.0 (FIRST). Ce
 </div></body></html>"""
 
 
+ORIGIN_LABEL = {"keduanya": "APK + source", "apk": "APK saja", "source": "source saja"}
+
+
+def _merged_card(x: dict) -> str:
+    """Kartu temuan gabungan: label asal + file yang diperbaiki."""
+    loc = x["location"]
+    if x.get("fix_in") and x["fix_in"] != loc:
+        loc = f"APK: {loc} · perbaiki di {x['fix_in']}"
+    note = (f" (di source: {x['source_severity']})" if x.get("source_severity") else "")
+    return _card({**x, "id": x["mid"], "location": loc, "source": ORIGIN_LABEL[x["origin"]],
+                  "evidence": (x.get("evidence") or "") + note})
+
+
+def render_combined(comb: dict) -> str:
+    """Satu laporan untuk APK + source. Skor dari APK; daftar temuan dari `merged` (deterministik)."""
+    apk, src = comb["apk"], comb["source"]
+    t, summ = apk.get("target") or {}, comb["summary"]
+    counts = summ["counts"]
+    summary = " · ".join(f"<b>{counts[s]}</b> {SEV_LABEL[s]}" for s in SEV_LABEL if counts.get(s))
+    origin = summ["by_origin"]
+    notices = []
+    if comb["package_match"] is False:
+        notices.append(f'<div class="notice strong"><b>Paket APK dan repo berbeda.</b>APK <code>{esc(comb["package"])}</code>, '
+                       f'repo <code>{esc(comb["application_id"])}</code>. Pastikan keduanya app yang sama.</div>')
+    gl_apk = (apk.get("scan_meta") or {}).get("gitleaks") or {}
+    if gl_apk.get("requested") and not gl_apk.get("ran"):
+        notices.append(f'<div class="notice strong"><b>Scan secret di APK TIDAK dijalankan.</b>{esc(gl_apk.get("reason"))}</div>')
+    for m in apk.get("must_check") or []:
+        notices.append(f'<div class="notice strong"><b>Wajib dicek: {esc(m["title"])}.</b>{esc(m["steps"])}'
+                       + (f' Bila ternyata terbuka: CVSS {esc(m["cvss_if_open"])} (Critical).' if m.get("cvss_if_open") else "")
+                       + "</div>")
+    notices.append(_notices(src, comb["uncertain"]))
+    good = comb.get("good") or []
+    good_html = ("\n".join(_card(g) for g in good)) if good else ""
+    name = esc(t.get("package") or "app")
+    return f"""<!doctype html><html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Laporan {name}</title>{CSS}
+<style>.note{{color:var(--muted);font-size:13.5px}} h2.sec{{margin-top:26px;color:var(--navy)}}</style></head>
+<body><div class="wrap">
+<header class="cover">
+  <div class="scorebox"><div class="n">{esc(summ["score"] if summ["score"] is not None else "-")}<small>/100</small></div><div class="cap">Skor APK</div></div>
+  <div class="eyebrow">Laporan Pindai APK + Source · flutterscan</div>
+  <h1>{name}</h1><div class="rule"></div>
+  <div class="sub">APK yang dirilis dan repo-nya dalam satu laporan (non-AI, OWASP MASVS/MSTG, CVSS v4.0)</div>
+</header>
+<section class="meta">
+  <div><span class="mk">Versi APK</span><span class="mv">{esc(t.get("version_name") or "-")}</span></div>
+  <div><span class="mk">SDK APK</span><span class="mv">min {esc(t.get("min_sdk"))} / target {esc(t.get("target_sdk"))}</span></div>
+  <div><span class="mk">Repo</span><span class="mv mono">{esc(src.get("repo"))}</span></div>
+  <div><span class="mk">Paket dicek</span><span class="mv">{esc((src.get("libraries") or {}).get("checked", "-"))}</span></div>
+</section>
+<p class="execsum">{(summary + ".") if summary else "Tidak ada temuan."} Ditemukan di keduanya: {origin["keduanya"]},
+hanya APK: {origin["apk"]}, hanya source: {origin["source"]}. Skor hanya dari APK, karena yang menyentuh user adalah yang dirilis.</p>
+{"".join(notices)}
+<h2 class="sec">Temuan</h2>
+{"".join(_merged_card(x) for x in comb["merged"]) or '<p class="note">Tidak ada temuan.</p>'}
+{('<h2 class="sec good-sec">Postur baik</h2>' + good_html) if good_html else ""}
+<footer>flutterscan: laporan gabungan APK + source (non-AI, deterministik). Nilai secret tidak pernah dibaca. Severity
+mengikuti pita CVSS v4.0 (FIRST); temuan di APK dan source dihitung sekali. Cetak ke PDF via Ctrl-P.</footer>
+</div></body></html>"""
+
+
 def _selfcheck() -> None:
     cv = {"id": "EMBEDDED_SECRET", "score": 9.3, "vector": "CVSS:4.0/AV:N", "basis": "b"}
     s = {"RuleID": "aws-access-token", "File": "lib/k.dart", "StartLine": 3, "ships_in_apk": True,
@@ -135,6 +159,11 @@ def _selfcheck() -> None:
         assert needle in page, f"HTML tanpa '{needle}'"
     off = render_source({**rep, "gitleaks": {"ran": False, "reason": "biner tak ada"}, "working_tree": [], "history": []})
     assert "Scan secret TIDAK dijalankan" in off, "gitleaks tak jalan harus diberi tahu, bukan dianggap bersih"
+    import merge as _merge
+    comb = render_combined(_merge.merge(*_merge._fixture()))
+    for needle in ("Skor APK", "APK + source", "perbaiki di android/app/src/main/AndroidManifest.xml",
+                   "dijawab dari APK", "Ditemukan di keduanya: 2", "absen (default platform)"):
+        assert needle in comb, f"HTML gabungan tanpa '{needle}'"
     print("render_source selfcheck OK")
 
 

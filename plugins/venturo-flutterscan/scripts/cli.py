@@ -269,41 +269,79 @@ def open_in_browser(html: Path | None) -> None:
         pass
 
 
-def run_source(repo: Path, a: argparse.Namespace) -> int:
-    """Scan kebocoran dari repo. Nilai secret tak pernah ada di output (lihat source_scan)."""
+def scan_source(repo: Path) -> dict | None:
+    """Secret (gitleaks riwayat + file), konfigurasi Android, library. None = gagal (pesan ke stderr).
+    Nilai secret tak pernah ada di output (lihat source_scan)."""
+    import osv
+    import source_config
     import source_scan
     if not (repo / "pubspec.yaml").is_file():
         print(f"pubspec.yaml tak ada di {repo}; tunjuk folder app Flutter (yang berisi pubspec.yaml)",
               file=sys.stderr)
-        return 2
+        return None
     try:
         rep = source_scan.scan(repo, GITLEAKS)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
         print(f"scan source gagal: {e}", file=sys.stderr)
-        return 2
-    import source_config
+        return None
     rep["config"] = source_config.scan(repo)   # manifest/NSC/gradle: aturan + CVSS sama dengan scan APK
-    import osv
     rep["libraries"] = osv.scan(repo)          # pubspec.lock vs DB OSV lokal; tanpa jaringan
+    return rep
+
+
+def write_report(data: dict, html: str | None, stem: Path, fmt: str, stdout: bool) -> None:
+    """Tulis JSON dan/atau HTML. HTML hanya bila fmt meminta (laporan atas permintaan user)."""
+    if stdout:
+        sys.stdout.write(html if fmt == "html" and html else json.dumps(data, indent=1, ensure_ascii=False) + "\n")
+        return
+    stem.parent.mkdir(parents=True, exist_ok=True)
+    if fmt in ("json", "both"):
+        stem.with_suffix(".json").write_text(json.dumps(data, indent=1, ensure_ascii=False))
+        print(f"json : {stem.with_suffix('.json')}")
+    if fmt in ("html", "both") and html:
+        stem.with_suffix(".html").write_text(html, encoding="utf-8")
+        print(f"html : {stem.with_suffix('.html')}  (buka di browser; Ctrl-P -> Save as PDF)")
+
+
+def run_combined(apk_report: dict, apk: Path, repo: Path, a: argparse.Namespace) -> int:
+    """APK + source jadi satu laporan (merge deterministik). Skor dari APK."""
+    import merge
+    import render_source
+    status("  scan source (secret riwayat git + konfigurasi + library), bisa beberapa menit di repo besar ...")
+    src = scan_source(repo)
+    if src is None:
+        return 2
+    comb = merge.merge(apk_report, src)
     fmt = a.format or SOURCE_DEFAULT_FORMAT
-    out = json.dumps(rep, indent=1, ensure_ascii=False)
-    if a.stdout:
-        if fmt == "html":
-            import render_source
-            sys.stdout.write(render_source.render_source(rep))
-        else:
-            sys.stdout.write(out + "\n")
-    else:
-        out_dir = Path(a.out_dir).expanduser() if a.out_dir else Path.cwd()
-        out_dir.mkdir(parents=True, exist_ok=True)
-        stem = out_dir / f"source-{Path(rep['repo']).name}"
-        if fmt in ("json", "both"):
-            stem.with_suffix(".json").write_text(out)
-            print(f"json : {stem.with_suffix('.json')}")
-        if fmt in ("html", "both"):
-            import render_source
-            stem.with_suffix(".html").write_text(render_source.render_source(rep), encoding="utf-8")
-            print(f"html : {stem.with_suffix('.html')}  (buka di browser; Ctrl-P -> Save as PDF)")
+    html = render_source.render_combined(comb) if fmt in ("html", "both") else None
+    out_dir = Path(a.out_dir).expanduser() if a.out_dir else apk.parent
+    write_report(comb, html, out_dir / f"combined-{apk.stem}", fmt, a.stdout)
+    if not a.quiet:
+        s = comb["summary"]
+        status(f"  skor APK {s['score']}  |  " + "  ".join(f"{k} {v}" for k, v in s["counts"].items())
+               + f"  |  keduanya {s['by_origin']['keduanya']}, APK saja {s['by_origin']['apk']}, "
+               f"source saja {s['by_origin']['source']}")
+        if comb["package_match"] is False:
+            status(f"  PERINGATAN: paket APK {comb['package']} beda dengan repo {comb['application_id']}")
+    return 0
+
+
+def scan_mode(apk_arg: str | None, source_arg: str | None) -> str:
+    """APK + repo -> satu laporan gabungan; selain itu sesuai yang tersedia."""
+    if apk_arg and source_arg:
+        return "combined"
+    return "source" if source_arg else "apk"
+
+
+def run_source(repo: Path, a: argparse.Namespace) -> int:
+    rep = scan_source(repo)
+    if rep is None:
+        return 2
+    fmt = a.format or SOURCE_DEFAULT_FORMAT
+    import render_source
+    html = render_source.render_source(rep) if fmt in ("html", "both") else None
+    out_dir = Path(a.out_dir).expanduser() if a.out_dir else Path.cwd()
+    write_report(rep, html, out_dir / f"source-{Path(rep['repo']).name}", fmt, a.stdout)
     if not a.quiet:
         gl = rep["gitleaks"]
         if gl["ran"]:
@@ -366,6 +404,10 @@ def main() -> int:
         osv._selfcheck()
         import render_source
         render_source._selfcheck()
+        import merge
+        merge._selfcheck()
+        assert [scan_mode("a.apk", "repo"), scan_mode(None, "repo"), scan_mode("a.apk", None)] == [
+            "combined", "source", "apk"], "APK + repo wajib jadi satu laporan"
         assert SOURCE_DEFAULT_FORMAT == "json", "laporan HTML source tidak boleh dibuat tanpa diminta"
         assert ap.get_default("format") is None, "--format tanpa default supaya --source jatuh ke json"
         print("cli selfcheck OK")
@@ -378,7 +420,8 @@ def main() -> int:
               else f"database OSV gagal diunduh: {res['reason']}", file=sys.stderr if not res["ok"] else sys.stdout)
         return 0 if res["ok"] else 2
 
-    if a.source:
+    mode = scan_mode(a.apk, a.source)
+    if mode == "source":
         return run_source(Path(a.source).expanduser(), a)
 
     if not a.apk:
@@ -406,6 +449,8 @@ def main() -> int:
         return 2
 
     report = run_scan(apk, not a.no_gitleaks, a.quiet)
+    if mode == "combined":   # APK + repo tersedia -> satu laporan gabungan
+        return run_combined(report, apk, Path(a.source).expanduser(), a)
 
 
     if a.stdout:  # pipeline: hasil ke stdout, ringkasan ke stderr

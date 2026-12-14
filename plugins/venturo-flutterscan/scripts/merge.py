@@ -1,0 +1,210 @@
+"""Gabungkan hasil scan APK + scan source jadi satu laporan. Deterministik: kunci cocok tetap,
+urutan tetap, tanpa tebakan. Hasilnya JSON terstruktur yang bisa diolah Claude lebih lanjut.
+
+Aturan gabung:
+- Temuan konfigurasi yang ada di APK dan source (aturan sama) jadi SATU item `origin: keduanya`.
+  Kunci: kategori + lokasi aturan (nama komponen dicocokkan juga bila ditulis relatif `.Nama`).
+  Severity diambil dari APK (yang benar-benar dirilis); bila source beda, dicatat `source_severity`.
+- Temuan yang hanya di salah satu: `origin: apk` / `origin: source`.
+- Secret repo + library = `origin: source` (nilai secret tidak pernah ada di data ini).
+- Placeholder `${...}` / SDK tak terbaca di source dijawab dari APK bila APK membawa nilainya.
+- Skor = skor APK saja (yang menyentuh user adalah yang dirilis).
+"""
+from __future__ import annotations
+
+SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+ORIGIN_ORDER = {"keduanya": 0, "apk": 1, "source": 2}
+FIX_SHIPPED = ("Cabut dan rotasi secret ini di layanannya sekarang, lalu hapus dari kode. Nilainya sudah ikut "
+               "APK yang pernah dirilis, jadi siapa pun bisa mengambilnya.")
+FIX_REPO = ("Rotasi secret ini di layanannya, lalu hapus dari repo. Menghapus saja tidak cukup: riwayat git "
+            "tetap menyimpannya untuk semua yang punya akses repo.")
+MANIFEST = "android/app/src/main/AndroidManifest.xml"
+# temuan APK yang berasal dari atribut placeholder di source: (kategori, awalan lokasi aturan APK)
+PLACEHOLDER_RULES = {"android:usesCleartextTraffic": ("MSTG-NETWORK-2", "AndroidManifest"),
+                     "android:allowBackup": ("MSTG-STORAGE-8", "AndroidManifest"),
+                     "android:networkSecurityConfig": (None, "network_security_config")}
+MANIFEST_FLAGS = {"android:usesCleartextTraffic": "usesCleartextTraffic", "android:allowBackup": "allowBackup",
+                  "android:networkSecurityConfig": "networkSecurityConfig"}
+
+
+def secret_items(rep: dict) -> list[dict]:
+    """Temuan secret file sekarang + riwayat git digabung per (jenis, file, baris)."""
+    groups: dict[tuple, dict] = {}
+    for where, items in (("now", rep.get("working_tree") or []), ("history", rep.get("history") or [])):
+        for s in items:
+            g = groups.setdefault((s.get("RuleID"), s.get("File"), s.get("StartLine")),
+                                  {"s": s, "now": False, "commits": set()})
+            g["now"] = g["now"] or where == "now"
+            if where == "history" and s.get("Commit"):
+                g["commits"].add(s["Commit"][:7])
+    out = []
+    for i, ((rule, path, line), g) in enumerate(sorted(groups.items(), key=lambda kv: (
+            SEV_ORDER.get(kv[1]["s"]["severity"], 9), kv[0][1] or "", kv[0][2] or 0)), 1):
+        s = g["s"]
+        where = "ada di file sekarang" if g["now"] else "sudah dihapus dari file, masih di riwayat git"
+        if g["commits"]:
+            where += f"; tercatat di {len(g['commits'])} commit ({', '.join(sorted(g['commits'])[:5])})"
+        out.append({
+            "id": f"S{i:02d}", "severity": s["severity"], "confidence": "suspected", "category": "MSTG-STORAGE-1",
+            "cwe": "CWE-798", "source": "gitleaks", "kind": "secret",
+            "title": f"Kemungkinan secret ({rule})" + (f": {s['Name']}" if s.get("Name") else ""),
+            "location": f"{path}:{line}", "in_working_tree": g["now"], "commits": sorted(g["commits"]),
+            "ships_in_apk": s["ships_in_apk"],
+            "evidence": where + ("; IKUT ke APK" if s["ships_in_apk"] else "; tidak ikut APK"),
+            "remediation": FIX_SHIPPED if s["ships_in_apk"] else FIX_REPO,
+            "cvss": {**s["cvss"], "band": s["severity"]},
+        })
+    return out
+
+
+def library_items(lib: dict) -> list[dict]:
+    return [{
+        "id": f"L{i:02d}", "severity": f["severity"], "confidence": "confirmed", "category": "MSTG-CODE-5",
+        "source": "osv", "kind": "library", "package": f["package"], "version": f["version"], "fixed": f["fixed"],
+        "title": f"{f['package']} {f['version']}: {f['summary'] or f['id']}",
+        "location": "pubspec.lock", "evidence": f"{f['id']} ({f['url']})",
+        "remediation": ("Naikkan ke versi " + " / ".join(f["fixed"])) if f["fixed"] else "Belum ada versi perbaikan; cari pengganti paket.",
+        **({"cvss": {"score": f["cvss"]["score"], "vector": f["cvss"]["vector"], "band": f["severity"],
+                     "basis": "Skor resmi advisory (" + f["cvss"]["version"].replace("_", " ") + ")."}} if f.get("cvss") else {}),
+    } for i, f in enumerate(lib.get("findings") or [], 1)]
+
+
+def _same_place(apk_loc: str, src_loc: str) -> bool:
+    """Lokasi aturan sama; komponen relatif `.Pay` di source = `com.x.Pay` di APK."""
+    return apk_loc == src_loc or (src_loc.startswith(".") and apk_loc.endswith(src_loc))
+
+
+def _match_config(apk_items: list[dict], src_items: list[dict]) -> list[dict]:
+    used, out = set(), []
+    for s in src_items:
+        hit = next((i for i, a in enumerate(apk_items) if i not in used and a["category"] == s["category"]
+                    and _same_place(a["location"], s.get("rule_location", ""))), None)
+        if hit is None:
+            out.append({**s, "origin": "source", "fix_in": s["location"]})
+            continue
+        used.add(hit)
+        a = apk_items[hit]
+        out.append({**a, "origin": "keduanya", "fix_in": s["location"],
+                    **({"source_severity": s["severity"]} if s["severity"] != a["severity"] else {})})
+    out += [{**a, "origin": "apk", "fix_in": None} for i, a in enumerate(apk_items) if i not in used]
+    return out
+
+
+def _resolve_uncertain(uncertain: list[dict], apk_target: dict) -> list[dict]:
+    """Jawab nilai `tak pasti` di source dari APK yang dirilis (bila APK membawa nilainya)."""
+    mani = apk_target.get("manifest") or {}
+    out = []
+    for u in uncertain:
+        if u["what"] in MANIFEST_FLAGS:
+            val = mani.get(MANIFEST_FLAGS[u["what"]], "?")
+            answer = ("ada (file NSC terpasang)" if val is True else "tidak ada") if isinstance(val, bool) else (
+                "absen (default platform)" if val is None else val)
+        elif u["what"] in ("minSdk", "targetSdk"):
+            answer = apk_target.get("min_sdk" if u["what"] == "minSdk" else "target_sdk")
+        else:
+            answer = None
+        out.append({**u, "apk_value": answer})
+    return out
+
+
+def _link_placeholders(merged: list[dict], uncertain: list[dict]) -> None:
+    """Temuan APK saja yang nilainya datang dari placeholder `${...}` di source: tunjuk tempat memperbaikinya."""
+    for u in uncertain:
+        rule = PLACEHOLDER_RULES.get(u["what"])
+        if not rule:
+            continue
+        cat, loc_prefix = rule
+        for x in merged:
+            if x["origin"] == "apk" and x["location"].startswith(loc_prefix) and cat in (None, x["category"]):
+                x["fix_in"] = f"{MANIFEST} ({u['what']}={u['value']}, nilainya diisi manifestPlaceholders di gradle)"
+
+
+def merge(apk_rep: dict, src_rep: dict) -> dict:
+    cfg = src_rep.get("config") or {}
+    apk_items = [x for x in apk_rep.get("findings", []) if not x.get("positive")]
+    merged = _match_config(apk_items, cfg.get("findings") or [])
+    merged += [{**x, "origin": "source", "fix_in": x["location"]} for x in secret_items(src_rep)]
+    merged += [{**x, "origin": "source", "fix_in": "pubspec.lock"} for x in library_items(src_rep.get("libraries") or {})]
+    uncertain = _resolve_uncertain(cfg.get("uncertain") or [], apk_rep.get("target") or {})
+    _link_placeholders(merged, uncertain)
+    gradle = (cfg.get("sdk") or {}).get("gradle")
+    for x in merged:   # kunci penanda tangan diatur di signingConfigs gradle
+        if gradle and (x.get("cvss") or {}).get("id") == "DEBUG_SIGNED":
+            x["fix_in"] = f"{gradle} (signingConfigs.release)"
+    merged.sort(key=lambda x: (SEV_ORDER.get(x["severity"], 9), ORIGIN_ORDER[x["origin"]], x["title"], x["location"]))
+    for i, x in enumerate(merged, 1):
+        x["mid"] = f"M{i:03d}"
+    app_id, pkg = cfg.get("application_id"), (apk_rep.get("target") or {}).get("package")
+    return {
+        "tool": "flutterscan", "schema": "0.2-combined",
+        "package_match": None if not app_id or not pkg else app_id == pkg,
+        "package": pkg, "application_id": app_id,
+        "summary": {"score": (apk_rep.get("summary") or {}).get("score"),
+                    "counts": {s: sum(1 for x in merged if x["severity"] == s) for s in SEV_ORDER},
+                    "by_origin": {o: sum(1 for x in merged if x["origin"] == o) for o in ORIGIN_ORDER}},
+        "merged": merged,
+        "uncertain": uncertain,
+        "good": [x for x in apk_rep.get("findings", []) if x.get("positive")],
+        "apk": apk_rep, "source": src_rep,
+    }
+
+
+def _fixture() -> tuple[dict, dict]:
+    """Contoh kecil APK + source untuk selfcheck merge dan render gabungan."""
+    cv = {"id": "CLEARTEXT", "score": 7.6, "vector": "v", "band": "high"}
+    apk = {"target": {"package": "com.x", "min_sdk": 24, "target_sdk": 36,
+                      "manifest": {"usesCleartextTraffic": "true", "allowBackup": None, "networkSecurityConfig": True}},
+           "summary": {"score": 61},
+           "findings": [
+               {"id": "F001", "severity": "high", "category": "MSTG-NETWORK-2", "title": "Cleartext",
+                "location": "AndroidManifest (usesCleartextTraffic=true)", "cvss": cv},
+               {"id": "F002", "severity": "medium", "category": "MSTG-PLATFORM-1", "title": "Exported",
+                "location": "com.x.Pay"},
+               {"id": "F003", "severity": "medium", "category": "MSTG-PLATFORM-1", "title": "Exported",
+                "location": "io.plugin.Receiver"},
+               {"id": "F004", "severity": "info", "category": "MSTG-CODE-2", "title": "Baik", "location": "m",
+                "positive": True}]}
+    src = {"config": {"application_id": "com.x", "findings": [
+               {"severity": "high", "category": "MSTG-NETWORK-2", "title": "Cleartext",
+                "location": "android/app/src/main/AndroidManifest.xml",
+                "rule_location": "AndroidManifest (usesCleartextTraffic=true)"},
+               {"severity": "medium", "category": "MSTG-PLATFORM-1", "title": "Exported",
+                "location": "android/app/src/main/AndroidManifest.xml (.Pay)", "rule_location": ".Pay"},
+               {"severity": "low", "category": "MSTG-RESILIENCE-1", "title": "minSdk 23",
+                "location": "android/app/build.gradle", "rule_location": "AndroidManifest"}],
+               "uncertain": [{"what": "android:allowBackup", "value": "${allowBackup}", "why": "w"},
+                             {"what": "minSdk", "value": "a ? 24 : 23", "why": "w"}]},
+           "working_tree": [{"RuleID": "aws-access-token", "File": "lib/k.dart", "StartLine": 3, "ships_in_apk": True,
+                             "severity": "critical", "cvss": {"id": "EMBEDDED_SECRET", "score": 9.3, "vector": "v", "basis": "b"}}],
+           "history": [], "libraries": {"findings": []}}
+    return apk, src
+
+
+def _selfcheck() -> None:
+    apk, src = _fixture()
+    m = merge(apk, src)
+    got = [(x["mid"], x["severity"], x["origin"], x["fix_in"]) for x in m["merged"]]
+    assert got == [("M001", "critical", "source", "lib/k.dart:3"),
+                   ("M002", "high", "keduanya", "android/app/src/main/AndroidManifest.xml"),
+                   ("M003", "medium", "keduanya", "android/app/src/main/AndroidManifest.xml (.Pay)"),
+                   ("M004", "medium", "apk", None),
+                   ("M005", "low", "source", "android/app/build.gradle")], got
+    assert m["merged"][3]["location"] == "io.plugin.Receiver", "komponen plugin hanya di APK"
+    bk = {"id": "F009", "severity": "medium", "category": "MSTG-STORAGE-8", "title": "Backup", "location": "AndroidManifest"}
+    m2 = merge({**apk, "findings": apk["findings"] + [bk]}, src)
+    assert [x["fix_in"] for x in m2["merged"] if x["title"] == "Backup"] == [
+        "android/app/src/main/AndroidManifest.xml (android:allowBackup=${allowBackup}, nilainya diisi manifestPlaceholders di gradle)"]
+    assert m["package_match"] is True and m["summary"]["score"] == 61, "skor = skor APK"
+    assert [u["apk_value"] for u in m["uncertain"]] == ["absen (default platform)", 24], m["uncertain"]
+    assert len(m["good"]) == 1 and not any(x.get("positive") for x in m["merged"]), "positif dipisah"
+    assert merge(apk, src) == m, "deterministik: input sama -> output sama"
+    dbg = {"id": "F010", "severity": "high", "category": "MSTG-CODE-1", "title": "Debug", "location": "META-INF",
+           "cvss": {"id": "DEBUG_SIGNED"}}
+    m3 = merge({**apk, "findings": apk["findings"] + [dbg]}, {**src, "config": {**src["config"], "sdk": {"gradle": "android/app/build.gradle"}}})
+    assert [x["fix_in"] for x in m3["merged"] if x["title"] == "Debug"] == ["android/app/build.gradle (signingConfigs.release)"]
+    assert merge({**apk, "target": {**apk["target"], "package": "com.y"}}, src)["package_match"] is False
+    print("merge selfcheck OK")
+
+
+if __name__ == "__main__":
+    _selfcheck()

@@ -129,10 +129,17 @@ def scan(app: Path) -> dict:
     facts = config_facts(app)
     F = Findings()
     apply_rules(facts, {}, [], F)
-    findings = [{**x, "source": "source-config", "location": _location(x, facts)}
+    findings = [{**x, "source": "source-config", "location": _location(x, facts), "rule_location": x["location"]}
                 for x in F.items if not x.get("positive")]
-    return {"found": True, "manifest": MANIFEST, "nsc": facts["nsc_path"], "sdk": facts["sdk"],
+    return {"found": True, "manifest": MANIFEST, "application_id": _application_id(app), "nsc": facts["nsc_path"], "sdk": facts["sdk"],
             "findings": findings, "uncertain": facts["uncertain"], "notes": [MERGER_NOTE]}
+
+
+def _application_id(app: Path) -> str | None:
+    """applicationId literal di gradle app (dipakai mencocokkan repo dengan APK). Variabel = None."""
+    gradle = next((app / g for g in GRADLE_FILES if (app / g).is_file()), None)
+    m = re.search(r'applicationId\s*=?\s*["\']([\w.]+)["\']', gradle.read_text(errors="replace")) if gradle else None
+    return m.group(1) if m else None
 
 
 def _location(f: dict, facts: dict) -> str:

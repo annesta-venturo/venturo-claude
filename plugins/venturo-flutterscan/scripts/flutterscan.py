@@ -107,6 +107,10 @@ def build(apk_path, facts, re_facts, F) -> dict:
             "version_name": facts.get("version_name"), "flutter": facts.get("is_flutter"),
             "min_sdk": facts.get("min_sdk"), "target_sdk": facts.get("target_sdk"),
             "libapp_too_large": bool(facts.get("libapp_too_large")),
+            # nilai flag manifest apa adanya (None = absen); dipakai menjawab placeholder ${...} di source
+            "manifest": {"usesCleartextTraffic": facts.get("cleartext_attr"),
+                         "allowBackup": facts.get("allow_backup_attr"),
+                         "networkSecurityConfig": bool((facts.get("nsc") or {}).get("found"))},
         },
         "scan": {
             "static_tools": ["androguard"] + (["gitleaks"] if any(x["source"] == "gitleaks" for x in F.items) else [])
