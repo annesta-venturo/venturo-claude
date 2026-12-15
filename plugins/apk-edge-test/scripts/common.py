@@ -39,12 +39,13 @@ COMM_MAKS = 15  # Bionic mencetak nama proses dari /proc/self/comm: 15 karakter 
 CRASH_FILE = "crash-terakhir.txt"  # potongan logcat crash terakhir, dipakai `record.py temuan --logcat`
 RE_JWT = re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]+")
 RE_AUTH = re.compile(r"(?i)((?:bearer|basic)\s+)[\w.~+/=-]+")
-# header Authorization (skema boleh tidak ada) dan Cookie/Set-Cookie: seluruh nilainya sampai kutip/akhir baris
-RE_HEADER_RAHASIA = re.compile(r"(?i)((?:authorization|cookie)(?:\\?[\"'])?\s*[:=]\s*(?:\\?[\"'])?"
+# header Authorization (skema boleh tidak ada) dan Cookie/Set-Cookie: seluruh nilainya sampai kutip/akhir baris;
+# nilai boleh di dalam list JSON ({"set-cookie":["sid=.."]} dari response.headers.map Dio)
+RE_HEADER_RAHASIA = re.compile(r"(?i)((?:authorization|cookie)(?:\\?[\"'])?\s*[:=]\s*\[?\s*(?:\\?[\"'])?"
                                r"(?:(?:bearer|basic)\s+)?)[^\"'\\}\r\n]+")
 # kutip boleh ber-escape (JSON di dalam string log: {\"password\":\"x\"})
 RE_KUNCI_RAHASIA = re.compile(r"(?i)((?:password|passwd|pwd|token|secret|api[_-]?key|otp|session(?:[_-]?id)?)"
-                              r"(?:\\?[\"'])?\s*[:=]\s*"
+                              r"(?:\\?[\"'])?\s*[:=]\s*\[?\s*"
                               r"(?:\\?[\"'])?)[^\s\"',}&\\]+")
 
 
@@ -287,7 +288,7 @@ def filter_crash(logcat, pkg, pids=None):
     yang berjalan: error Flutter hanya diambil dari PID itu (kosong/None: app mati, semua error Flutter diambil)."""
     q = re.escape(pkg)
     proses = re.compile(rf"Process: {q}(?:[,:]|$)")
-    lain = re.compile(rf"ANR in {q}(?![\w.])|Fatal signal .*?(?:pid (?P<pid>\d+) )?\({re.escape(pkg[-COMM_MAKS:])}\)")
+    lain = re.compile(rf"ANR in {q}(?![\w.])|Fatal signal .*\({re.escape(pkg[-COMM_MAKS:])}\)")
     out, fatal, trace = [], "", ""
     for line in logcat.splitlines():
         if "FATAL EXCEPTION" in line:
@@ -318,20 +319,14 @@ def pid_baris(line):
 
 
 def baris_error(line, lain, pids=None):
-    """ANR/native crash milik app (pola `lain`; native crash dari PID app bila tercetak, karena nama proses hanya
-    15 karakter terakhir paket) atau error Flutter dari PID app."""
-    milik = lain.search(line)
-    if milik:
-        return pid_cocok(milik.group("pid"), pids)
+    """ANR/native crash milik app (pola `lain`) atau error Flutter dari PID app. Native crash tidak difilter PID:
+    app bisa sudah hidup lagi dengan PID baru saat dicek."""
+    if lain.search(line):
+        return True
     if "flutter" not in line or not RE_FLUTTER_ERROR.search(line):
         return False
     pid = RE_LOGCAT_PID.match(line)
-    return pid_cocok(pid and pid.group(1), pids)
-
-
-def pid_cocok(pid, pids):
-    """PID tidak tercetak atau app mati (pids kosong): dianggap milik app."""
-    return not pids or not pid or pid in pids
+    return not pids or not pid or pid.group(1) in pids
 
 
 def lebih_baru(waktu, sampai):

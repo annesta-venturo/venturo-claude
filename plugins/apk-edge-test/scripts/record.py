@@ -93,11 +93,11 @@ def cmd_lanjut(sesi, a):
     """Lanjutkan kategori yang berjalan setelah HP terputus/sesi Claude terhenti: jeda ditutup (waktu jeda tidak
     memotong batas), HP dinormalkan lagi, dan case yang sudah dicatat ditampilkan agar tidak diulang."""
     check_kategori(a.kategori, kategori_sesi(sesi))
+    if a.kategori not in sesi.berjalan():
+        raise Gagal(f"kategori {a.kategori} tidak sedang berjalan; pakai record.py mulai {a.kategori}")
     sesi.jeda(sesi.aktivitas_terakhir())  # terhenti tanpa HP terputus (Esc, Claude mati): jeda sejak aksi terakhir
     prog = sesi.progress()
-    p = prog.get(a.kategori, {})
-    if not p.get("mulai") or p.get("selesai"):
-        raise Gagal(f"kategori {a.kategori} tidak sedang berjalan; pakai record.py mulai {a.kategori}")
+    p = prog[a.kategori]
     sesi.device().shell("true")  # HP masih terputus = GAGAL di sini, jeda tetap berjalan
     normal_hp(sesi)
     jeda = tutup_jeda(p)

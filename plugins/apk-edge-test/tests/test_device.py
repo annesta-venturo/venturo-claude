@@ -232,8 +232,7 @@ class CrashOtomatis(unittest.TestCase):
         native = "12-15 08:00:04.000 F/libc ( 9): Fatal signal 6 (SIGABRT), tid 12 (RenderThread), pid 9 (.venturo.njs.qc)\n"
         self.assertEqual(len(common.filter_crash(native, "com.venturo.njs.qc")), 1)
         self.assertEqual(common.filter_crash(native.replace(".venturo", ".lain.app"), "com.venturo.njs.qc"), [])
-        self.assertEqual(common.filter_crash(native, "id.venturo.njs.qc", {"50"}), [])  # nama ujung sama, PID lain
-        self.assertEqual(len(common.filter_crash(native, "com.venturo.njs.qc", {"9"})), 1)
+        self.assertEqual(len(common.filter_crash(native, "com.venturo.njs.qc", {"50"})), 1)  # app sudah hidup lagi
         log = (LOG_CRASH + "12-15 08:00:01.000 E/AndroidRuntime( 9): java.lang.IllegalStateException: boom\n"
                "12-15 08:00:05.000 D/AndroidRuntime( 77): >>>>>> START com.android.internal.os.RuntimeInit <<<<<<\n"
                "12-15 08:00:05.000 D/AndroidRuntime( 9): sisa\n")
@@ -285,8 +284,9 @@ class CrashOtomatis(unittest.TestCase):
         self.assertTrue(hasil.endswith("selesai"))
         header = common.samarkan_rahasia('{"Authorization":"rawtoken"} Authorization: raw2\nCookie: session=c1; x=c2\n'
                                          "set-cookie: sid=c3; Path=/\nsession_id=c4 ok")
-        for bocor in ("rawtoken", "raw2", "c1", "c2", "c3", "c4"):
-            self.assertNotIn(bocor, header)
+        daftar = common.samarkan_rahasia('{"set-cookie":["sid=c5; Path=/"],"authorization":["raw6"]}')
+        for bocor in ("rawtoken", "raw2", "c1", "c2", "c3", "c4", "c5", "raw6"):
+            self.assertNotIn(bocor, header + daftar)
         self.assertTrue(header.endswith("ok"))
 
 
@@ -344,6 +344,7 @@ class HpTerputus(unittest.TestCase):
             sesi.device.return_value.reset_state.assert_called_once()
             with self.assertRaises(common.Gagal):
                 record.cmd_lanjut(sesi, mock.Mock(kategori="edge-input"))  # belum mulai
+            self.assertNotIn("jeda_mulai", sesi.progress()["edge-siklus"])  # kategori lain tidak ikut dijeda
             with self.assertRaises(common.Gagal):  # mulai ulang kategori berjalan akan membuang waktu & jeda
                 record.cmd_mulai(sesi, mock.Mock(kategori="edge-siklus"))
 
