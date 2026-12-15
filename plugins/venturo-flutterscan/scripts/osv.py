@@ -105,11 +105,15 @@ def _affects(entry: dict, version: str) -> bool:
 def _severity(adv: dict) -> tuple[str, dict | None]:
     """Severity resmi advisory: vektor CVSS v4, lalu v3 (dihitung lib cvss), lalu label GHSA."""
     from cvss import CVSS3, CVSS4
+    from cvss.exceptions import CVSSError
     from cvss_map import band
     by_type = {s.get("type"): s.get("score") for s in adv.get("severity") or []}
     for kind, cls in (("CVSS_V4", CVSS4), ("CVSS_V3", CVSS3)):
         if by_type.get(kind):
-            c = cls(by_type[kind])
+            try:
+                c = cls(by_type[kind])
+            except CVSSError:   # satu vektor rusak di DB jangan menjatuhkan seluruh scan: coba versi/label lain
+                continue
             score = float(c.base_score if kind == "CVSS_V4" else c.scores()[0])
             return band(score), {"vector": by_type[kind], "score": score, "version": kind}
     label = ((adv.get("database_specific") or {}).get("severity") or "").upper()
@@ -170,6 +174,8 @@ def _selfcheck() -> None:
     ev = [{"introduced": "0"}, {"fixed": "5.0.0"}]
     assert _in_range("4.0.6", ev) and not _in_range("5.0.0", ev) and not _in_range("5.4.0", ev), "fixed eksklusif"
     assert _in_range("2.1.0", [{"introduced": "2.0.0"}, {"last_affected": "2.1.0"}]), "last_affected inklusif"
+    bad = {"severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/RUSAK"}], "database_specific": {"severity": "HIGH"}}
+    assert _severity(bad) == ("high", None), "vektor rusak -> label GHSA, bukan crash"
     assert not _in_range("1.9.0", [{"introduced": "2.0.0"}, {"fixed": "2.2.0"}]), "sebelum introduced"
     adv = {"id": "GHSA-test", "summary": "x", "severity": [{"type": "CVSS_V3",
            "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N"}],

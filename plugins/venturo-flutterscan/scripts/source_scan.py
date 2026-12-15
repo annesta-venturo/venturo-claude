@@ -52,7 +52,7 @@ def pubspec_assets(repo: Path) -> list[str]:
     p = repo / "pubspec.yaml"
     if not p.is_file():
         return []
-    out, in_flutter, in_assets = [], False, False
+    out, in_flutter, in_assets, item_indent = [], False, False, None
     for raw in p.read_text(errors="replace").splitlines():
         line = raw.split("#", 1)[0].rstrip()
         if not line.strip():
@@ -61,11 +61,20 @@ def pubspec_assets(repo: Path) -> list[str]:
         if indent == 0:
             in_flutter, in_assets = line.strip() == "flutter:", False
         elif in_flutter and line.strip() == "assets:":
-            in_assets, assets_indent = True, indent
-        elif in_assets and indent > assets_indent and line.strip().startswith("-"):
-            out.append(line.strip()[1:].strip().strip("'\""))
+            in_assets, assets_indent, item_indent = True, indent, None
         elif in_assets and indent <= assets_indent:
             in_assets = False
+        elif in_assets and line.strip().startswith("-") and indent == (item_indent or indent):
+            # entri string (`- assets/`) atau map (`- path: assets/` + `flavors:`); kunci bersarang dilewati
+            item_indent = indent
+            entry = line.strip()[1:].strip()
+            if entry.startswith("path:"):
+                entry = entry[len("path:"):].strip()
+            elif ":" in entry:   # kunci map lain di baris pertama (mis. `- flavors:`): bukan path
+                continue
+            out.append(entry.strip("'\""))
+        elif in_assets and line.strip().startswith("path:") and indent > (item_indent or 0):
+            out.append(line.strip()[len("path:"):].strip().strip("'\""))   # `path:` bukan kunci pertama
     return out
 
 
@@ -119,9 +128,20 @@ def ships_in_apk(path: str, assets: list[str], app_prefix: str = "") -> bool:
     if not path.startswith(app_prefix):
         return False
     path = path[len(app_prefix):]
-    if path.startswith("lib/"):
+    if path.startswith("lib/") and path.endswith(".dart"):   # file lain di lib/ hanya ikut bila jadi asset
         return True
-    return any(path == a or (a.endswith("/") and path.startswith(a)) for a in assets)
+    return any(path == a or (a.endswith("/") and _direct_child(path, a)) for a in assets)
+
+
+_RES_VARIANT = re.compile(r"\d+(\.\d+)?x/[^/]+")   # folder varian resolusi, mis. `2.0x/logo.png`
+
+
+def _direct_child(path: str, folder: str) -> bool:
+    """Flutter membundel anak langsung dari folder asset (plus varian resolusi), bukan subfolder."""
+    if not path.startswith(folder):
+        return False
+    rest = path[len(folder):]
+    return "/" not in rest or bool(_RES_VARIANT.fullmatch(rest))
 
 
 def _safe(finding: dict) -> dict:
@@ -193,11 +213,20 @@ def _scan_tree(gitleaks: Path, root: Path) -> list[dict]:
         return _gitleaks(gitleaks, "dir", Path(farm))
 
 
+NO_GIT_REASON = ("folder ini bukan repo git (atau git tak terpasang): secret di file, riwayat git, "
+                 "dan file kredensial ter-commit TIDAK dipindai")
+
+
 def scan(repo: Path, gitleaks: Path | None) -> dict:
-    root = Path(_git(repo, "rev-parse", "--show-toplevel").strip())
+    assets = pubspec_assets(repo)
+    try:
+        root = Path(_git(repo, "rev-parse", "--show-toplevel").strip())
+    except (OSError, subprocess.CalledProcessError):
+        # mis. source dari zip: konfigurasi & library (cli) tetap jalan, bagian git ditandai tak dijalankan
+        return {"repo": str(repo.resolve()), "app_dir": ".", "pubspec_assets": assets, "git": False,
+                "credential_files": [], "gitleaks": {"ran": False, "reason": NO_GIT_REASON}}
     rel = repo.resolve().relative_to(root.resolve()).as_posix()
     prefix = "" if rel == "." else rel + "/"
-    assets = pubspec_assets(repo)
     def tag(fs: list[dict]) -> list[dict]:
         out = []
         for f in fs:
@@ -225,7 +254,10 @@ def scan(repo: Path, gitleaks: Path | None) -> dict:
 
 def _selfcheck(gitleaks: Path | None) -> None:
     assert ships_in_apk("lib/a.dart", []) and not ships_in_apk("test/a.dart", [])
-    assert ships_in_apk(".env", [".env"]) and ships_in_apk("assets/x/y.json", ["assets/"])
+    assert ships_in_apk(".env", [".env"]) and ships_in_apk("assets/y.json", ["assets/"])
+    assert not ships_in_apk("assets/x/y.json", ["assets/"]), "subfolder tak ikut tanpa entri sendiri"
+    assert ships_in_apk("assets/2.0x/y.png", ["assets/"]), "varian resolusi ikut"
+    assert not ships_in_apk("lib/config.json", []) and ships_in_apk("lib/config.json", ["lib/config.json"])
     assert not ships_in_apk("assets2/y", ["assets/"])
     assert ships_in_apk("mobile/lib/a.dart", [], "mobile/") and not ships_in_apk("lib/a.dart", [], "mobile/")
     for p in ("android/app/upload.jks", "android/key.properties", ".env", ".env.prod",
@@ -243,6 +275,12 @@ def _selfcheck(gitleaks: Path | None) -> None:
         (repo / "pubspec.yaml").write_text(
             "name: x\nflutter:\n  uses-material-design: true\n  assets:\n    - .env\n    - assets/\n")
         assert pubspec_assets(repo) == [".env", "assets/"], pubspec_assets(repo)
+        (repo / "pubspec.yaml").write_text(   # bentuk map (Flutter 3.19+): path + flavors
+            "name: x\nflutter:\n  assets:\n    - path: assets/config/\n      flavors:\n        - prod\n"
+            "    - flavors:\n        - dev\n      path: assets/dev/\n    - assets/img/\n")
+        assert pubspec_assets(repo) == ["assets/config/", "assets/dev/", "assets/img/"], pubspec_assets(repo)
+        (repo / "pubspec.yaml").write_text(
+            "name: x\nflutter:\n  uses-material-design: true\n  assets:\n    - .env\n    - assets/\n")
         if not gitleaks or not gitleaks.is_file():
             print("source_scan selfcheck OK (tes anti-bocor DILEWATI: gitleaks tak ada)")
             return

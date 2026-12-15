@@ -48,7 +48,9 @@ def render_source(rep: dict) -> str:
     creds = rep.get("credential_files") or []
     cred_html = ("<ul>" + "".join(f'<li><code>{esc(c["path"])}</code>'
                                   + (" (template)" if c["template"] else "") + (" · IKUT APK" if c["ships_in_apk"] else "")
-                                  + "</li>" for c in creds) + "</ul>") if creds else '<p class="lede">Tidak ada.</p>'
+                                  + "</li>" for c in creds) + "</ul>") if creds else (
+        '<p class="lede">Tidak dicek: folder ini bukan repo git.</p>' if rep.get("git") is False
+        else '<p class="lede">Tidak ada.</p>')
     summary = " · ".join(f"<b>{counts[s]}</b> {SEV_LABEL[s]}" for s in SEV_LABEL if counts[s])
     name = esc(cfg.get("app_label") or (rep.get("repo") or "").rstrip("/").rsplit("/", 1)[-1])
     head = masthead("Laporan pindai source · flutterscan", name)

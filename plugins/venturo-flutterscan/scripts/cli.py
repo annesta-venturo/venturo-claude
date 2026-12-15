@@ -300,7 +300,7 @@ def scan_source(repo: Path) -> dict | None:
         return None
     try:
         rep = source_scan.scan(repo, GITLEAKS)
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
         print(f"scan source gagal: {e}", file=sys.stderr)
         return None
     rep["config"] = source_config.scan(repo)   # manifest/NSC/gradle: aturan + CVSS sama dengan scan APK
@@ -314,12 +314,14 @@ def write_report(data: dict, html: str | None, stem: Path, fmt: str, stdout: boo
         sys.stdout.write(html if fmt == "html" and html else json.dumps(data, indent=1, ensure_ascii=False) + "\n")
         return
     stem.parent.mkdir(parents=True, exist_ok=True)
+    # bukan with_suffix: nama berversi (`combined-app-1.2.0`) akan terpotong jadi `combined-app-1.2`
+    json_path, html_path = (stem.parent / (stem.name + ext) for ext in (".json", ".html"))
     if fmt in ("json", "both"):
-        stem.with_suffix(".json").write_text(json.dumps(data, indent=1, ensure_ascii=False))
-        print(f"json : {stem.with_suffix('.json')}")
+        json_path.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+        print(f"json : {json_path}")
     if fmt in ("html", "both") and html:
-        stem.with_suffix(".html").write_text(html, encoding="utf-8")
-        print(f"html : {stem.with_suffix('.html')}  (buka di browser; Ctrl-P -> Save as PDF)")
+        html_path.write_text(html, encoding="utf-8")
+        print(f"html : {html_path}  (buka di browser; Ctrl-P -> Save as PDF)")
 
 
 REPORT_AUDIENCE = {"gabungan": "untuk tim: APK + repo, satu daftar perbaikan",
@@ -416,7 +418,8 @@ def run_source(repo: Path, a: argparse.Namespace) -> int:
                    f"{len(rep['working_tree'])} temuan")
         else:
             status(f"  gitleaks dilewati: {gl['reason']}")
-        status(f"  file kredensial ter-commit: {len(rep['credential_files'])}")
+        status("  file kredensial ter-commit: " + ("tidak dicek (bukan repo git)" if rep.get("git") is False
+                                                     else str(len(rep["credential_files"]))))
         cfg = rep["config"]
         status(f"  konfigurasi Android: {len(cfg['findings'])} temuan, {len(cfg['uncertain'])} tak pasti"
                if cfg["found"] else f"  konfigurasi Android dilewati: {cfg['reason']}")
@@ -657,6 +660,13 @@ def main() -> int:
         assert sorted(rs) == ["apk", "gabungan", "source"] and all("<html" in h for h in rs.values()), "3 laporan"
         assert "lib/k.dart" not in rs["apk"] and "lib/k.dart" in rs["gabungan"], "laporan APK tak boleh memuat isi repo"
         assert _slug({"apk": {"target": {"app_name": "Todo App!"}}}) == "todo-app"
+        import io
+        import tempfile
+        from contextlib import redirect_stdout
+        with tempfile.TemporaryDirectory() as td:   # review: nama berversi tak boleh terpotong
+            with redirect_stdout(io.StringIO()):
+                write_report({}, "<p>", Path(td) / "combined-app-1.2.0", "both", False)
+            assert sorted(p.name for p in Path(td).iterdir()) == ["combined-app-1.2.0.html", "combined-app-1.2.0.json"]
         assert _slug({"apk": {"target": {"app_name": "待办"}}, "package": "com.x.todo"}) == "com-x-todo", "non-Latin -> paket"
         assert [fail_under_gate(60, 70, "a"), fail_under_gate(80, 70, "a"), fail_under_gate(None, 70, "a"),
                 fail_under_gate(10, None, "a")] == [1, 0, 0, 0], "gate --fail-under"
