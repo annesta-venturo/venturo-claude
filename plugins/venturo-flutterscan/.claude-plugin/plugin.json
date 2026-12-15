@@ -1,0 +1,21 @@
+{
+  "name": "venturo-flutterscan",
+  "version": "0.4.0",
+  "description": "Scan keamanan aplikasi Flutter yang deterministik (tanpa AI), statik saja - APK Android dan IPA iOS dalam satu format laporan. Temuan OWASP MASVS/MSTG + skor dari manifest/Info.plist, config jaringan (NSC/ATS), entitlements, hardening Mach-O, secret, dan string kode Dart (tanpa decompile), plus scan kebocoran secret di source dan riwayat git tanpa pernah membaca nilai secret. Hasil JSON dibaca Claude untuk diarahkan ke perbaikan di source.",
+  "author": {
+    "name": "Venturo",
+    "email": "dev@venturo.id"
+  },
+  "license": "MIT",
+  "keywords": [
+    "security",
+    "flutter",
+    "android",
+    "apk",
+    "ios",
+    "ipa",
+    "masvs",
+    "secret-scan",
+    "gitleaks"
+  ]
+}
