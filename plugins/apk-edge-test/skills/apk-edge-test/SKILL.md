@@ -39,13 +39,22 @@ Skrip: `${CLAUDE_PLUGIN_ROOT}/scripts/` (dev checkout: dua tingkat di atas file 
    2. Baca `charters/<kategori>.md`.
    3. Loop: `S/device.py layar` → pilih edge case → aksi → `layar` lagi untuk melihat hasil. Login normal hanya untuk mencapai layar uji, bukan test case.
    4. Tiap edge case selesai: `S/record.py case <kategori> pass|fail|blocked "<kondisi tak wajar>" --layar "<layar>" --langkah "<langkah 1>" --langkah "<langkah 2>" --expected "<seharusnya>" --actual "<yang terlihat>"`. Judul menyebut kondisinya, mis. "Kirim form dengan nama 300 karakter". Langkah ditulis dalam bahasa user (menu/tombol yang ditekan, isian), bukan perintah adb: semua case tampil di tabel test case per kategori di laporan. Case `blocked`: `--actual` berisi alasannya. Case `fail` karena temuan: catat temuannya dulu (langkah 5), lalu tambahkan `--temuan T-xx` agar baris case dan kartu temuan saling tertaut (satu temuan boleh untuk beberapa case).
-   5. Tiap masalah: `S/record.py temuan --kategori .. --judul .. --tingkat high|medium|low|info --layar .. --langkah "..." --langkah "..." --expected .. --actual ..` (screenshot otomatis). Hanya yang benar-benar terlihat; jangan mengarang.
-   6. Setelah aksi berisiko, `S/device.py crash --clear`: FATAL/ANR/Unhandled Exception = temuan high, KECUALI app mati tepat sesudah `destruct.py kill` atau `deny-permissions` (itu disengaja).
+   5. Tiap masalah: `S/record.py temuan --kategori .. --judul .. --tingkat high|medium|low|info --layar .. --langkah "..." --langkah "..." --expected .. --actual .. [--logcat]` (screenshot otomatis; `--logcat` untuk crash/ANR). Hanya yang benar-benar terlihat; jangan mengarang.
+   6. Crash dicek otomatis setelah tiap aksi (tap, ketik, swipe, back, buka, `layar`, destruct). Output berisi `CRASH TERDETEKSI` + potongan logcat → temuan high dengan `--logcat` (potongan itu ikut ke kartu temuan, password/token tersamar). Setelah `destruct.py kill` dan `deny-permissions`, app mati karena aksi itu sendiri bukan crash, tapi crash saat app dibuka lagi (mis. SecurityException setelah izin dicabut) tetap dilaporkan.
    7. Output skrip berisi `APP TIDAK BERJALAN` setelah aksi biasa → temuan high, lalu `device.py buka`.
    8. Muncul `BATAS WAKTU` atau ±40 aksi → tutup: `S/record.py selesai <kategori> "<ringkasan 1-3 kalimat>"` (HP direset).
 3. **Audit keamanan.** Setelah kategori selesai (app masih terpasang, sudah login bila ada akun): `S/security_audit.py` → `audit.json`.
 4. **Laporan.** Dulu `S/record.py kesimpulan "<1-2 kalimat terpenting, mis. masalah tinggi dari audit>" --alasan "<kenapa case tidak bisa diuji, mis. butuh QR fisik>" [--catatan "<catatan kaki, mis. kategori yang berhenti lebih awal>"]`: kalimat pembuka laporan menjadi "X dari N test case bermasalah, dan Y lagi tidak bisa diuji karena <alasan>. <kesimpulan>". Lalu `S/report.py` → `./hasil/Laporan-Pengujian-<App>-v<versi>-<Staging|Production>-<tanggal>.pdf` + `.html`. Beri user path PDF, jumlah temuan per tingkat, dan 3 temuan terpenting.
 5. **Akhir.** `S/device.py reset` (setelan HP kembali seperti sebelum sesi pertama di HP ini; izin yang dicabut `deny-permissions` diberikan lagi). Juga wajib saat user menghentikan sesi. Jangan uninstall app tanpa izin user.
+
+## Uji ulang (build perbaikan)
+
+Pakai bila user bilang APK ini build perbaikan / minta cek apakah temuan lama sudah diperbaiki (bukan uji penuh). Tanya bila ragu (AskUserQuestion: "Uji ulang temuan lama (±30 menit)" / "Uji penuh 7 kategori (1-2 jam)").
+
+1. `S/device.py setup <apk> --lingkungan .. --uji-ulang` → daftar temuan sesi sebelumnya (package sama) lengkap dengan langkah, seharusnya, dan yang terjadi dulu. `GAGAL: --uji-ulang: belum ada sesi sebelumnya` → tawarkan uji penuh.
+2. `S/record.py mulai uji-ulang` (batas 3 menit per temuan, maks 25 menit). Charter tidak perlu dibaca.
+3. Tiap temuan lama: ulangi langkahnya persis, lalu `S/record.py case uji-ulang pass|fail|blocked "<judul temuan>" --ulang T-xx --langkah .. --expected .. --actual ..`. Masih terjadi → catat `temuan` dulu (`--kategori` = kategori asli temuan itu) lalu case `fail --temuan T-yy --ulang T-xx`. Tidak bisa dijalankan (mis. butuh QR fisik) → `blocked`. Jangan eksplorasi kasus baru; masalah baru yang kebetulan terlihat tetap dicatat sebagai temuan.
+4. `S/record.py selesai uji-ulang "<ringkasan>"`, lalu audit keamanan (status temuan S ikut terbarui), `kesimpulan`, `report.py`, `reset` seperti alur biasa. Laporan bernama `Laporan-Uji-Ulang-...`: isi utamanya status tiap temuan lama (Masih ada / Sudah diperbaiki / Tidak bisa diuji ulang).
 
 ## Perintah
 
@@ -59,25 +68,29 @@ Skrip: `${CLAUDE_PLUGIN_ROOT}/scripts/` (dev checkout: dua tingkat di atas file 
 | `device.py hapus-teks`, `back`, `buka` | kosongkan field (Android < 13: maks 500 karakter), tombol back, buka app |
 | `device.py reset` | akhir sesi: setelan HP asli + izin yang dicabut dikembalikan |
 | `device.py swipe up\|down\|left\|right` | swipe terskala ukuran screenshot `layar` terakhir (`up` = scroll ke bawah). Setelah `rotate` atau `record.py mulai`, jalankan `layar` dulu |
-| `device.py crash [--clear]` | crash/ANR/error Flutter di logcat |
+| `device.py crash [--clear]` | semua crash/ANR/error Flutter di logcat (termasuk overflow layout yang tidak memicu peringatan otomatis) |
 | `destruct.py network off\|on` | putus/sambung jaringan (mode pesawat, dicek benar-benar offline; ditolak di adb WiFi). Selalu `on` lagi. `GAGAL` → case `blocked` |
 | `destruct.py background [detik]` | Home, tunggu, buka lagi |
 | `destruct.py kill` | force-stop lalu buka lagi |
 | `destruct.py monkey [50-500]` | input acak hanya ke app; masalah tercetak di output |
 | `destruct.py rotate landscape\|portrait` | putar layar. Selalu `portrait` lagi |
 | `destruct.py deny-permissions` | cabut semua izin runtime lalu buka lagi |
-| `record.py status` | kategori selesai/berjalan/belum |
+| `record.py status` | kategori selesai/berjalan/dijeda/belum (menit aktif) |
+| `record.py lanjut <kategori>` | lanjutkan kategori yang berjalan/dijeda tanpa mengulang case |
 | `record.py case ... --temuan T-xx` | tautkan case ke temuan yang sudah dicatat (boleh berulang) |
+| `qr.py "<isi>" [--nama x] [--tanpa-buka]` | gambar QR uji (shots/qr-<nama>.png) dibuka di laptop untuk discan kamera HP |
 | `record.py kesimpulan "<teks>" [--alasan ..] [--catatan ..]` | kalimat pembuka + catatan kaki laporan |
 
 Nama tool di charter → skrip: network → `destruct.py network`, background_app → `background`, kill_app → `kill`, monkey → `monkey`, rotate → `rotate`, deny_permissions → `deny-permissions`, observe → `device.py layar`.
 
 ## Jeda dan lanjut
 
-User menghentikan kamu (Esc) kapan saja. Sesi berikutnya: `device.py setup` dengan APK yang sama di hari yang sama memakai folder yang sama; `record.py status` menunjukkan kategori yang belum selesai. Kategori yang "berjalan" dimulai ulang dengan `record.py mulai`.
+User menghentikan kamu (Esc) kapan saja. Sesi berikutnya: `device.py setup` dengan APK yang sama di hari yang sama memakai folder yang sama; `record.py status` menunjukkan kategori yang belum selesai. Kategori yang "berjalan" dilanjutkan dengan `record.py lanjut <kategori>` (bukan `mulai`, yang mengulang dari nol); waktu sejak aksi terakhir sebelum berhenti tidak dihitung.
+
+HP terputus di tengah kategori (pesan `HP TERPUTUS`): waktu kategori otomatis dijeda. Berhenti menguji, minta user mencolok ulang kabel dan membuka kunci HP (AskUserQuestion: "Sudah tersambung" / "Hentikan sesi"), lalu `S/record.py lanjut <kategori>`: HP dinormalkan lagi (jaringan nyala, potret, izin yang dicabut diberikan lagi), sisa waktu hanya menghitung waktu aktif, dan case yang sudah dicatat ditampilkan; jangan diulang. Aksi yang sedang berjalan saat terputus diulang dari langkah awalnya. Masih `HP TERPUTUS` → tanya user lagi. Laporan otomatis mencatat jeda di catatan kaki; jangan tulis catatan jeda manual.
 
 ## Catatan
 
-- HP tanpa scan QR fisik: langkah yang butuh scan dicatat `blocked`, bukan bug.
+- Scan QR: sebelum kategori pertama, bila app punya alur scan QR (lihat layar/menu), tanya user sekali (AskUserQuestion: "Punya isi QR uji" / "Tanpa QR"; isi diketik lewat Other, mis. kode QR staging). Ada → di layar scan, `S/qr.py "<isi>" [--nama palet-1]` membuka gambar QR di layar laptop; minta user mengarahkan kamera belakang HP ke layar (AskUserQuestion: "Sudah terbaca" / "Tidak terbaca"), lalu `device.py layar`. Tidak terbaca setelah 2 kali coba atau tanpa QR → langkah yang butuh scan dicatat `blocked` ("butuh QR fisik"), bukan bug. Isi QR bukan rahasia akun, tapi jangan tulis isinya di judul temuan.
 - Layar tanpa elemen terbaca (Flutter tanpa Semantics): baca screenshot, tap koordinat.
 - Teks ASCII di `ketik` diketik lewat `adb input text` (karakter shell sudah di-escape). Emoji/non-ASCII/zero-width dan `%s` otomatis lewat ADB Keyboard; bila skrip menjawab `GAGAL: ... butuh ADB Keyboard`, tanya user (AskUserQuestion) apakah boleh memasang ADB Keyboard di HP. Ya → user memberi path ADBKeyboard.apk → `S/device.py pasang-keyboard <apk>` lalu ulangi `ketik`; tidak → case `blocked`. Baris baru/tab tidak bisa diketik: `blocked`.

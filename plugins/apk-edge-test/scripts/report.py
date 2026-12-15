@@ -3,7 +3,8 @@
   report.py [--sesi <folder>]    tulis ./hasil/Laporan-Pengujian-<App>-v<versi>-<Staging|Production>-<tanggal>.html dan .pdf
 
 Isi: kesimpulan, matriks hasil test case per kategori, temuan (T = app di HP, S = audit APK) urut tingkat,
-lalu semua test case per kategori. PDF dicetak Edge/Chrome headless (env REPORT_PDF_BROWSER untuk path lain).
+lalu semua test case per kategori. Sesi --uji-ulang: Laporan-Uji-Ulang-..., bagian "Dibanding pengujian sebelumnya"
+menjadi isi utama. PDF dicetak Edge/Chrome headless (env REPORT_PDF_BROWSER untuk path lain).
 Tanpa browser, HTML tetap disimpan.
 """
 import argparse
@@ -23,12 +24,14 @@ import regresi
 from common import PNG_MAGIC, WIB, Gagal, Sesi, main, mask_password, now_wib
 from record import KATEGORI
 
+SEMUA_KATEGORI = KATEGORI + [regresi.UJI_ULANG]
+
 SEVERITY = [("high", "Tinggi"), ("medium", "Sedang"), ("low", "Rendah"), ("info", "Info")]
 SEV_RANK = {k: n for n, (k, _) in enumerate(SEVERITY)}
 CASE_LABEL = {"pass": "Aman", "fail": "Bermasalah", "blocked": "Tidak bisa diuji"}
 KATEGORI_LABEL = {"edge-input": "Input", "edge-interaksi": "Interaksi", "edge-jaringan": "Jaringan",
                   "edge-navigasi": "Navigasi", "edge-siklus": "Siklus hidup app", "edge-destruktif": "Destruktif",
-                  "edge-keamanan": "Keamanan"}
+                  "edge-keamanan": "Keamanan", regresi.UJI_ULANG: "Uji ulang"}
 ENV_LABEL = {"staging": "Staging", "production": "Production"}
 BULAN = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"]
 ANGKA = ["nol", "satu", "dua", "tiga", "empat", "lima", "enam", "tujuh", "delapan", "sembilan", "sepuluh"]
@@ -54,9 +57,12 @@ LEDE_TEMUAN = ("diurutkan dari yang paling berat. T adalah temuan saat memakai a
                "Temuan berstatus perlu verifikasi harus dicek orang dulu sebelum jadi tiket.")
 LEDE_KATEGORI = ("Setiap kategori berisi ringkasan dari agen AI, lalu semua kasus yang dicoba, termasuk yang aman. "
                  "Baris merah adalah kasus bermasalah.")
-RG_CLASS = {regresi.MASIH: "r-fail", regresi.BARU: "r-new", regresi.DIPERBAIKI: "r-pass", regresi.TIDAK_DIUJI: "r-blocked"}
+RG_CLASS = {regresi.MASIH: "r-fail", regresi.BARU: "r-new", regresi.DIPERBAIKI: "r-pass", regresi.TIDAK_DIUJI: "r-blocked",
+            regresi.TIDAK_BISA: "r-blocked"}
 LEDE_REGRESI = ("Temuan dicocokkan otomatis per kategori dari judul dan layar, temuan audit dari judulnya. "
                 "Sudah diperbaiki berarti kategorinya diuji ulang dan kasus serupa kini aman.")
+LEDE_UJI_ULANG = ("Tiap temuan sesi sebelumnya diuji ulang dengan langkah yang sama. Tidak bisa diuji ulang berarti "
+                  "langkahnya tidak bisa dijalankan atau belum dicoba. Temuan audit dicocokkan dari judulnya.")
 FOOT = "Temuan edge case dicatat agen AI saat memakai aplikasi di HP uji. Temuan keamanan terdeteksi otomatis dari APK dan HP uji."
 
 
@@ -127,10 +133,7 @@ def anchor(kode):
     return e(str(kode).lower())
 
 
-def temuan_of(case):
-    """Kode temuan yang ditautkan ke test case (record.py case --temuan); data lama: string tunggal atau kosong."""
-    v = case.get("temuan") or []
-    return [v] if isinstance(v, str) else list(v)
+temuan_of = regresi.temuan_of
 
 
 def hitung(cases):
@@ -151,11 +154,16 @@ def pair(kiri, kanan, cls=("", "")):  # cls: atribut class siap pakai, mis. ' cl
 
 # ---------- Kepala laporan ----------
 
+def uji_ulang(s):
+    return s.get("mode") == regresi.UJI_ULANG
+
+
 def masthead(s):
     env = ENV_LABEL.get(s.get("lingkungan"), "")
     versi = f" <span>{e(s.get('versi'))}</span>" if s.get("versi") else ""
     badge = f'<span class="env">{env}</span>' if env else ""
-    return (f'<header class="mast"><p class="kind">Laporan pengujian edge case dan audit keamanan APK</p>'
+    kind = "Laporan uji ulang temuan sebelumnya" if uji_ulang(s) else "Laporan pengujian edge case"
+    return (f'<header class="mast"><p class="kind">{kind} dan audit keamanan APK</p>'
             f"<h1>{e(s['app'])}{versi}</h1>{badge}</header>")
 
 
@@ -176,6 +184,17 @@ def verdict(s, cases, audit):
     tail = f", dan {by['blocked']} lagi tidak bisa diuji{alasan}" if by["blocked"] else ""
     extra = e(s.get("kesimpulan")) or kalimat_audit(audit)
     return f'<p class="verdict"><b>{by["fail"]} dari {len(cases)} test case bermasalah</b>{tail}. {extra}</p>'
+
+
+def verdict_uji_ulang(s, reg, audit):
+    """Kalimat pembuka laporan uji ulang: status temuan app sesi sebelumnya."""
+    extra = e(s.get("kesimpulan")) or kalimat_audit(audit)
+    if not reg:
+        return f'<p class="verdict"><b>Data sesi sebelumnya tidak terbaca</b>, status temuan lama tidak bisa ditentukan. {extra}</p>'
+    rows = [r for r in reg[1] if r["lama"] and r["lama"]["kategori"] != regresi.AUDIT]
+    n = {st: sum(1 for r in rows if r["status"] == st) for st in regresi.STATUS_UJI_ULANG}
+    return (f'<p class="verdict"><b>Dari {len(rows)} temuan app sebelumnya, {n[regresi.MASIH]} masih ada</b>, '
+            f"{n[regresi.DIPERBAIKI]} sudah diperbaiki, dan {n[regresi.TIDAK_BISA]} tidak bisa diuji ulang. {extra}</p>")
 
 
 def matrix_row(name, cases):
@@ -203,7 +222,7 @@ def meta(s, progress, items):
     rows = [("Package", s["package"]), ("File APK", Path(s["apk"]).name),
             ("HP uji", f"{s.get('model', '-')}, Android {s.get('android', '-')}"), ("Mulai", tgl_jam(waktu_wib(s.get("mulai")))),
             ("Kategori", f"{selesai} selesai dari {len(progress)}"),
-            ("Durasi", f"{sum(p.get('menit', 0) for p in progress.values()):.0f} menit"),
+            ("Durasi aktif", f"{sum(p.get('menit', 0) for p in progress.values()):.0f} menit"),
             ("Temuan", temuan), ("Laporan dibuat", tgl_jam(now_wib()))]
     return '<dl class="meta">' + "".join(f"<div><dt>{k}</dt><dd>{e(v)}</dd></div>" for k, v in rows) + "</dl>"
 
@@ -217,30 +236,50 @@ def rg_cell(f, link):
     return f'<td><b>{kode}</b> {e(f["judul"])}</td>'
 
 
-def regresi_section(reg):
+def status_tampil(status, rows, mode_uji_ulang):
+    """Mode penuh: semua status (juga yang 0). Uji ulang: Baru/Tidak diuji ulang (audit) hanya bila ada."""
+    opsional = (regresi.BARU, regresi.TIDAK_DIUJI) if mode_uji_ulang else ()
+    return [st for st in status if st not in opsional or any(r["status"] == st for r in rows)]
+
+
+def regresi_section(reg, mode_uji_ulang=False):
     """Bagian 'Dibanding pengujian sebelumnya'; kosong bila tidak ada sesi sebelumnya untuk package ini."""
     if not reg:
         return ""
     prev, rows = reg
+    status, lede = (regresi.STATUS_UJI_ULANG, LEDE_UJI_ULANG) if mode_uji_ulang else (regresi.STATUS, LEDE_REGRESI)
     d = prev.data
     lama = f"{tgl_jam(waktu_wib(d.get('mulai')))}, versi {d.get('versi') or '-'}, {d.get('model', '-')} Android {d.get('android', '-')}"
     counts = "".join(f'<span><span class="res {RG_CLASS[st]}">{st}</span> {sum(1 for r in rows if r["status"] == st)}</span>'
-                     for st in regresi.STATUS)
+                     for st in status_tampil(status, rows, mode_uji_ulang))
     body = "".join(f'<tr>{rg_cell(r["lama"], False)}{rg_cell(r["baru"], True)}<td><span class="res {RG_CLASS[r["status"]]}">'
                    f'{r["status"]}</span></td></tr>' for r in rows)
     return (f'<section class="rg-sec" aria-labelledby="h-rg"><h2 id="h-rg">Dibanding pengujian sebelumnya</h2>'
-            f'<p class="lede">Sesi sebelumnya: {e(lama)}. {LEDE_REGRESI}</p><div class="rgsum">{counts}</div>'
+            f'<p class="lede">Sesi sebelumnya: {e(lama)}. {lede}</p><div class="rgsum">{counts}</div>'
             f'<table class="rg"><thead><tr><th>Temuan sebelumnya</th><th>Temuan sekarang</th><th>Status</th></tr></thead>'
             f"<tbody>{body}</tbody></table></section>")
 
 
 # ---------- Temuan ----------
 
+def logcat_html(teks):
+    """Potongan logcat temuan (record.py temuan --logcat): bisa dilipat di HTML, dicetak terbuka di PDF."""
+    if not teks:
+        return ""
+    n = len(teks.splitlines())
+    return f'<details class="log"><summary>Potongan logcat ({n} baris)</summary><pre>{e(teks)}</pre></details>'
+
+
+def html_cetak(html):
+    """Versi HTML untuk PDF: blok logcat yang terlipat dibuka agar isinya ikut tercetak."""
+    return html.replace('<details class="log">', '<details class="log" open>')
+
+
 def item_app(f, shots_dir, tc_links):
     tcs = tc_links.get(f["kode"], [])
     tclink = ('<p class="tclink">Test case: ' + ", ".join(f'<a href="#{anchor(t)}">{e(t)}</a>' for t in tcs) + "</p>") if tcs else ""
     kolom = pair(("Seharusnya", f["expected"]), ("Yang terjadi", f["actual"]), (EXP_CLASS, ACT_CLASS))
-    body = f"<h4>Langkah</h4>{steps_html(f['langkah'])}{kolom}{tclink}"
+    body = f"<h4>Langkah</h4>{steps_html(f['langkah'])}{kolom}{logcat_html(f.get('logcat'))}{tclink}"
     src = f"{KATEGORI_LABEL.get(f['kategori'], f['kategori'])} di layar {f['layar']}"
     return {"kode": f["kode"], "sev": f["tingkat"], "src": src, "judul": f["judul"], "status": STATUS_T, "body": body,
             "shot": img_data(f.get("screenshot"), shots_dir)}
@@ -319,7 +358,7 @@ def load_cases(sesi):
 
 def group_cases(cases, progress):
     """[(kategori, cases)] urut KATEGORI; kategori yang dijalankan tetap tampil walau tanpa test case."""
-    names = [k for k in KATEGORI if k in progress or any(c["kategori"] == k for c in cases)]
+    names = [k for k in SEMUA_KATEGORI if k in progress or any(c["kategori"] == k for c in cases)]
     return [(k, [c for c in cases if c["kategori"] == k]) for k in names]
 
 
@@ -332,25 +371,46 @@ def build_items(sesi, cases, audit):
     return app + [item_audit(n, i) for n, i in enumerate(audit, 1)]
 
 
-def footer(s):
-    notes = "".join(f"<p>{e(n)}</p>" for n in s.get("catatan_laporan") or [])
+def catatan_jeda(progress):
+    """Catatan kaki otomatis untuk kategori yang terjeda karena HP terputus."""
+    out = []
+    for name, p in progress.items():
+        jeda = p.get("jeda") or []
+        if jeda:
+            out.append(f"Kategori {KATEGORI_LABEL.get(name, name)} terjeda {angka(len(jeda))} kali ({sum(jeda):.0f} menit) "
+                       "karena HP terputus; durasinya memakai waktu aktif saja.")
+    return out
+
+
+def footer(s, progress):
+    notes = "".join(f"<p>{e(n)}</p>" for n in (s.get("catatan_laporan") or []) + catatan_jeda(progress))
     return f'<footer class="foot"><p>{FOOT}</p>{notes}</footer>'
+
+
+def isi_utama(sesi, s, cases, progress):
+    """Isi <main>. Mode uji ulang: hasil uji ulang (bagian regresi) tepat setelah kalimat pembuka."""
+    audit = load_audit(sesi)
+    groups, items = group_cases(cases, progress), build_items(sesi, cases, audit)
+    reg = regresi.regresi(sesi, regresi.sesi_sebelumnya(sesi))
+    ringkas = f"{matrix(groups, cases)}\n{meta(s, progress, items)}\n"
+    if uji_ulang(s):
+        head = f"{verdict_uji_ulang(s, reg, audit)}\n{regresi_section(reg, True)}\n{ringkas}"
+    else:
+        head = f"{verdict(s, cases, audit)}\n{ringkas}{regresi_section(reg)}"
+    return f"{head}{findings_section(items)}\n{kategori_section(groups, progress)}"
 
 
 def render(sesi):
     s = dict(sesi.data)
     cases, progress = load_cases(sesi), sesi.progress()
-    audit = load_audit(sesi)
-    groups, items = group_cases(cases, progress), build_items(sesi, cases, audit)
-    reg = regresi.regresi(sesi, regresi.sesi_sebelumnya(sesi))
     env = ENV_LABEL.get(s.get("lingkungan"), "").lower()
-    foot = css_text(f"{s['app']} {s.get('versi', '')}, laporan pengujian {env} {tgl(waktu_wib(s.get('mulai')))}")
-    title = f"Laporan Pengujian {e(s['app'])} {e(s.get('versi', ''))}".strip()
+    jenis = "Uji Ulang" if uji_ulang(s) else "Pengujian"
+    foot = css_text(f"{s['app']} {s.get('versi', '')}, laporan {jenis.lower()} {env} {tgl(waktu_wib(s.get('mulai')))}")
+    title = f"Laporan {jenis} {e(s['app'])} {e(s.get('versi', ''))}".strip()
     return (f'<!DOCTYPE html>\n<html lang="id">\n<head>\n<meta charset="utf-8">\n'
             f'<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>{title}</title>\n{FONT}\n'
             f'<style>\n{CSS.replace("@@FOOT@@", foot)}</style>\n</head>\n<body>\n<div class="sheet">\n{masthead(s)}\n<main>\n'
-            f"{verdict(s, cases, audit)}\n{matrix(groups, cases)}\n{meta(s, progress, items)}\n"
-            f"{regresi_section(reg)}{findings_section(items)}\n{kategori_section(groups, progress)}\n</main>\n{footer(s)}\n</div>\n</body>\n</html>\n")
+            f"{isi_utama(sesi, s, cases, progress)}\n</main>\n{footer(s, progress)}\n</div>\n</body>\n</html>\n")
 
 
 def browser():
@@ -359,11 +419,14 @@ def browser():
     return next((c for c in cands if c and Path(c).is_file()), None)
 
 
-def print_pdf(exe, html_path, pdf_path):
+def print_pdf(exe, html, html_path, pdf_path):
+    """Cetak html (versi cetak, file sementara) ke pdf_path; html_path = HTML laporan untuk pesan gagal."""
     profile = tempfile.mkdtemp(prefix="apk-edge-pdf-")
+    cetak = Path(profile) / "cetak.html"
     cmd = [exe, "--headless", "--disable-gpu", "--no-pdf-header-footer", f"--user-data-dir={profile}",
-           f"--print-to-pdf={pdf_path}", html_path.resolve().as_uri()]
+           f"--print-to-pdf={pdf_path}", cetak.as_uri()]
     try:
+        cetak.write_text(html_cetak(html), "utf-8")
         subprocess.run(cmd, capture_output=True, timeout=PDF_TIMEOUT)
     except subprocess.TimeoutExpired:
         pass  # PDF dicek di bawah; pesan Gagal menyarankan print manual dari HTML
@@ -380,7 +443,8 @@ def nama_file(s):
     versi = f"-v{versi}" if versi else ""
     env = {"staging": "-Staging", "production": "-Production"}.get(s.get("lingkungan"), "")  # staging & production sehari tidak saling timpa
     tgl_mulai = (s.get("mulai") or now_wib().isoformat())[:ISO_DATE_LEN]
-    return f"Laporan-Pengujian-{app}{versi}{env}-{tgl_mulai}"
+    jenis = "Uji-Ulang" if uji_ulang(s) else "Pengujian"  # uji ulang sehari dengan uji penuh tidak saling timpa
+    return f"Laporan-{jenis}-{app}{versi}{env}-{tgl_mulai}"
 
 
 def cli(argv):
@@ -399,7 +463,7 @@ def cli(argv):
         print("Edge/Chrome tidak ditemukan: PDF dilewati, HTML tetap tersimpan.")
         return
     pdf_path.unlink(missing_ok=True)
-    print_pdf(exe, html_path, pdf_path)
+    print_pdf(exe, html, html_path, pdf_path)
     sesi.log("laporan PDF dibuat")
     print(f"PDF: {pdf_path}")
 

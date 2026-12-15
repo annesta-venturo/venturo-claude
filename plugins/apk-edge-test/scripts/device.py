@@ -3,7 +3,8 @@
 Pemakaian (dari folder kerja user; laporan ke ./hasil/, data kerja ke ~/.apk-edge-test/sesi/<app>-<tanggal>/):
   device.py cek                         cek adb, aapt, HP tersambung
   device.py setup <apk> --lingkungan staging|production [--izin-destruktif] [--timpa-app-terpasang]
-                   [--akun f.json] [--hapus-versi-lama]
+                   [--akun f.json] [--hapus-versi-lama] [--uji-ulang]
+                                        --uji-ulang: sesi hanya menguji ulang temuan sesi sebelumnya (build perbaikan)
   device.py layar [nama]                screenshot + daftar elemen UI
   device.py tap <x> <y> | tap <n>       tap koordinat / elemen nomor n dari `layar` (tanpa '#')
   device.py tap-rekam <n> | <x> <y> [--detik 4] [--nama x]
@@ -14,7 +15,8 @@ Pemakaian (dari folder kerja user; laporan ke ./hasil/, data kerja ke ~/.apk-edg
   device.py hapus-teks | back | buka
   device.py reset                       akhir sesi: setelan HP dan izin app dikembalikan seperti sebelum setup
   device.py swipe up|down|left|right | swipe <x1> <y1> <x2> <y2>
-  device.py crash [--clear]             baris crash/ANR/error Flutter sejak clear terakhir
+  device.py crash [--clear]             baris crash/ANR/error Flutter sejak clear terakhir (crash baru juga
+                                        otomatis dicek setelah tiap aksi: CRASH TERDETEKSI)
 """
 import argparse
 import base64
@@ -31,8 +33,9 @@ from pathlib import Path
 
 from akun import samar
 import regresi
-from common import (HASIL_DIR, PNG_MAGIC, SESI_DIR, Device, Gagal, Sesi, aapt_path, has_control, hp_asli_path, main,
-                    now_wib, parse_badging, pick_device, pointer_path, run, slug, to_int, untypeable)
+from common import (CRASH_FILE, CRASH_MAKS_BARIS, HASIL_DIR, PNG_MAGIC, SESI_DIR, Device, Gagal, Sesi, aapt_path, has_control,
+                    hp_asli_path, main, now_wib, parse_badging, pick_device, pointer_path, run, samarkan_rahasia, slug,
+                    to_int, untypeable)
 
 LAUNCH_WAIT = 5  # detik tunggu app selesai membuka layar pertama
 CLEAR_KEYS = 500  # jumlah DEL pengosong field di Android < 13 (tanpa `input keycombination`)
@@ -51,9 +54,11 @@ REKAM_TIMEOUT_EXTRA = 30  # detik tambahan untuk adb di atas lama rekam
 MIN_BEDA_UKURAN = 0.005  # frame disimpan bila ukuran PNG beda > 0,5% dari frame tersimpan terakhir (toast kecil ikut)
 ADB_IME_PKG = "com.android.adbkeyboard"
 ADB_IME = f"{ADB_IME_PKG}/.AdbIME"
-IME_WAIT = 1  # detik tunggu keyboard aktif sebelum broadcast teks
+IME_POLL = 0.5  # detik antar cek keyboard sudah terikat ke field
+IME_POLL_MAKS = 20  # pemakaian pertama setelah install bisa >1 detik sampai layanan keyboard terikat
 KEYBOARD_INSTALL_TIMEOUT = 180  # detik
 IME_OK = "IME_OK"  # penanda dari HP: ADB Keyboard aktif dan teks terkirim
+IME_TANPA_FOKUS = "IME_TANPA_FOKUS"  # ADB Keyboard sudah jadi keyboard aktif tapi tidak terikat ke field teks
 DIRECTIONS = ("up", "down", "left", "right")
 RE_INSTALL_FAIL = re.compile(r"Failure \[[^\]]+\]|INSTALL_[A-Z_]+")
 NEED_UNINSTALL = ("INSTALL_FAILED_UPDATE_INCOMPATIBLE", "INSTALL_FAILED_VERSION_DOWNGRADE")
@@ -81,11 +86,12 @@ def install(dev, apk, pkg, hapus_lama):
     raise Gagal(f"install APK gagal: {reason}")
 
 
-def sesi_folder(info, lingkungan):
-    """Satu folder per package + versi + lingkungan + tanggal: APK berlabel sama atau
-    staging/production di hari yang sama tidak bercampur."""
+def sesi_folder(info, lingkungan, uji_ulang=False):
+    """Satu folder per package + versi + lingkungan + tanggal (+ mode uji ulang): APK berlabel sama,
+    staging/production, atau uji penuh/uji ulang di hari yang sama tidak bercampur."""
     versi = f"-v{slug(info['versi'])}" if info["versi"] else ""
-    return SESI_DIR / f"{slug(info['package'])}{versi}-{lingkungan}-{now_wib():%Y-%m-%d}"
+    mode = f"-{regresi.UJI_ULANG}" if uji_ulang else ""
+    return SESI_DIR / f"{slug(info['package'])}{versi}-{lingkungan}-{now_wib():%Y-%m-%d}{mode}"
 
 
 def baca_hp_asli(path):
@@ -126,7 +132,7 @@ def cek_terpasang(dev, pkg, a, baru):
 
 def tulis_sesi(a, apk, info, dev):
     """Buat/lanjutkan folder sesi; setelan asli HP disimpan untuk `device.py reset`."""
-    folder = sesi_folder(info, a.lingkungan)
+    folder = sesi_folder(info, a.lingkungan, a.uji_ulang)
     session = folder / "session.json"
     baru = not session.exists()
     cek_terpasang(dev, info["package"], a, baru)
@@ -139,6 +145,9 @@ def tulis_sesi(a, apk, info, dev):
         if not akun_file.is_file():
             raise Gagal(f"file akun uji tidak ada: {akun_file}")
         data["account_file"] = str(akun_file)
+    if a.uji_ulang:  # Gagal sebelum session.json ditulis: sesi kosong tidak jadi "sesi sebelumnya"
+        prev, temuan = regresi.temuan_uji_ulang(info["package"], data["mulai"], folder, lingkungan=a.lingkungan)
+        data.update(mode=regresi.UJI_ULANG, uji_ulang={"dari": prev.dir.name, "temuan": [f.get("kode") for f in temuan]})
     w, h = dev.screen_size()
     data.update(width=w, height=h)
     session.write_text(json.dumps(data, indent=2, ensure_ascii=False), "utf-8")
@@ -153,6 +162,10 @@ def pasang_dan_buka(dev, sesi, apk, hapus_lama):
     dev.reset_state()
     install(dev, apk, sesi.pkg, hapus_lama)
     dev.run("logcat", "-c", check=False)
+    for key in ("crash_sampai", "crash_sidik"):  # logcat baru dikosongkan: penanda cek crash mulai dari awal
+        sesi.data.pop(key, None)
+    sesi.save()
+    (sesi.dir / CRASH_FILE).unlink(missing_ok=True)
     dev.launch(sesi.pkg, sesi.data["activity"])
     dev.wait(LAUNCH_WAIT)
     simpan_ukuran_layar(sesi, dev.screenshot(sesi.shot_path("000-buka")))
@@ -167,6 +180,7 @@ def cmd_setup(a):
     dev = Device(pick_device())
     sesi = tulis_sesi(a, apk, info, dev)
     data = sesi.data
+    sesi.jeda(sesi.aktivitas_terakhir())  # sesi dilanjutkan: kategori berjalan dijeda sejak aksi terakhir sebelum log ini
     sesi.log(f"setup {apk.name} ({a.lingkungan}) di {data['model']} ({dev.serial})")
     try:
         pasang_dan_buka(dev, sesi, apk, a.hapus_versi_lama)
@@ -183,7 +197,21 @@ def cmd_setup(a):
     done = [k for k, v in sesi.progress().items() if v.get("selesai")]
     if done:
         print(f"Lanjutan sesi: kategori selesai = {', '.join(done)}")
-    print(sesi.mask(regresi.catatan_setup(sesi)))
+    for k in sesi.berjalan():
+        print(f"Kategori {k} belum selesai: lanjutkan dengan record.py lanjut {k} (bukan mulai)")
+    print(sesi.mask(catatan_mode(sesi)))
+
+
+def catatan_mode(sesi):
+    """Mode uji ulang: daftar temuan lama + langkahnya; mode penuh: temuan sesi sebelumnya untuk diuji ulang dulu."""
+    if sesi.data.get("mode") != regresi.UJI_ULANG:
+        return regresi.catatan_setup(sesi)
+    asal = SESI_DIR / sesi.data["uji_ulang"]["dari"]  # sesi asal yang dicatat saat setup, bukan sesi terbaru
+    if not (asal / "session.json").exists():
+        raise Gagal(f"MODE UJI ULANG: sesi asal temuan ({asal.name}) tidak ditemukan lagi")
+    prev = Sesi(asal)
+    kode = set(sesi.data["uji_ulang"]["temuan"])
+    return regresi.catatan_uji_ulang(prev, [f for f in prev.read_jsonl("findings.jsonl") if f.get("kode") in kode])
 
 
 # ---------- layar ----------
@@ -386,13 +414,17 @@ def perlu_ime(text):
 
 
 def ketik_ime_cmd(text, kembali):
-    """Aktifkan ADB Keyboard, kirim teks (base64: aman dari quoting shell) hanya bila keyboard benar-benar aktif
-    (cetak IME_OK), lalu kembali ke keyboard `kembali`."""
+    """Aktifkan ADB Keyboard, tunggu sampai layanannya terikat ke field (setelan default_input_method sudah
+    berubah sebelum itu, jadi broadcast terlalu cepat hilang diam-diam), kirim teks (base64: aman dari quoting
+    shell) dan cetak IME_OK, lalu kembali ke keyboard `kembali`."""
     b64 = base64.b64encode(text.encode("utf-8")).decode()
     back = f"; ime set {shlex.quote(kembali)} >/dev/null" if kembali else ""
-    return (f"ime enable {ADB_IME} >/dev/null; ime set {ADB_IME} >/dev/null; sleep {IME_WAIT}; "
-            f'if [ "$(settings get secure default_input_method)" = "{ADB_IME}" ]; then '
-            f"am broadcast -a ADB_INPUT_B64 --es msg {b64} >/dev/null && echo {IME_OK}; fi{back}")
+    terikat = f'dumpsys input_method | grep "mCurId={ADB_IME} " | grep -q "mBoundToMethod=true"'
+    return (f"ime enable {ADB_IME} >/dev/null; ime set {ADB_IME} >/dev/null; i=0; "
+            f"until {terikat} || [ $i -ge {IME_POLL_MAKS} ]; do sleep {IME_POLL}; i=$((i+1)); done; "
+            f"if {terikat}; then am broadcast -a ADB_INPUT_B64 --es msg {b64} >/dev/null && echo {IME_OK}; "
+            f"elif [ \"$(settings get secure default_input_method)\" = {shlex.quote(ADB_IME)} ]; then "
+            f"echo {IME_TANPA_FOKUS}; fi{back}")
 
 
 def bisa_utf8(text):
@@ -413,6 +445,9 @@ def ketik_ime(sesi, label, text):
                     "Tanpa itu catat case ini blocked")
     asli = dev.shell("settings get secure default_input_method")
     out = dev.shell(ketik_ime_cmd(text, "" if asli in ("null", ADB_IME) else asli))
+    if IME_TANPA_FOKUS in out.split():
+        raise Gagal("ADB Keyboard sudah aktif tapi tidak terikat ke field teks: belum ada field yang fokus (tap field "
+                    "dulu lalu ulangi ketik) atau format dumpsys HP ini berbeda. Bila tetap gagal, catat case ini blocked")
     if IME_OK not in out.split():
         raise Gagal("ADB Keyboard tidak bisa diaktifkan (diblokir HP/kebijakan?); teks tidak terketik. Catat case ini blocked")
     sesi.log(f"{label} (ADB Keyboard)")
@@ -502,32 +537,13 @@ def cmd_reset(_):
     print(f"OK HP direset: setelan sebelum sesi dikembalikan, {perms} izin app diberikan lagi")
 
 
-def filter_crash(logcat, pkg, limit=30):
-    """Baris crash/ANR milik pkg dan error Flutter dari output logcat."""
-    out, fatal = [], False
-    flutter = re.compile(r"Unhandled Exception|EXCEPTION CAUGHT BY|overflowed by")
-    for line in logcat.splitlines():
-        if "FATAL EXCEPTION" in line:
-            fatal = True
-            out.append(line)
-        elif fatal and f"Process: {pkg}" in line:
-            out.append(line)
-            fatal = False
-        elif f"ANR in {pkg}" in line or ("flutter" in line and flutter.search(line)):
-            out.append(line)
-        if len(out) >= limit:
-            break
-    return out
-
-
 def cmd_crash(a):
     sesi = Sesi.aktif()
     dev = sesi.device()
-    raw = dev.run("logcat", "-d", "-v", "time", "-b", "crash", "-b", "main", "-b", "system")
-    lines = filter_crash(raw.decode("utf-8", "replace"), sesi.pkg)
+    lines = dev.crash_lines(sesi.pkg)[-CRASH_MAKS_BARIS:]
     if a.clear:
         dev.run("logcat", "-c", check=False)
-    print(sesi.mask("\n".join(lines)) if lines else "Tidak ada crash/ANR/error Flutter di logcat.")
+    print(sesi.mask(samarkan_rahasia("\n".join(lines))) if lines else "Tidak ada crash/ANR/error Flutter di logcat.")
 
 
 def cmd_cek(_):
@@ -550,6 +566,7 @@ def build_parser():
     s.add_argument("--timpa-app-terpasang", action="store_true")
     s.add_argument("--akun", help="file JSON {\"email\":..,\"password\":..} di luar folder hasil (default: akun.py)")
     s.add_argument("--hapus-versi-lama", action="store_true")
+    s.add_argument("--uji-ulang", action="store_true", help="hanya uji ulang temuan sesi sebelumnya (build perbaikan)")
     s.set_defaults(fn=cmd_setup)
     s = sub.add_parser("layar")
     s.add_argument("nama", nargs="?")

@@ -1,11 +1,13 @@
 """Catat kemajuan, test case, dan temuan sesi apk-edge-test.
 
   record.py status                       kategori selesai / berjalan / belum
+  (sesi setup --uji-ulang: satu kategori `uji-ulang`; case memakai --ulang T-xx = kode temuan sesi sebelumnya)
   record.py mulai <kategori>             tandai kategori mulai (batas waktu dihitung dari sini)
+  record.py lanjut <kategori>            lanjutkan kategori yang berjalan/dijeda (HP terputus) tanpa mengulang case
   record.py case <kategori> pass|fail|blocked "<judul>" --langkah "1" --langkah "2" --expected E --actual A
-                 [--layar L] [--catatan ..] [--temuan T-01]
+                 [--layar L] [--catatan ..] [--temuan T-01] [--ulang T-03]
   record.py temuan --kategori K --judul J --tingkat high|medium|low|info --layar L
-                   --langkah "1" --langkah "2" --expected E --actual A [--shot path]
+                   --langkah "1" --langkah "2" --expected E --actual A [--shot path] [--logcat]
   record.py selesai <kategori> "<ringkasan 1-3 kalimat>"
   record.py kesimpulan "<1-2 kalimat untuk pembuka laporan>" [--alasan "<kenapa case tidak bisa diuji>"]
                        [--catatan "<catatan kaki>"]
@@ -15,16 +17,29 @@ import re
 import time
 from pathlib import Path
 
-from common import DETIK_PER_MENIT, LIMIT_MENIT, PNG_MAGIC, Gagal, Sesi, main, now_wib
+from common import (CRASH_FILE, CRASH_MAKS_BARIS, LIMIT_MENIT, PNG_MAGIC, Gagal, Sesi, main, menit_aktif, now_wib,
+                    samarkan_rahasia, tutup_jeda)
+from regresi import UJI_ULANG
 
 RE_KODE_TEMUAN = re.compile(r"T-\d{2,}")
 KATEGORI = ["edge-input", "edge-interaksi", "edge-jaringan", "edge-navigasi",
             "edge-siklus", "edge-destruktif", "edge-keamanan"]
+MENIT_PER_TEMUAN, MENIT_UJI_ULANG = 3, (5, 25)  # batas kategori uji-ulang: 3 menit per temuan, min 5, maks 25
 
 
-def check_kategori(name):
-    if name not in KATEGORI:
-        raise Gagal(f"kategori tidak dikenal: {name}. Pilihan: {', '.join(KATEGORI)}")
+def kategori_sesi(sesi):
+    """Kategori yang dijalankan sesi ini: mode uji ulang hanya punya kategori `uji-ulang`."""
+    return [UJI_ULANG] if sesi.data.get("mode") == UJI_ULANG else KATEGORI
+
+
+def check_kategori(name, pilihan=KATEGORI):
+    if name not in pilihan:
+        raise Gagal(f"kategori tidak dikenal: {name}. Pilihan: {', '.join(pilihan)}")
+
+
+def batas_uji_ulang(sesi):
+    lo, hi = MENIT_UJI_ULANG
+    return max(lo, min(hi, MENIT_PER_TEMUAN * len(sesi.data["uji_ulang"]["temuan"])))
 
 
 def normal_hp(sesi):
@@ -36,14 +51,20 @@ def normal_hp(sesi):
     sesi.grant_back(dev)
 
 
+def batas(p):
+    return p.get("batas_menit", LIMIT_MENIT)
+
+
 def cmd_status(sesi, _):
     prog = sesi.progress()
-    for k in KATEGORI:
+    for k in kategori_sesi(sesi):
         p = prog.get(k, {})
         if p.get("selesai"):
             state = "selesai"
+        elif p.get("jeda_mulai"):
+            state = f"dijeda (HP terputus) di {menit_aktif(p):.0f}/{batas(p)} menit aktif: record.py lanjut {k}"
         elif p.get("mulai"):
-            state = f"berjalan {(time.time() - p['mulai']) / DETIK_PER_MENIT:.0f}/{LIMIT_MENIT} menit"
+            state = f"berjalan {menit_aktif(p):.0f}/{batas(p)} menit aktif"
         else:
             state = "belum"
         print(f"{k}: {state}")
@@ -51,21 +72,49 @@ def cmd_status(sesi, _):
 
 
 def cmd_mulai(sesi, a):
-    check_kategori(a.kategori)
+    check_kategori(a.kategori, kategori_sesi(sesi))
+    if a.kategori in sesi.berjalan():
+        raise Gagal(f"kategori {a.kategori} sedang berjalan: lanjutkan dengan record.py lanjut {a.kategori}, "
+                    f"atau tutup dulu dengan record.py selesai {a.kategori}")
     if a.kategori == "edge-destruktif":
         sesi.cek_destruktif("kategori edge-destruktif")
     normal_hp(sesi)  # tiap kategori mulai dari HP normal
+    (sesi.dir / CRASH_FILE).unlink(missing_ok=True)  # potongan crash kategori lain tidak ikut ke temuan kategori ini
     prog = sesi.progress()
-    prog.setdefault(a.kategori, {})["mulai"] = time.time()
-    prog[a.kategori].pop("selesai", None)
+    prog[a.kategori] = {"mulai": time.time()}  # mulai ulang: jeda dan selesai lama dibuang
+    if a.kategori == UJI_ULANG:
+        prog[a.kategori]["batas_menit"] = batas_uji_ulang(sesi)
     sesi.save_progress(prog)
     sesi.log(f"mulai {a.kategori}")
-    print(f"OK mulai {a.kategori} (HP direset, batas {LIMIT_MENIT} menit)")
+    print(f"OK mulai {a.kategori} (HP direset, batas {batas(prog[a.kategori])} menit)")
+
+
+def cmd_lanjut(sesi, a):
+    """Lanjutkan kategori yang berjalan setelah HP terputus/sesi Claude terhenti: jeda ditutup (waktu jeda tidak
+    memotong batas), HP dinormalkan lagi, dan case yang sudah dicatat ditampilkan agar tidak diulang."""
+    check_kategori(a.kategori, kategori_sesi(sesi))
+    if a.kategori not in sesi.berjalan():
+        raise Gagal(f"kategori {a.kategori} tidak sedang berjalan; pakai record.py mulai {a.kategori}")
+    sesi.jeda(sesi.aktivitas_terakhir())  # terhenti tanpa HP terputus (Esc, Claude mati): jeda sejak aksi terakhir
+    prog = sesi.progress()
+    p = prog[a.kategori]
+    sesi.device().shell("true")  # HP masih terputus = GAGAL di sini, jeda tetap berjalan
+    normal_hp(sesi)
+    jeda = tutup_jeda(p)
+    sesi.save_progress(prog)
+    sesi.log(f"lanjut {a.kategori} (jeda {jeda:.1f} menit)")
+    sisa = batas(p) - menit_aktif(p)
+    cases = [c for c in sesi.read_jsonl("cases.jsonl") if c["kategori"] == a.kategori]
+    daftar = "".join(f"\n  {c['kode']} {c['hasil']}: {c['judul']}" for c in cases) or " -"
+    print(f"OK lanjut {a.kategori} (HP dinormalkan, jeda {jeda:.0f} menit tidak dihitung), sisa {max(sisa, 0):.0f} menit."
+          f"\nCase yang sudah dicatat (jangan diulang):{daftar}")
+    if sisa <= 0:
+        print(f"Waktu kategori habis: catat case terakhir lalu record.py selesai {a.kategori}.")
 
 
 def cmd_case(sesi, a):
     """Test case lengkap (langkah, seharusnya, yang terjadi) untuk bagian Detail Test Case di laporan."""
-    check_kategori(a.kategori)
+    check_kategori(a.kategori, kategori_sesi(sesi))
     kode = f"TC-{len(sesi.read_jsonl('cases.jsonl')) + 1:02d}"
     rec = {"kode": kode, "kategori": a.kategori, "hasil": a.hasil, "judul": a.judul, "layar": a.layar or "",
            "expected": a.expected, "actual": a.actual, "catatan": a.catatan or ""}
@@ -73,6 +122,8 @@ def cmd_case(sesi, a):
     rec["langkah"] = [sesi.mask(s) for s in a.langkah]
     if a.temuan:
         rec["temuan"] = cek_temuan(sesi, a.temuan)
+    if a.ulang:
+        rec["ulang"] = cek_ulang(sesi, a.ulang)
     sesi.append_jsonl("cases.jsonl", rec)
     sesi.log(f"case {kode} {a.kategori} {a.hasil}: {a.judul}")
     print(f"OK case {kode} dicatat ({a.hasil})")
@@ -86,6 +137,17 @@ def cek_temuan(sesi, kode):
         raise Gagal(f"--temuan tidak dikenal: {sesi.mask(', '.join(salah))}. Catat dulu dengan `record.py temuan`; yang ada: "
                     f"{', '.join(sorted(ada)) or '-'}")
     return list(dict.fromkeys(kode))  # --temuan ganda disimpan sekali
+
+
+def cek_ulang(sesi, kode):
+    """--ulang hanya untuk sesi --uji-ulang dan harus kode temuan sesi sebelumnya yang sedang diuji ulang."""
+    daftar = (sesi.data.get("uji_ulang") or {}).get("temuan")
+    if not daftar:
+        raise Gagal("--ulang hanya untuk sesi `device.py setup --uji-ulang`")
+    salah = [k for k in kode if k not in daftar]
+    if salah:
+        raise Gagal(f"--ulang tidak dikenal: {sesi.mask(', '.join(salah))}. Temuan yang diuji ulang: {', '.join(daftar)}")
+    return list(dict.fromkeys(kode))
 
 
 def cek_shot(sesi, shot):
@@ -105,6 +167,18 @@ def is_png(path):
         return False
 
 
+def potongan_logcat(sesi):
+    """Bukti logcat temuan: potongan dari peringatan CRASH TERDETEKSI terakhir (dihapus setelah temuan tersimpan),
+    atau baris crash terakhir di logcat HP. Maks CRASH_MAKS_BARIS baris, password/token disamarkan."""
+    path = sesi.dir / CRASH_FILE
+    if path.exists():
+        return path.read_text("utf-8")
+    lines = sesi.device().crash_lines(sesi.pkg)[-CRASH_MAKS_BARIS:]
+    if not lines:
+        raise Gagal("--logcat: tidak ada baris crash/ANR/error Flutter di logcat HP")
+    return sesi.mask(samarkan_rahasia("\n".join(lines)))
+
+
 def cmd_temuan(sesi, a):
     check_kategori(a.kategori)
     n = len(sesi.read_jsonl("findings.jsonl")) + 1
@@ -117,22 +191,29 @@ def cmd_temuan(sesi, a):
     rec = {"kode": f"T-{n:02d}", "kategori": a.kategori, "judul": a.judul, "tingkat": a.tingkat,
            "layar": a.layar, "langkah": a.langkah, "expected": a.expected, "actual": a.actual,
            "screenshot": str(Path(shot).resolve()), "waktu": now_wib().isoformat(timespec="seconds")}
+    if a.logcat:
+        rec["logcat"] = potongan_logcat(sesi)
     rec["langkah"] = [sesi.mask(s) for s in rec["langkah"]]
     sesi.append_jsonl("findings.jsonl", {k: sesi.mask(v) if isinstance(v, str) else v for k, v in rec.items()})
+    # sekali pakai, juga untuk temuan tanpa --logcat: potongan crash lama tidak menempel ke temuan lain
+    (sesi.dir / CRASH_FILE).unlink(missing_ok=True)
     sesi.log(f"temuan {rec['kode']} [{a.tingkat}] {a.judul}")
     print(f"OK temuan {rec['kode']} dicatat, screenshot {shot}")
 
 
 def cmd_selesai(sesi, a):
-    check_kategori(a.kategori)
+    check_kategori(a.kategori, kategori_sesi(sesi))
     normal_hp(sesi)
     prog = sesi.progress()
     p = prog.setdefault(a.kategori, {})
-    p.update(selesai=time.time(), ringkasan=sesi.mask(a.ringkasan))
-    p["menit"] = round((p["selesai"] - p.get("mulai", p["selesai"])) / DETIK_PER_MENIT, 1)
+    now = time.time()
+    tutup_jeda(p, now)
+    p.setdefault("mulai", now)
+    p.update(selesai=now, ringkasan=sesi.mask(a.ringkasan))
+    p["menit"] = round(menit_aktif(p), 1)  # waktu aktif: jeda HP terputus tidak dihitung
     sesi.save_progress(prog)
     sesi.log(f"selesai {a.kategori}: {a.ringkasan}")
-    sisa = [k for k in KATEGORI if not prog.get(k, {}).get("selesai")]
+    sisa = [k for k in kategori_sesi(sesi) if not prog.get(k, {}).get("selesai")]
     print(f"OK {a.kategori} selesai ({p['menit']} menit), HP direset. Belum: {', '.join(sisa) or '-'}")
 
 
@@ -154,6 +235,9 @@ def build_parser():
     s = sub.add_parser("mulai")
     s.add_argument("kategori")
     s.set_defaults(fn=cmd_mulai)
+    s = sub.add_parser("lanjut")
+    s.add_argument("kategori")
+    s.set_defaults(fn=cmd_lanjut)
     s = sub.add_parser("case")
     s.add_argument("kategori")
     s.add_argument("hasil", choices=["pass", "fail", "blocked"])
@@ -164,6 +248,7 @@ def build_parser():
     s.add_argument("--layar")
     s.add_argument("--catatan")
     s.add_argument("--temuan", action="append")
+    s.add_argument("--ulang", action="append", help="kode temuan sesi sebelumnya yang diuji ulang (mode --uji-ulang)")
     s.set_defaults(fn=cmd_case)
     s = sub.add_parser("temuan")
     for name in ("kategori", "judul", "layar", "expected", "actual"):
@@ -171,6 +256,7 @@ def build_parser():
     s.add_argument("--tingkat", required=True, choices=["high", "medium", "low", "info"])
     s.add_argument("--langkah", action="append", required=True)
     s.add_argument("--shot")
+    s.add_argument("--logcat", action="store_true", help="lampirkan potongan logcat crash (maks 30 baris, tersamar)")
     s.set_defaults(fn=cmd_temuan)
     s = sub.add_parser("selesai")
     s.add_argument("kategori")

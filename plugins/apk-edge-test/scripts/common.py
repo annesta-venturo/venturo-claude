@@ -4,6 +4,7 @@ Logika diambil dari apk-ai-tester-be (emulator/device.go, worker/apkinfo.go).
 Hanya Python stdlib agar jalan di Windows, macOS, dan Linux tanpa install.
 """
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -24,10 +25,42 @@ LIMIT_MENIT = 15  # batas waktu per kategori edge case
 DETIK_PER_MENIT = 60
 WIB = datetime.timezone(datetime.timedelta(hours=7))
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+CRASH_GREP = "AndroidRuntime|ANR in |Fatal signal|flutter"  # disaring di HP: yang dikirim lewat USB sedikit
+RE_FLUTTER_ERROR = re.compile(r"Unhandled Exception|EXCEPTION CAUGHT BY|overflowed by")
+RE_CRASH_BERAT = re.compile(r"FATAL EXCEPTION|ANR in |Fatal signal|Unhandled Exception")  # memicu CRASH TERDETEKSI
+LOGCAT_WAKTU = slice(0, len("12-15 08:04:01.123"))  # awal baris `logcat -v time`
+RE_LOGCAT_WAKTU = re.compile(r"\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}")
+RE_LOGCAT_PID = re.compile(r"^\S+ \S+ \w/[^(]*\(\s*(\d+)\)")  # PID di baris `logcat -v time`
+BULAN_LOMPAT = 6  # selisih bulan > 6: penanda dan baris logcat beda tahun (12-31 lalu 01-01)
+PEMISAH_PID = "--pid--"
+CRASH_MAKS_BARIS = 30
+SIDIK_PANJANG = 16
+COMM_MAKS = 15  # Bionic mencetak nama proses dari /proc/self/comm: 15 karakter terakhir nama paket
+CRASH_FILE = "crash-terakhir.txt"  # potongan logcat crash terakhir, dipakai `record.py temuan --logcat`
+RE_JWT = re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]+")
+RE_AUTH = re.compile(r"(?i)((?:bearer|basic)\s+)[\w.~+/=-]+")
+# header Authorization (skema boleh tidak ada) dan Cookie/Set-Cookie: seluruh nilainya sampai kutip/akhir baris;
+# nilai boleh di dalam list JSON ({"set-cookie":["sid=.."]} dari response.headers.map Dio)
+RE_HEADER_RAHASIA = re.compile(r"(?i)((?:authorization|cookie)(?:\\?[\"'])?\s*[:=]\s*\[?\s*(?:\\?[\"'])?"
+                               r"(?:(?:bearer|basic)\s+)?)[^\"'\\}\r\n]+")
+# kutip boleh ber-escape (JSON di dalam string log: {\"password\":\"x\"})
+RE_KUNCI_RAHASIA = re.compile(r"(?i)((?:password|passwd|pwd|token|secret|api[_-]?key|otp|session(?:[_-]?id)?)"
+                              r"(?:\\?[\"'])?\s*[:=]\s*\[?\s*"
+                              r"(?:\\?[\"'])?)[^\s\"',}&\\]+")
+
+
+RE_TERPUTUS = re.compile(r"device '[^']*' not found|no devices/emulators found|device offline|device unauthorized|"
+                         r"error: closed")
+PESAN_TERPUTUS = ("HP TERPUTUS dari adb. Minta user mencolok ulang kabel USB dan membuka kunci HP "
+                  "(setujui dialog USB debugging bila muncul).")
 
 
 class Gagal(Exception):
     """Error yang pesannya ditampilkan ke user apa adanya (tanpa traceback)."""
+
+
+class Terputus(Gagal):
+    """adb kehilangan HP (kabel dicabut, HP terkunci/offline): waktu kategori yang berjalan dijeda."""
 
 
 def main(fn):
@@ -37,9 +70,40 @@ def main(fn):
             stream.reconfigure(encoding="utf-8", errors="replace")
     try:
         fn(sys.argv[1:])
+    except Terputus as e:
+        print(f"GAGAL: {e}{jeda_kategori()}", file=sys.stderr)
+        sys.exit(2)
     except Gagal as e:
         print(f"GAGAL: {e}", file=sys.stderr)
         sys.exit(2)
+
+
+def jeda_kategori():
+    """Jeda waktu kategori yang berjalan di sesi aktif; teks lanjutan untuk pesan HP terputus."""
+    try:
+        names = Sesi.aktif().jeda()
+    except (Gagal, OSError, ValueError):
+        return ""
+    if not names:
+        return ""
+    return (f"\nWaktu kategori {', '.join(names)} dijeda. Setelah HP tersambung lagi: "
+            f"record.py lanjut {names[0]} (case yang sudah dicatat tidak perlu diulang).")
+
+
+def menit_aktif(p, now=None):
+    """Menit aktif kategori: dari mulai sampai selesai/jeda/sekarang, dikurangi total jeda karena HP terputus."""
+    akhir = p.get("selesai") or p.get("jeda_mulai") or now or time.time()
+    return (akhir - p["mulai"] - p.get("jeda_detik", 0)) / DETIK_PER_MENIT
+
+
+def tutup_jeda(p, now=None):
+    """Akhiri jeda yang sedang berjalan; lama jeda (menit) dicatat untuk catatan kaki laporan."""
+    if not p.get("jeda_mulai"):
+        return 0.0
+    detik = (now or time.time()) - p.pop("jeda_mulai")
+    p["jeda_detik"] = p.get("jeda_detik", 0) + detik
+    p.setdefault("jeda", []).append(round(detik / DETIK_PER_MENIT, 1))
+    return detik / DETIK_PER_MENIT
 
 
 def to_int(value, what):
@@ -99,8 +163,12 @@ def run(cmd, timeout=120, check=True):
         p = subprocess.run(cmd, capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise Gagal(f"perintah terlalu lama (> {timeout} dtk): {' '.join(cmd[:4])}")
-    if check and p.returncode != 0:
-        msg = (p.stderr or p.stdout).decode("utf-8", "replace").strip()
+    if p.returncode == 0:
+        return p.stdout
+    msg = (p.stderr or p.stdout).decode("utf-8", "replace").strip()
+    if RE_TERPUTUS.search(msg):  # juga untuk check=False: HP hilang tidak boleh lolos diam-diam
+        raise Terputus(PESAN_TERPUTUS)
+    if check:
         raise Gagal(f"{Path(cmd[0]).stem} {' '.join(cmd[1:4])}: {msg[-400:]}")
     return p.stdout
 
@@ -155,6 +223,14 @@ class Device:
         Path(dst).write_bytes(png)
         return png
 
+    def crash_lines(self, pkg):
+        """Baris crash/ANR/error Flutter milik pkg di logcat (`; true`: grep tanpa hasil bukan error). PID app yang
+        berjalan dikirim lebih dulu agar error Flutter app lain di HP tidak ikut."""
+        out = self.shell(f"pidof {shlex.quote(pkg)}; echo {PEMISAH_PID}; "
+                         f"logcat -d -v time -b crash -b system -b main | grep -E {shlex.quote(CRASH_GREP)}; true")
+        pids, _, log = out.partition(PEMISAH_PID)
+        return filter_crash(log, pkg, set(pids.split()))
+
     def is_running(self, pkg):
         # `|| true`: app tidak jalan = exit 0 dengan output kosong; adb putus tetap jadi GAGAL (bukan "app mati")
         return bool(self.shell(f"pidof {shlex.quote(pkg)} || true"))
@@ -204,6 +280,76 @@ class Device:
     def restore_settings(self, orig):
         # `; true`: perintah setelan yang tidak ada di Android lama tidak menggagalkan, adb putus tetap GAGAL
         self.shell(restore_cmd(orig) + "; true")
+
+
+def filter_crash(logcat, pkg, pids=None):
+    """Baris crash/ANR/native crash milik pkg dan error Flutter. Baris FATAL EXCEPTION ditahan sampai baris Process
+    berikutnya (crash app lain tidak ikut); stack trace AndroidRuntime sesudahnya ikut sebagai bukti. pids = PID app
+    yang berjalan: error Flutter hanya diambil dari PID itu (kosong/None: app mati, semua error Flutter diambil)."""
+    q = re.escape(pkg)
+    proses = re.compile(rf"Process: {q}(?:[,:]|$)")
+    lain = re.compile(rf"ANR in {q}(?![\w.])|Fatal signal .*\({re.escape(pkg[-COMM_MAKS:])}\)")
+    out, fatal, trace = [], "", ""
+    for line in logcat.splitlines():
+        if "FATAL EXCEPTION" in line:
+            fatal, trace = line, ""
+        elif fatal and "Process: " in line:
+            trace = pid_baris(line) if proses.search(line) else ""
+            if trace:
+                out += [fatal, line]
+            fatal = ""
+        elif trace and "AndroidRuntime" in line:
+            trace, ambil = baris_trace(line, trace)
+            out += ambil
+        elif baris_error(line, lain, pids):
+            out.append(line)
+    return out
+
+
+def baris_trace(line, trace):
+    """(PID trace, [baris]) untuk baris AndroidRuntime setelah crash: PID lain (uiautomator, am, monkey) = stack
+    trace usai, baris itu dan sesudahnya tidak diambil."""
+    return (trace, [line]) if pid_baris(line) == trace else ("", [])
+
+
+def pid_baris(line):
+    """PID di baris `logcat -v time`, atau '-' bila tidak terbaca (stack trace tetap ikut)."""
+    pid = RE_LOGCAT_PID.match(line)
+    return pid.group(1) if pid else "-"
+
+
+def baris_error(line, lain, pids=None):
+    """ANR/native crash milik app (pola `lain`) atau error Flutter dari PID app. Native crash tidak difilter PID:
+    app bisa sudah hidup lagi dengan PID baru saat dicek."""
+    if lain.search(line):
+        return True
+    if "flutter" not in line or not RE_FLUTTER_ERROR.search(line):
+        return False
+    pid = RE_LOGCAT_PID.match(line)
+    return not pids or not pid or pid.group(1) in pids
+
+
+def lebih_baru(waktu, sampai):
+    """Waktu logcat `MM-DD hh:mm:ss.mmm` (tanpa tahun) setelah penanda; lompatan bulan > 6 = beda tahun."""
+    if not sampai:
+        return True
+    selisih = int(waktu[:2]) - int(sampai[:2])
+    if abs(selisih) > BULAN_LOMPAT:
+        return selisih < 0  # 01-xx setelah penanda 12-xx = tahun baru
+    return waktu >= sampai  # milidetik sama dengan penanda: baris yang sudah dilaporkan dibuang lewat sidik
+
+
+def sidik(line):
+    """Sidik baris logcat di session.json (isi baris bisa memuat rahasia: tidak disimpan apa adanya)."""
+    return hashlib.sha256(line.encode("utf-8", "replace")).hexdigest()[:SIDIK_PANJANG]
+
+
+def samarkan_rahasia(text):
+    """Token JWT/Bearer dan nilai password/token/secret di potongan logcat diganti ***."""
+    text = RE_JWT.sub("***", text)
+    text = RE_HEADER_RAHASIA.sub(r"\1***", text)
+    text = RE_AUTH.sub(r"\1***", text)
+    return RE_KUNCI_RAHASIA.sub(r"\1***", text)
 
 
 # (namespace, key) setelan HP yang diubah skrip apk-edge-test
@@ -403,13 +549,35 @@ class Sesi:
     def save_progress(self, prog):
         (self.dir / "progress.json").write_text(json.dumps(prog, indent=2, ensure_ascii=False), "utf-8")
 
+    def berjalan(self, prog=None):
+        """{kategori: progress} yang sudah mulai dan belum selesai."""
+        prog = self.progress() if prog is None else prog
+        return {k: p for k, p in prog.items() if p.get("mulai") and not p.get("selesai")}
+
+    def jeda(self, sejak=None):
+        """Tandai jeda kategori yang berjalan (HP terputus: sejak sekarang; sesi terhenti karena Esc/Claude mati:
+        sejak aksi terakhir); kembalikan nama kategori yang sedang dijeda."""
+        prog = self.progress()
+        names = list(self.berjalan(prog))
+        for k in names:
+            prog[k].setdefault("jeda_mulai", max(sejak or time.time(), prog[k]["mulai"]))
+        if names:
+            self.save_progress(prog)
+        return names
+
+    def aktivitas_terakhir(self):
+        """Waktu aksi terakhir (mtime log.txt), atau None. Dipakai sebelum aksi pertama setelah sesi terhenti."""
+        log = self.dir / "log.txt"
+        return log.stat().st_mtime if log.exists() else None
+
     def over_limit(self):
-        for name, p in self.progress().items():
-            if p.get("mulai") and not p.get("selesai"):
-                menit = (time.time() - p["mulai"]) / DETIK_PER_MENIT
-                if menit > LIMIT_MENIT:
-                    return (f"BATAS WAKTU: kategori {name} sudah {menit:.0f} menit (> {LIMIT_MENIT}). "
-                            f"Catat test case terakhir lalu jalankan record.py selesai {name}.")
+        for name, p in self.berjalan().items():
+            if p.get("jeda_mulai"):
+                return f"Kategori {name} masih dijeda (HP sempat terputus): jalankan record.py lanjut {name}."
+            menit, batas = menit_aktif(p), p.get("batas_menit", LIMIT_MENIT)
+            if menit > batas:
+                return (f"BATAS WAKTU: kategori {name} sudah {menit:.0f} menit aktif (> {batas}). "
+                        f"Catat test case terakhir lalu jalankan record.py selesai {name}.")
         return ""
 
     def shot_path(self, name):
@@ -425,5 +593,30 @@ class Sesi:
             return []
         return [json.loads(l) for l in path.read_text("utf-8").splitlines() if l.strip()]
 
+    def crash_baru(self, dev):
+        """Potongan logcat crash/ANR/Unhandled Exception sejak cek terakhir (penanda waktu + sidik baris pada waktu
+        penanda di session.json), atau ''. kill/deny-permissions tidak menulis FATAL: crash setelah relaunch tetap
+        dilaporkan."""
+        sampai = self.data.get("crash_sampai", "")
+        sudah = set(self.data.get("crash_sidik", []))
+        baru = [l for l in dev.crash_lines(self.pkg) if RE_LOGCAT_WAKTU.match(l)
+                and lebih_baru(l[LOGCAT_WAKTU], sampai) and sidik(l) not in sudah]
+        if not baru:
+            return ""
+        akhir = baru[-1][LOGCAT_WAKTU]  # logcat urut waktu: baris terakhir = paling baru
+        lama = sudah if akhir == sampai else set()
+        self.data.update(crash_sampai=akhir, crash_sidik=sorted(lama | {sidik(l) for l in baru if l.startswith(akhir)}))
+        self.save()
+        if not any(RE_CRASH_BERAT.search(l) for l in baru):
+            return ""
+        teks = self.mask(samarkan_rahasia("\n".join(baru[:CRASH_MAKS_BARIS])))  # awal: jenis exception + frame teratas
+        (self.dir / CRASH_FILE).write_text(teks, "utf-8")
+        return teks
+
     def alive_note(self, dev):
-        return "app hidup" if dev.is_running(self.pkg) else "APP TIDAK BERJALAN"
+        """Status app setelah aksi + peringatan crash baru di logcat (tanpa perintah `crash` terpisah)."""
+        note = "app hidup" if dev.is_running(self.pkg) else "APP TIDAK BERJALAN"
+        crash = self.crash_baru(dev)
+        if crash:
+            note += f"\nCRASH TERDETEKSI (catat temuan high dengan --logcat):\n{crash}"
+        return note
