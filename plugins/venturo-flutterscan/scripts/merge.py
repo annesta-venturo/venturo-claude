@@ -12,6 +12,8 @@ Aturan gabung:
 """
 from __future__ import annotations
 
+from history import stable_id, unique_id
+
 SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 ORIGIN_ORDER = {"keduanya": 0, "apk": 1, "source": 2}
 FIX_SHIPPED = ("Cabut dan rotasi secret ini di layanannya sekarang, lalu hapus dari kode. Nilainya sudah ikut "
@@ -37,15 +39,15 @@ def secret_items(rep: dict) -> list[dict]:
             g["now"] = g["now"] or where == "now"
             if where == "history" and s.get("Commit"):
                 g["commits"].add(s["Commit"][:7])
-    out = []
-    for i, ((rule, path, line), g) in enumerate(sorted(groups.items(), key=lambda kv: (
-            SEV_ORDER.get(kv[1]["s"]["severity"], 9), kv[0][1] or "", kv[0][2] or 0)), 1):
+    out, taken = [], set()
+    for (rule, path, line), g in sorted(groups.items(), key=lambda kv: (
+            SEV_ORDER.get(kv[1]["s"]["severity"], 9), kv[0][1] or "", kv[0][2] or 0)):
         s = g["s"]
         where = "ada di file sekarang" if g["now"] else "sudah dihapus dari file, masih di riwayat git"
         if g["commits"]:
             where += f"; tercatat di {len(g['commits'])} commit ({', '.join(sorted(g['commits'])[:5])})"
         out.append({
-            "id": f"S{i:02d}", "severity": s["severity"], "confidence": "suspected", "category": "MSTG-STORAGE-1",
+            "id": unique_id(stable_id("S", rule, f"{path}:{line}", s.get("Name")), taken), "severity": s["severity"], "confidence": "suspected", "category": "MSTG-STORAGE-1",
             "cwe": "CWE-798", "source": "gitleaks", "kind": "secret",
             "title": f"Kemungkinan secret ({rule})" + (f": {s['Name']}" if s.get("Name") else ""),
             "location": f"{path}:{line}", "in_working_tree": g["now"], "commits": sorted(g["commits"]),
@@ -58,15 +60,16 @@ def secret_items(rep: dict) -> list[dict]:
 
 
 def library_items(lib: dict) -> list[dict]:
+    taken: set[str] = set()
     return [{
-        "id": f"L{i:02d}", "severity": f["severity"], "confidence": "confirmed", "category": "MSTG-CODE-5",
+        "id": unique_id(stable_id("L", "MSTG-CODE-5", f["package"], f["id"]), taken), "severity": f["severity"], "confidence": "confirmed", "category": "MSTG-CODE-5",
         "source": "osv", "kind": "library", "package": f["package"], "version": f["version"], "fixed": f["fixed"],
         "title": f"{f['package']} {f['version']}: {f['summary'] or f['id']}",
         "location": "pubspec.lock", "evidence": f"{f['id']} ({f['url']})",
         "remediation": ("Naikkan ke versi " + " / ".join(f["fixed"])) if f["fixed"] else "Belum ada versi perbaikan; cari pengganti paket.",
         **({"cvss": {"score": f["cvss"]["score"], "vector": f["cvss"]["vector"], "band": f["severity"],
                      "basis": "Skor resmi advisory (" + f["cvss"]["version"].replace("_", " ") + ")."}} if f.get("cvss") else {}),
-    } for i, f in enumerate(lib.get("findings") or [], 1)]
+    } for f in lib.get("findings") or []]
 
 
 def _place_rank(apk_loc: str, src_loc: str, app_id: str | None) -> int | None:
@@ -138,8 +141,9 @@ def merge(apk_rep: dict, src_rep: dict) -> dict:
         if gradle and (x.get("cvss") or {}).get("id") == "DEBUG_SIGNED":
             x["fix_in"] = f"{gradle} (signingConfigs.release)"
     merged.sort(key=lambda x: (SEV_ORDER.get(x["severity"], 9), ORIGIN_ORDER[x["origin"]], x["title"], x["location"]))
-    for i, x in enumerate(merged, 1):
-        x["mid"] = f"M{i:03d}"
+    taken: set[str] = set()
+    for x in merged:   # ID tetap antar scan: kunci sama dengan pencocokan (kategori + lokasi + judul)
+        x["mid"] = unique_id(stable_id("M", x["category"], x["location"], x["title"]), taken)
     app_id, pkg = cfg.get("application_id"), (apk_rep.get("target") or {}).get("package")
     return {
         "tool": "flutterscan", "schema": "0.2-combined",
@@ -189,12 +193,17 @@ def _fixture() -> tuple[dict, dict]:
 def _selfcheck() -> None:
     apk, src = _fixture()
     m = merge(apk, src)
-    got = [(x["mid"], x["severity"], x["origin"], x["fix_in"]) for x in m["merged"]]
-    assert got == [("M001", "critical", "source", "lib/k.dart:3"),
-                   ("M002", "high", "keduanya", "android/app/src/main/AndroidManifest.xml"),
-                   ("M003", "medium", "keduanya", "android/app/src/main/AndroidManifest.xml (.Pay)"),
-                   ("M004", "medium", "apk", None),
-                   ("M005", "low", "source", "android/app/build.gradle")], got
+    got = [(x["severity"], x["origin"], x["fix_in"]) for x in m["merged"]]
+    assert got == [("critical", "source", "lib/k.dart:3"),
+                   ("high", "keduanya", "android/app/src/main/AndroidManifest.xml"),
+                   ("medium", "keduanya", "android/app/src/main/AndroidManifest.xml (.Pay)"),
+                   ("medium", "apk", None),
+                   ("low", "source", "android/app/build.gradle")], got
+    mids = [x["mid"] for x in m["merged"]]
+    assert len(set(mids)) == len(mids) and all(i.startswith("M-") for i in mids), mids
+    extra = {"id": "F011", "severity": "high", "category": "MSTG-CODE-9", "title": "Baru", "location": "x"}
+    assert set(mids) <= {x["mid"] for x in merge({**apk, "findings": [extra] + apk["findings"]}, src)["merged"]}, \
+        "ID tetap: temuan baru tidak menggeser ID temuan lain"
     assert m["merged"][3]["location"] == "io.plugin.Receiver", "komponen plugin hanya di APK"
     bk = {"id": "F009", "severity": "medium", "category": "MSTG-STORAGE-8", "title": "Backup", "location": "AndroidManifest"}
     m2 = merge({**apk, "findings": apk["findings"] + [bk]}, src)

@@ -605,6 +605,22 @@ def _selfcheck_ios_cli() -> None:
         assert code == 2 and not out and "Payload/*.app" in err, (code, err)
 
 
+def _check_stable_ids() -> None:
+    """ID temuan tak bergantung urutan: temuan baru di depan tak menggeser ID temuan lain."""
+    def ids(rows: list[tuple]) -> dict:
+        F = fscan.Findings()
+        for cat, loc, title in rows:
+            F.add("t", "low", "confirmed", cat, title, loc, "e", "r")
+        return {x["title"]: x["id"] for x in F.items}
+    a, b = ("MSTG-A", "AndroidManifest", "minSdk 24"), ("MSTG-B", "libapp.so", "B")
+    before, after = ids([a, b]), ids([("MSTG-C", "x", "baru"), b, a])
+    assert before["B"] == after["B"] and before["minSdk 24"] == after["minSdk 24"], (before, after)
+    F = fscan.Findings()
+    for _ in range(2):
+        F.add("t", "low", "confirmed", "MSTG-B", "B", "libapp.so", "e", "r")
+    assert len({x["id"] for x in F.items}) == 2, "temuan kembar tetap dapat ID unik"
+
+
 # ---------- entrypoint ----------
 
 def main() -> int:
@@ -655,6 +671,7 @@ def main() -> int:
         _selfcheck_ios_cli()
         import merge
         merge._selfcheck()
+        _check_stable_ids()
         import merge as _mg
         rs = report_set(_mg.merge(*_mg._fixture()))
         assert sorted(rs) == ["apk", "gabungan", "source"] and all("<html" in h for h in rs.values()), "3 laporan"

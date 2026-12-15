@@ -305,7 +305,7 @@ jangan menaikkan atau menurunkan severity mesin. `cvss.conditional=true` artinya
 berlaku hanya bila aturan aksesnya terbuka (lihat `must_check`).
 
 ```
-TEMUAN    F001 high confirmed  MSTG-NETWORK-2
+TEMUAN    F-3a9c1e high confirmed  MSTG-NETWORK-2
   apa       HTTP polos diizinkan (usesCleartextTraffic=true)
   di source android/app/src/main/AndroidManifest.xml
   perbaiki  hapus usesCleartextTraffic / paksa HTTPS lewat network_security_config
@@ -344,7 +344,7 @@ izin satu per satu: persetujuan beruntun membuat user menjawab "ya" tanpa membac
 Tiap butir rencana wajib memuat:
 
 ```
-[2] F001 high  HTTP polos diizinkan
+[2] F-3a9c1e high  HTTP polos diizinkan
   ubah      android/app/src/main/AndroidManifest.xml: hapus usesCleartextTraffic="true"
   risiko    server yang masih HTTP (mis. staging/dev) tidak bisa dihubungi lagi dari build rilis
   cakupan   build rilis saja; debug tetap boleh lewat debug-overrides
