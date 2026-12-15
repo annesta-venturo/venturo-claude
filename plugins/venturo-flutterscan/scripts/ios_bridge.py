@@ -15,7 +15,8 @@ from cvss_map import rate
 from flutterscan import _sensitivity
 from rules import MUST_CHECK_FIREBASE_DB, MUST_CHECK_FIREBASE_STORAGE
 from findings import SEV_PENALTY, Findings, compute_score  # noqa: E402
-from ios.common import Finding, ScanSummary, load_patterns, redact_secret  # noqa: E402
+from ios._tools import StepProgress  # noqa: E402
+from ios.common import ATS_SCOPED_KEYS, Finding, ScanSummary, ats_global_loads_ignored, load_patterns, redact_secret  # noqa: E402
 from ios.ios_scanner import scan_ipa  # noqa: E402
 
 
@@ -24,7 +25,7 @@ from ios.ios_scanner import scan_ipa  # noqa: E402
 CONFIRMED_IOS_RULES = frozenset({
     "IOS-GET-TASK-ALLOW", "IOS-MINOS-OLD", "IOS-ATS-ARBITRARY-LOADS",
     "IOS-ATS-WEB-ARBITRARY-LOADS", "IOS-ATS-EXCEPTIONS", "IOS-FILE-SHARING-ENABLED",
-    "IOS-URL-SCHEMES", "FLUTTER-ENV-FILE", "IOS-INVALID-IPA",
+    "IOS-URL-SCHEMES", "FLUTTER-ENV-FILE",
 })
 
 
@@ -130,9 +131,8 @@ def _ats_finding_for_hosts(findings: list[Finding], ats: dict, hosts: list[str])
     explicit = ats.get("NSExceptionDomains")
     explicit = explicit if isinstance(explicit, dict) else {}
     for f in findings:
-        if f.rule_id == "IOS-ATS-ARBITRARY-LOADS" and not any(k in ats for k in (
-            "NSAllowsArbitraryLoadsInWebContent", "NSAllowsArbitraryLoadsForMedia", "NSAllowsLocalNetworking",
-        )) and any(h not in explicit for h in hosts):
+        if (f.rule_id == "IOS-ATS-ARBITRARY-LOADS" and not ats_global_loads_ignored(ats)
+                and any(h not in explicit for h in hosts)):
             return f
         if f.rule_id == "IOS-ATS-EXCEPTIONS" and any(
             h == domain or (cfg.get("NSIncludesSubdomains") is True and h.endswith("." + domain))
@@ -179,10 +179,8 @@ def _rated_finding(f: Finding, ats: dict) -> tuple[str, str | None, str]:
         severity, cid = secret
         return severity, cid, SECRET_WHY.get(cid, f.description)
     cid = IOS_CVSS.get(f.rule_id)
-    if f.rule_id == "IOS-ATS-ARBITRARY-LOADS" and any(k in ats for k in (
-        "NSAllowsArbitraryLoadsInWebContent", "NSAllowsArbitraryLoadsForMedia", "NSAllowsLocalNetworking",
-    )):
-        return "info", None, "Severity info: konfigurasi ATS per jenis koneksi berpengaruh pada flag global."
+    if f.rule_id == "IOS-ATS-ARBITRARY-LOADS" and ats_global_loads_ignored(ats):
+        return "info", None, "Severity info: iOS 10 ke atas mengabaikan flag global saat ada kunci ATS yang lebih spesifik."
     if f.rule_id in FIREBASE_CHECKS:
         cid = "ACCESS_RULES"
     elif f.rule_id == "IOS-ATS-EXCEPTIONS" and _insecure_ats_domains(ats):
@@ -216,14 +214,19 @@ def _to_findings(summary: ScanSummary) -> Findings:
 
 def _controls(meta: dict) -> list[dict]:
     ats = meta.get("ats")
-    relaxed = isinstance(ats, dict) and (any(ats.get(k) is True for k in (
-        "NSAllowsArbitraryLoads", "NSAllowsArbitraryLoadsInWebContent",
-        "NSAllowsArbitraryLoadsForMedia", "NSAllowsLocalNetworking",
-    )) or bool(_insecure_ats_domains(ats)))
+    ats_note = "Berlaku pada API yang menerapkan ATS."
+    relaxed = False
+    if isinstance(ats, dict):
+        scoped = ats_global_loads_ignored(ats)
+        active_keys = [key for key in ATS_SCOPED_KEYS if ats.get(key) is True]
+        relaxed = ((not scoped and ats.get("NSAllowsArbitraryLoads") is True)
+                   or bool(active_keys or _insecure_ats_domains(ats)))
+        if active_keys:
+            ats_note += " Pengecualian aktif: " + ", ".join(active_keys) + "."
     return [
         {"id": "ats", "label": "App Transport Security",
          "state": "unknown" if ats is None else "absent" if relaxed else "present",
-         "note": "Berlaku pada API yang menerapkan ATS."},
+         "note": ats_note},
         {"id": "keychain", "label": "Keychain", "state": "unknown",
          "note": "Ada sinyal pustaka secure storage." if meta.get("dart_facts", {}).get("secure_storage")
          else "Periksa penyimpanan kredensial di source."},
@@ -236,7 +239,25 @@ def _controls(meta: dict) -> list[dict]:
     ]
 
 
-def _report(summary: ScanSummary) -> dict:
+def _scan_coverage(summary: ScanSummary, *, use_gitleaks: bool) -> dict:
+    meta = summary.metadata
+    dart_read = bool(meta.get("dart_strings_read"))
+    dart_reason = "String Dart tidak terbaca dari App.framework/App."
+    if not meta.get("has_App_framework"):
+        dart_reason = "Biner App.framework/App tidak ditemukan."
+    parser = meta.get("main_macho_parser")
+    entitlements_read = bool(meta.get("entitlements_read"))
+    return {
+        "dart": {"ran": dart_read, "reason": None if dart_read else dart_reason},
+        "macho": {"ran": bool(parser), "source": parser,
+                  "reason": None if parser else "Parser tidak dapat membaca Mach-O utama."},
+        "entitlements": {"ran": entitlements_read, "source": meta.get("entitlements_source"),
+                         "reason": None if entitlements_read else "Entitlements dari signature tidak terbaca."},
+        "gitleaks": _gitleaks_status(summary, use_gitleaks=use_gitleaks),
+    }
+
+
+def _report(summary: ScanSummary, *, use_gitleaks: bool = True) -> dict:
     """Laporan berbentuk sama dengan build() APK supaya render.render() memakainya apa adanya."""
     F = _to_findings(summary)
     in_scope = bool(summary.is_flutter)   # IPA bukan Flutter → di luar cakupan (tak diberi skor)
@@ -274,25 +295,26 @@ def _report(summary: ScanSummary) -> dict:
         "findings": F.items,
         "must_check": [{"id": f["id"], "title": f["title"], "steps": f["must_check"],
                         "cvss_if_open": f["cvss"]["score"]} for f in F.items if f.get("must_check")],
-        "scan_meta": {"gitleaks": _gitleaks_status(summary),
-                      "entitlements": {"ran": bool(meta.get("entitlements_read"))}},
+        "scan_meta": _scan_coverage(summary, use_gitleaks=use_gitleaks),
     }
 
 
-def _gitleaks_status(summary: ScanSummary) -> dict:
-    """Status JUJUR gitleaks (format sama dgn scan APK): tak jalan != 0 secret. Tak diminta =
-    tak ada aset teks di IPA untuk dipindai."""
+def _gitleaks_status(summary: ScanSummary, *, use_gitleaks: bool) -> dict:
+    """Catat apakah Gitleaks dijalankan dan alasan jika dilewati."""
+    if not use_gitleaks:
+        return {"requested": False, "ran": False, "reason": "dinonaktifkan (--no-gitleaks)"}
     if "gitleaks" in summary.tools_used:
         return {"requested": True, "ran": True, "reason": None}
     if "gitleaks" in summary.tools_missing:
         return {"requested": True, "ran": False,
-                "reason": "gitleaks tak ditemukan atau gagal; pasang gitleaks atau set FLUTTERSCAN_GITLEAKS"}
+                "reason": summary.metadata.get("gitleaks_reason") or "gitleaks tak ditemukan atau gagal"}
     return {"requested": False, "ran": False, "reason": "tak ada aset teks di IPA untuk dipindai"}
 
 
-def scan(ipa_path: Path | str) -> dict:
+def scan(ipa_path: Path | str, *, use_gitleaks: bool = True, progress: StepProgress | None = None) -> dict:
     """Scan satu IPA → laporan (dict) siap di-render / dijadikan JSON."""
-    return _report(scan_ipa(Path(ipa_path)))
+    summary = scan_ipa(Path(ipa_path), progress=progress, use_gitleaks=use_gitleaks)
+    return _report(summary, use_gitleaks=use_gitleaks)
 
 
 def _selfcheck_ios_posture() -> None:
@@ -400,7 +422,7 @@ def _selfcheck() -> None:
     # gitleaks tak jalan -> laporan WAJIB bilang (bukan diam = terbaca aman)
     sg = ScanSummary(platform="ios", target_path="g.ipa", is_flutter=True, tools_missing=["gitleaks"])
     rg = _report(sg)
-    assert rg["scan_meta"]["gitleaks"]["ran"] is False and "Scan secret TIDAK dijalankan" in rnd.render(rg)
+    assert rg["scan_meta"]["gitleaks"]["ran"] is False and "gitleaks tak ditemukan atau gagal" in rnd.render(rg)
     assert _report(ScanSummary(platform="ios", target_path="o.ipa", tools_used=["gitleaks"]))[
         "scan_meta"]["gitleaks"]["ran"] is True
 

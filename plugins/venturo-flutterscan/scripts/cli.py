@@ -429,16 +429,22 @@ def run_source(repo: Path, a: argparse.Namespace) -> int:
 
 def run_ios(ipa: Path, a: argparse.Namespace) -> int:
     """Scan IPA iOS statis → laporan satu format (render + skor yang sama dengan APK)."""
+    if a.source is not None:
+        status("Scan IPA tidak mendukung --source. Jalankan scan IPA dan scan --source secara terpisah.")
+        return 2
     ok, detail, hint = _ios_ready()
     if not ok:   # cek di depan: tanpa cvss scan baru error di tengah, begitu ketemu secret
         print(f"Scan IPA iOS butuh lib Python yang belum terpasang ({detail}).\ncara: {hint}", file=sys.stderr)
         return 2
     import ios_bridge
+    from ios._tools import StepProgress
+
     if not a.quiet:
         status(f"  scan IPA iOS (statis: Info.plist, entitlements, Mach-O, string Dart) — {ipa.name} ...")
     try:
-        report = ios_bridge.scan(ipa)
-    except (zipfile.BadZipFile, ValueError, OSError) as e:   # IPA rusak / melebihi batas ekstraksi / tak terbaca
+        report = ios_bridge.scan(ipa, use_gitleaks=not a.no_gitleaks,
+                                 progress=StepProgress(None if a.quiet else status))
+    except (zipfile.BadZipFile, ValueError, OSError) as e:
         print(f"IPA tak bisa dipindai: {ipa} ({e}). Pastikan file .ipa utuh dan hasil export Xcode.",
               file=sys.stderr)
         return 2
@@ -454,6 +460,108 @@ def run_ios(ipa: Path, a: argparse.Namespace) -> int:
         if a.open:
             open_in_browser(paths.get("html"))
     return fail_under_gate(report["summary"]["score"], a.fail_under, ipa.name)
+
+
+def _selfcheck_ios_cli() -> None:
+    import io
+    import plistlib
+    import tempfile
+    from contextlib import redirect_stderr, redirect_stdout
+    from unittest.mock import patch
+
+    def invoke(ipa: Path, *args: str, quiet: bool = True) -> tuple[int, str, str]:
+        stdout, stderr = io.StringIO(), io.StringIO()
+        argv = ["flutterscan", str(ipa), "--stdout", *args]
+        if quiet:
+            argv.append("--quiet")
+        with patch.object(sys, "argv", argv), \
+                redirect_stdout(stdout), redirect_stderr(stderr):
+            code = main()
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        ipa = Path(tmp) / "fixture.ipa"
+        info = {"CFBundleIdentifier": "com.example.fixture", "CFBundleExecutable": "Fixture"}
+
+        def write_fixture(plist: bytes | None, *, has_executable: bool = True,
+                          dart_bytes: bytes | None = None) -> None:
+            with zipfile.ZipFile(ipa, "w") as archive:
+                bundle = "Payload/Fixture.app"
+                archive.writestr(f"{bundle}/Frameworks/Flutter.framework/Flutter", "fixture")
+                if has_executable:
+                    archive.writestr(f"{bundle}/Fixture", "fixture")
+                if plist is not None:
+                    archive.writestr(f"{bundle}/Info.plist", plist)
+                if dart_bytes is not None:
+                    archive.writestr(f"{bundle}/Frameworks/App.framework/App", dart_bytes)
+
+        ats = {"NSAllowsArbitraryLoads": True}
+        write_fixture(plistlib.dumps({**info, "NSAppTransportSecurity": ats}))
+
+        with patch("ios.ios_scanner.run_gitleaks", return_value=(True, [], "")) as gitleaks:
+            code, out, err = invoke(ipa, "--no-gitleaks")
+            assert code == 0 and not err, err
+            report = json.loads(out)
+            assert report["scan_meta"]["gitleaks"] == gitleaks_status(False, True)
+            assert report["scan_meta"]["dart"]["ran"] is False
+            assert report["scan_meta"]["entitlements"]["ran"] is False
+            assert "dinonaktifkan (--no-gitleaks)" in rnd.render(report)
+            global_ats, = [f for f in report["findings"] if f["rule_id"] == "IOS-ATS-ARBITRARY-LOADS"]
+            assert global_ats["severity"] == "high" and report["controls"][0]["state"] == "absent"
+            gitleaks.assert_not_called()
+
+            code, out, err = invoke(ipa, quiet=False)
+            assert code == 0, err
+            assert json.loads(out)["scan_meta"]["gitleaks"] == gitleaks_status(True, True)
+            for stage in ("Ekstraksi IPA", "Info.plist, Mach-O, dan entitlements",
+                          "Analisis aset dan string Dart", "Gitleaks pada aset IPA"):
+                assert re.search(rf"{re.escape(stage)} \([\d.]+ dtk\)", err), err
+            gitleaks.assert_called_once()
+
+        write_fixture(plistlib.dumps(info), dart_bytes=b"https://api.fixture.dev")
+        with patch("ios.ios_scanner.run_gitleaks", return_value=(False, [], "gitleaks timeout")):
+            code, out, err = invoke(ipa)
+            assert code == 0, err
+            report = json.loads(out)
+            coverage = report["scan_meta"]
+            assert coverage["dart"]["ran"] and coverage["macho"]["ran"] is False
+            assert report["endpoints"]["hosts"] == ["api.fixture.dev"]
+            assert coverage["gitleaks"] == {"requested": True, "ran": False, "reason": "gitleaks timeout"}
+            assert "gitleaks timeout" in rnd.render(report)
+
+        code, out, err = invoke(ipa, "--source", tmp)
+        assert code == 2 and not out and "--source" in err, (code, err)
+
+        for plist, message in (
+            (None, "Info.plist tidak ditemukan"),
+            (plistlib.dumps(["fixture"]), "Info.plist harus berisi dictionary"),
+            (b'<?xml version="1.0"?><plist>', "Info.plist tidak bisa dibaca"),
+        ):
+            write_fixture(plist)
+            code, out, err = invoke(ipa, "--fail-under", "90")
+            assert code == 2 and not out and message in err, (code, err)
+
+        write_fixture(plistlib.dumps(info), has_executable=False)
+        code, out, err = invoke(ipa)
+        assert code == 2 and not out and "CFBundleExecutable" in err, (code, err)
+
+        for enabled, expected in ((False, "present"), (True, "absent")):
+            mixed_ats = {**ats, "NSAllowsArbitraryLoadsInWebContent": enabled}
+            write_fixture(plistlib.dumps({**info, "NSAppTransportSecurity": mixed_ats}))
+            code, out, err = invoke(ipa, "--no-gitleaks")
+            assert code == 0, err
+            report = json.loads(out)
+            findings = {f["rule_id"]: f for f in report["findings"]}
+            global_ats = findings["IOS-ATS-ARBITRARY-LOADS"]
+            assert global_ats["severity"] == "info" and "iOS 10" in global_ats["impact"]
+            assert ("IOS-ATS-WEB-ARBITRARY-LOADS" in findings) == enabled
+            assert report["controls"][0]["state"] == expected
+
+        invalid = Path(tmp) / "invalid.ipa"
+        with zipfile.ZipFile(invalid, "w") as archive:
+            archive.writestr("Payload/Fixture.app", "file, bukan direktori")
+        code, out, err = invoke(invalid)
+        assert code == 2 and not out and "Payload/*.app" in err, (code, err)
 
 
 # ---------- entrypoint ----------
@@ -502,8 +610,8 @@ def main() -> int:
         render_source._selfcheck()
         import ios_bridge
         ios_bridge._selfcheck()
-        assert Path("x.ipa").suffix.lower() == ".ipa", "deteksi IPA pakai ekstensi"
         assert _ios_ready()[0], "lib wajib scan iOS (cvss) ada -> kemampuan iOS aktif"
+        _selfcheck_ios_cli()
         import merge
         merge._selfcheck()
         import merge as _mg

@@ -349,11 +349,12 @@ def _analyze_with_pure_python(raw_bytes: bytes) -> Optional[MachOInfo]:
     return info
 
 
-def analyze_macho_binary(binary_path: Path) -> Optional[MachOInfo]:
+def analyze_macho_binary(binary_path: Path, *, raw_bytes: Optional[bytes] = None) -> Optional[MachOInfo]:
     """Parse a Mach-O executable or framework binary using LIEF when available, else pure Python."""
-    if not binary_path.exists() or not binary_path.is_file():
-        return None
-    raw_bytes = binary_path.read_bytes()
+    if raw_bytes is None:
+        if not binary_path.is_file():
+            return None
+        raw_bytes = binary_path.read_bytes()
     info = _analyze_with_lief(binary_path, raw_bytes)
     if info is not None:
         return info

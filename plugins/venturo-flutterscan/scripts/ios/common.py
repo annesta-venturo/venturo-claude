@@ -68,6 +68,18 @@ class ScanSummary:
         return counts
 
 
+ATS_SCOPED_KEYS = (
+    "NSAllowsArbitraryLoadsInWebContent",
+    "NSAllowsArbitraryLoadsForMedia",
+    "NSAllowsLocalNetworking",
+)
+
+
+def ats_global_loads_ignored(ats: dict) -> bool:
+    """On iOS 10+, the presence of a scoped key overrides the global flag."""
+    return any(key in ats for key in ATS_SCOPED_KEYS)
+
+
 def load_patterns(rules_path: Path = RULES_PATH) -> dict:
     with rules_path.open("r", encoding="utf-8") as fh:
         return json.load(fh)

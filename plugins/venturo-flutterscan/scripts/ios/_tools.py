@@ -11,8 +11,10 @@ import re
 import shutil
 import subprocess
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
-from typing import List, Optional, Tuple
+from time import monotonic
+from typing import Callable, Iterator, List, Optional, Tuple
 
 from .common import Finding, redact_secret
 
@@ -20,29 +22,23 @@ from .common import Finding, redact_secret
 GITLEAKS = os.environ.get("FLUTTERSCAN_GITLEAKS") or shutil.which("gitleaks")
 
 
-# ---------- progress: shim no-op (CLI yang cetak status, bukan modul ini) ----------
-class _Step:
-    def __enter__(self) -> "_Step":
-        return self
-
-    def __exit__(self, *exc) -> bool:
-        return False
-
-    def done(self, *_a) -> None:
-        pass
-
-    def skip(self, *_a) -> None:
-        pass
-
-
 class StepProgress:
-    """Antarmuka sama dengan progress lama, tapi diam (scan iOS tak interaktif di sini)."""
+    """Kirim status dan durasi tiap tahap melalui penulis yang dipilih caller."""
 
-    def __init__(self, enabled: bool = False) -> None:
-        self.enabled = enabled
+    def __init__(self, emit: Optional[Callable[[str], None]] = None) -> None:
+        self.emit = emit
 
-    def step(self, _label: str) -> _Step:
-        return _Step()
+    @contextmanager
+    def step(self, label: str) -> Iterator[None]:
+        if self.emit is None:
+            yield
+            return
+        self.emit(f"    {label} ...")
+        started = monotonic()
+        try:
+            yield
+        finally:
+            self.emit(f"    {label} ({monotonic() - started:.2f} dtk)")
 
 
 # ---------- subprocess + pencari biner ----------
@@ -100,14 +96,23 @@ def run_gitleaks(target_dir: Path) -> Tuple[bool, List[Finding], str]:
     with tempfile.TemporaryDirectory() as td:
         report = Path(td) / "r.json"
         try:
-            rc, _, err = run_cmd([GITLEAKS, "dir", str(target_dir), "--redact",
-                                  "-f", "json", "-r", str(report), "--exit-code", "0",
-                                  "--no-banner", "-l", "error"], timeout=180)
+            rc, _, _ = run_cmd([GITLEAKS, "dir", str(target_dir), "--redact",
+                                "-f", "json", "-r", str(report), "--exit-code", "0",
+                                "--no-banner", "-l", "error"], timeout=180)
         except subprocess.TimeoutExpired:
             return False, [], "gitleaks timeout"
+        except OSError:
+            return False, [], "gitleaks tidak dapat dijalankan"
         if rc != 0:
-            return False, [], f"gitleaks gagal (exit {rc}): {err.strip()[:140]}"
-        items = json.loads(report.read_text(encoding="utf-8") or "[]")
+            return False, [], f"gitleaks gagal (exit {rc})"
+        try:
+            items = json.loads(report.read_text(encoding="utf-8") or "[]")
+        except (OSError, ValueError):
+            return False, [], "laporan gitleaks tidak dapat dibaca"
+        if items is None:
+            items = []
+        if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+            return False, [], "format laporan gitleaks tidak valid"
     findings: List[Finding] = []
     for item in items:
         rule = str(item.get("RuleID", "secret"))

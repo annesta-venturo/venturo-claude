@@ -307,6 +307,22 @@ def _footer(has_score):
     return f'<footer class="foot">{FOOT_HEAD}{FOOT_SCORE if has_score else ""}{FOOT_CVSS}</footer>'
 
 
+def _ios_coverage_items(scan_meta):
+    items = []
+    for key, label in (("dart", "String Dart"), ("macho", "Parser Mach-O utama"),
+                       ("entitlements", "Entitlements dari signature"), ("gitleaks", "Gitleaks pada aset IPA")):
+        check = scan_meta.get(key)
+        if not check:
+            continue
+        if check.get("ran"):
+            source = check.get("source")
+            status = f"Selesai ({esc(source)})" if source else "Selesai"
+        else:
+            status = esc(check.get("reason") or "Belum diperiksa.")
+        items.append(f"<li><b>{label}</b> · {status}</li>")
+    return "\n".join(items)
+
+
 def _notices(data, t, artifact, tool_list):
     ios = t.get("platform") == "ios"
     if ios:
@@ -327,8 +343,12 @@ def _notices(data, t, artifact, tool_list):
     else:
         notice = ""
 
-    gl = (data.get("scan_meta") or {}).get("gitleaks") or {}
-    if gl.get("requested") and not gl.get("ran"):
+    scan_meta = data.get("scan_meta") or {}
+    gl = scan_meta.get("gitleaks") or {}
+    if ios and "dart" not in scan_meta and gl.get("ran") is False:
+        notice += ('<div class="notice strong"><b>Scan secret TIDAK dijalankan dengan Gitleaks.</b> '
+                   f'Alasan: {esc(gl.get("reason") or "tidak diketahui")}.</div>')
+    elif not ios and gl.get("requested") and not gl.get("ran"):
         notice += ('<div class="notice strong"><b>Scan secret TIDAK dijalankan.</b>'
                    f'gitleaks diminta tapi tak jalan ({esc(gl.get("reason") or "alasan tak diketahui")}). '
                    'Temuan secret kosong karena scanner tak jalan, <b>BUKAN</b> berarti tak ada secret.</div>')
@@ -400,10 +420,11 @@ def render(data):
     good_html = ('<section class="good-sec" aria-labelledby="h-good"><h2 id="h-good">Postur baik, sudah benar</h2>'
                  '<p class="lede">Hal yang sudah dikerjakan dengan benar. Pertahankan di rilis berikutnya.</p>'
                  + "".join(_card(f) for f in goods) + "</section>") if goods else ""
+    scope_items = IOS_SCOPE + _ios_coverage_items(data.get("scan_meta") or {}) if ios else ANDROID_SCOPE
     scope = f"""<section class="scope" aria-labelledby="h-scope"><h2 id="h-scope">Cakupan dan batasan</h2>
   <ul>
     <li><b>Statis saja</b>: aplikasi tidak dijalankan; perilaku runtime &amp; sisi server tidak diuji.</li>
-    {IOS_SCOPE if ios else ANDROID_SCOPE}
+    {scope_items}
     {DART_SCOPE if t.get("flutter") else ""}
   </ul></section>"""
     body = (f"{head}\n<main>\n{execsum}\n{_matrix(vulns, goods, counts)}\n{meta}\n"
