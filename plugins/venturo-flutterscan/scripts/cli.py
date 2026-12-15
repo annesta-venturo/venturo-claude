@@ -686,6 +686,8 @@ def _check_remember() -> None:
 # ---------- entrypoint ----------
 
 def main() -> int:
+    import history
+    history.utf8_console()   # Windows: ringkasan berisi karakter non-ASCII (→, nama app) tak boleh crash
     ap = argparse.ArgumentParser(
         prog="flutterscan", description="Scan statis APK Flutter (non-AI) → findings.json + report.html.",
         epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)

@@ -21,6 +21,16 @@ from pathlib import Path
 SEV = ("critical", "high", "medium", "low", "info")
 STALE_DAYS = 7
 KIND_LABEL = {"apk": "APK", "ipa": "IPA", "source": "source", "gabungan": "APK+source"}
+# nama perangkat yang tak boleh jadi nama file/folder di Windows (juga dengan ekstensi, mis. "nul.app")
+WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+
+
+def utf8_console() -> None:
+    """Windows: output yang dipipe (mis. dibaca Claude) memakai cp1252 dan crash di karakter non-Latin.
+    Paksa UTF-8; karakter yang tetap tak bisa dicetak diganti, bukan menggagalkan scan."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
 
 
 def history_dir() -> Path:
@@ -64,8 +74,9 @@ def _load(path: Path) -> dict | None:
 
 
 def _folder(app: str) -> str:
-    """Nama folder aman di Linux/mac/Windows."""
-    return re.sub(r"[^\w.-]+", "_", app).strip("._") or "app"
+    """Nama folder aman di Linux/mac/Windows: karakter terlarang jadi _, tanpa titik di ujung, bukan nama perangkat."""
+    name = re.sub(r"[^\w.-]+", "_", app).strip("._") or "app"
+    return f"_{name}" if name.split(".")[0].upper() in WINDOWS_RESERVED else name
 
 
 def entry(kind: str, app: str, name: str | None, score: int | None, items: list[dict], report: str) -> dict:
@@ -197,10 +208,13 @@ def _selfcheck() -> None:
         assert "scan ulang" in status_lines("TESTBED", later)[0], "hasil lama ditandai"
         assert len(status_lines()) == 2 and status_lines("lain") == ["lain: belum di-scan"]
         assert _folder("com.x/../y") == "com.x_.._y" and _folder("待办") == "待办", "aman untuk nama folder"
+        assert [_folder(n) for n in ("con", "NUL.app", "com1", "console", "a:b*c?")] == [
+            "_con", "_NUL.app", "_com1", "console", "a_b_c"], "nama terlarang Windows"
     print("history selfcheck OK")
 
 
 if __name__ == "__main__":
+    utf8_console()
     if sys.argv[1:] == ["--selfcheck"]:
         _selfcheck()
     else:
