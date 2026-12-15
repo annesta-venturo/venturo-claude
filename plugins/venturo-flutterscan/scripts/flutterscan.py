@@ -11,10 +11,10 @@ import json
 import re
 from datetime import datetime, timezone
 
-from facts import (_facts_from_text, android_plugins, _loc_stream, _nsc_cleartext_domains, apk_facts, detect_security_libs, mine_strings,
+from facts import (_facts_from_text, nsc_facts, android_plugins, _loc_stream, _nsc_cleartext_domains, apk_facts, detect_security_libs, mine_strings,
                    parse_components, run_gitleaks, GitleaksSkipped, scan_backend_keys, scan_embedded_secrets)
 from findings import CONF_FACTOR, DANGEROUS, HIGH_FLOOR, HIGH_SOFT_CAP, SEV_PENALTY, Findings, compute_score
-from rules import NOT_OBF_TITLE, _backend_key_findings, apply_rules
+from rules import NOT_OBF_TITLE, _backend_key_findings, apply_rules, cleartext_policy, rasp_view
 
 # dipakai cli.py lewat `import flutterscan as fscan`
 __all__ = ["apk_facts", "mine_strings", "run_gitleaks", "Findings", "apply_rules",
@@ -75,10 +75,12 @@ def _controls(facts: dict, re_facts: dict, sens: str) -> list[dict]:
                 "relevant": relevant, "note": note}
 
     pin_note = "" if (has_re or nsc.get("found")) else "pinning level-Dart " + no_dart
+    rasp = rasp_view(facts, re_facts)["rasp"]   # termasuk lib native; re_facts tetap utuh
     return [
         ctl("pinning", "Certificate pinning (anti-MITM)",
             bool(nsc.get("pinning") or re_facts.get("tls_pinning")), sens in ("high", "medium"), pin_note),
-        ctl("cleartext", "Blokir trafik HTTP polos (cleartext)", not facts.get("cleartext"), True),
+        ctl("cleartext", "Blokir trafik HTTP polos (cleartext)", cleartext_policy(facts)["blocked"], True,
+            unknown=facts.get("cleartext_attr") is None and not facts.get("target_sdk")),
         ctl("backup", "Backup data app dimatikan", facts.get("allow_backup_attr") == "false",
             sens in ("high", "medium"), "atribut absen → default AKTIF" if not facts.get("allow_backup_attr") else ""),
         ctl("debuggable", "Build rilis non-debuggable", not facts.get("debuggable"), True),
@@ -87,11 +89,11 @@ def _controls(facts: dict, re_facts: dict, sens: str) -> list[dict]:
             sens == "high", "" if has_re else no_dart, unknown=not has_re),
         ctl("obfuscation", "Obfuscation kode Dart (anti-RE)", has_re and rp == 0,
             sens == "high", "" if has_re else no_dart, unknown=obf_unknown),
-        ctl("rasp", "Proteksi runtime (RASP/anti-tamper)", re_facts.get("rasp"),
+        ctl("rasp", "Proteksi runtime (RASP/anti-tamper)", rasp,
             sens == "high",
             "ADA → tahan terhadap root/instrumentasi; uji dinamis perlu menangani RASP dulu"
-            if re_facts.get("rasp") else (no_dart if not has_re else ""),
-            unknown=not has_re and not re_facts.get("rasp")),
+            if rasp else (no_dart if not has_re else ""),
+            unknown=not has_re and not rasp),
     ]
 
 
@@ -120,7 +122,7 @@ def build(apk_path, facts, re_facts, F) -> dict:
         "summary": {"score": score, "in_scope": in_scope, "counts": counts, "good": good_count,
                     # top-level biar konsumen (termasuk agen AI) tau DI AWAL app ber-RASP
                     # (tak perlu gali ke findings).
-                    "rasp": bool(re_facts.get("rasp")), "rasp_signals": re_facts.get("rasp_signals") or []},
+                    **{k: v for k, v in rasp_view(facts, re_facts).items() if k in ("rasp", "rasp_signals")}},
         "context": _sensitivity(facts, re_facts),
         "controls": _controls(facts, re_facts, _sensitivity(facts, re_facts)["level"]),
         # host backend saja; jalur API cuma dihitung. Daftar jalur sengaja tak ditulis: laporan bisa
@@ -229,6 +231,33 @@ def _selfcheck() -> None:
     assert {x["so"] for x in sl} == {"libts.so", "libsqlcipher.so"}, "security-lib filename match"
     assert any(x["cls"] == "resilience" for x in sl) and any(x["cls"] == "storage" for x in sl), "security-lib class split"
     assert detect_security_libs({"libfoo.so"}) == [], "no false security-lib match"
+    # review #1: lib RASP native + Dart tak terbaca -> re_facts tetap kosong, kontrol Dart tetap unknown
+    nat = {"security_libs": [{"so": "libts.so", "label": "Talsec", "cls": "resilience"}]}
+    empty = {}
+    Fr = Findings(); apply_rules(nat, empty, [], Fr)
+    assert empty == {}, "apply_rules tak boleh memutasi re_facts"
+    cr = {c["id"]: c["state"] for c in build("x.apk", nat, empty, Fr)["controls"]}
+    assert cr["rasp"] == "present" and cr["obfuscation"] == "unknown" and cr["secure_storage"] == "unknown", cr
+    # review #3: user CA di <debug-overrides> bukan celah rilis
+    dbg = nsc_facts('<network-security-config><debug-overrides><trust-anchors><certificates src="user"/>'
+                    '</trust-anchors></debug-overrides></network-security-config>')
+    assert not dbg["trust_user_ca"], "debug-overrides tak dihitung"
+    assert nsc_facts('<network-security-config><base-config><trust-anchors><certificates src="user"/>'
+                     '</trust-anchors></base-config></network-security-config>')["trust_user_ca"]
+    # review #6 + #4: NSC menimpa usesCleartextTraffic mulai API 24; checklist ikut aturan yang sama
+    strict = nsc_facts('<network-security-config><base-config cleartextTrafficPermitted="false"/></network-security-config>')
+    def _ct(**fx):
+        Fc = Findings(); fx = {"cleartext_attr": "true", "target_sdk": 33, "nsc": strict, **fx}
+        apply_rules(fx, {}, [], Fc)
+        ctl = next(c for c in _controls(fx, {}, "low") if c["id"] == "cleartext")["state"]
+        return [x["severity"] for x in Fc.items if x["category"] == "MSTG-NETWORK-2" and not x.get("positive")], ctl
+    assert _ct(min_sdk=24) == ([], "present"), "NSC ketat + minSdk>=24 -> bukan temuan"
+    assert _ct(min_sdk=21) == (["low"], "absent"), "NSC ketat + minSdk<24 -> hanya HP lama"
+    loose = nsc_facts("<network-security-config><base-config/></network-security-config>")
+    assert _ct(min_sdk=24, target_sdk=27, nsc=loose) == (["high"], "absent"), "NSC tanpa atribut ikut default targetSdk"
+    assert _ct(min_sdk=24, nsc={"found": False}) == (["high"], "absent"), "tanpa NSC manifest berlaku"
+    assert _ct(min_sdk=24, cleartext_attr=None, target_sdk=26, nsc={"found": False}) == (["high"], "absent"), \
+        "checklist tak boleh bilang Ada saat default targetSdk<28 mengizinkan"
     # plugin Android dari registrant DEX: WebView desktop-only tak boleh jadi temuan Android
     reg = b"Error registering plugin webview_flutter_android, io.flutter.plugins.webviewflutter.X"
     assert android_plugins([reg, b"junk"]) == ["webview_flutter_android"], "plugin registrant parse"

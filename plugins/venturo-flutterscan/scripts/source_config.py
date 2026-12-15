@@ -197,12 +197,17 @@ def _selfcheck() -> None:
             'android:networkSecurityConfig="@xml/nsc">'
             '<activity android:name=".Pay" android:exported="true"/></application></manifest>')
         (app / "android/app/src/main/res/xml/nsc.xml").write_text(
-            '<network-security-config><base-config><trust-anchors><certificates src="user"/>'
-            '</trust-anchors></base-config></network-security-config>')
+            '<network-security-config><base-config cleartextTrafficPermitted="true"><trust-anchors>'
+            '<certificates src="user"/></trust-anchors></base-config></network-security-config>')
         (app / "android/app/build.gradle.kts").write_text("android {\n  minSdk = 24\n  targetSdk = 35\n}\n")
         rep = scan(app)
         by = {x["title"]: x for x in rep["findings"]}
         assert by["Lalu lintas HTTP polos diizinkan (bisa disadap)"]["cvss"]["score"] == 7.6, by.keys()
+        # NSC tanpa atribut cleartext + targetSdk>=28 + minSdk>=24: usesCleartextTraffic=true diabaikan Android
+        nsc_file = app / "android/app/src/main/res/xml/nsc.xml"
+        nsc_file.write_text(nsc_file.read_text().replace(' cleartextTrafficPermitted="true"', ""))
+        assert not any(x["category"] == "MSTG-NETWORK-2" and not x.get("positive") for x in scan(app)["findings"]), \
+            "NSC menimpa usesCleartextTraffic mulai API 24"
         assert by["App memercayai sertifikat yang dipasang pengguna (user CA)"]["location"].endswith("nsc.xml")
         assert not any(x["category"] == "MSTG-STORAGE-8" for x in rep["findings"]), "placeholder bukan vonis"
         assert [u["what"] for u in rep["uncertain"]] == ["android:allowBackup"], rep["uncertain"]

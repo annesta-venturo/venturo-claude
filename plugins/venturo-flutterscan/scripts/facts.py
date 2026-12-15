@@ -72,12 +72,28 @@ def nsc_facts(nsc_xml: str) -> dict:
     """network_security_config (teks XML, dari APK atau source) -> fakta. Fungsi murni."""
     nsc_xml = re.sub(r"<!--.*?-->", "", nsc_xml, flags=re.S)   # source mentah: komentar bukan konfigurasi
     low = nsc_xml.lower()
+    # <debug-overrides> hanya aktif saat debuggable=true: user CA di sana bukan celah build rilis
+    release_xml = re.sub(r"<debug-overrides\b.*?</debug-overrides>", "", nsc_xml, flags=re.S)
+    base = re.search(r"""<base-config[^>]*cleartextTrafficPermitted\s*=\s*["'](true|false)["']""", nsc_xml)
     return {"found": True,
-            "trust_user_ca": bool(re.search(r"""<certificates[^>]*src\s*=\s*["']user["']""", nsc_xml)),
+            "trust_user_ca": bool(re.search(r"""<certificates[^>]*src\s*=\s*["']user["']""", release_xml)),
+            "base_cleartext": base.group(1) if base else None,   # None = ikut default targetSdk
             "cleartext_permitted": bool(re.search(r"""cleartexttrafficpermitted\s*=\s*["']true["']""", low)),
             "cleartext_domains": _nsc_cleartext_domains(nsc_xml),
             "pinning": "<pin-set" in low or "<pin " in low,
             "raw": re.sub(r"\n\s*\n", "\n", nsc_xml).strip()}
+
+
+def _nsc_files(a, ref: str) -> list[str]:
+    """File res yang ditunjuk android:networkSecurityConfig (`@7F100004`, tetap jalan untuk nama
+    resource yang diobfuscate). Gagal resolve -> semua res/*.xml, cara lama (lebih baik daripada buta)."""
+    try:
+        files = [f for _, f in a.get_android_resources().get_resolved_res_configs(int(ref.lstrip("@"), 16))]
+        if files:
+            return files
+    except Exception:
+        pass
+    return [f for f in a.get_files() if f.startswith("res/") and f.endswith(".xml")]
 
 
 def apk_facts(apk_path: str) -> dict:
@@ -108,13 +124,14 @@ def apk_facts(apk_path: str) -> dict:
     except Exception:
         pass
 
-    # network_security_config.xml (cari di res/xml apa pun namanya; AXML biner)
+    # network_security_config: hanya file yang ditunjuk android:networkSecurityConfig yang aktif.
+    # Tanpa atribut itu Android tak memakai NSC sama sekali (file NSC milik library diabaikan).
     nsc = {"found": False, "trust_user_ca": False, "cleartext_permitted": False, "pinning": False, "raw": ""}
+    nsc_ref = gattr(app, "networkSecurityConfig")
     try:
         from androguard.core.axml import AXMLPrinter
-        for fn in a.get_files():
-            if not (fn.startswith("res/") and fn.endswith(".xml")):
-                continue
+        candidates = _nsc_files(a, nsc_ref) if nsc_ref else []
+        for fn in candidates:
             try:
                 nsc_xml = AXMLPrinter(a.get_file(fn)).get_xml().decode("utf-8", "ignore")
             except Exception:

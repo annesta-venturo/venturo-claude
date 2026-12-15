@@ -120,22 +120,66 @@ def _backend_key_findings(keys: list[dict], B: str, F: Findings) -> None:
               detail="\n".join(_label(k) for k in keys if k["kind"] == "public"), highlight=public)
 
 
+LEGACY_NSC_API = 24   # NSC berlaku mulai Android 7; di bawahnya hanya usesCleartextTraffic
+
+
+def cleartext_policy(facts: dict) -> dict:
+    """Izin HTTP polos efektif. Mulai API 24, NSC yang ada menimpa usesCleartextTraffic
+    (atribut base-config, atau default targetSdk bila tak di-set); di bawah API 24 hanya
+    manifest yang berlaku. `blocked` = tak ada HP yang bisa memasang app ini yang mengizinkan."""
+    ct_attr = facts.get("cleartext_attr")
+    tsdk = facts.get("target_sdk") or 0
+    nsc = facts.get("nsc") or {}
+    domains = nsc.get("cleartext_domains")
+    # NSC cuma membuka HTTP ke localhost -> trafik tak keluar HP, bukan celah jaringan
+    loopback_only = bool(domains) and set(domains) <= LOOPBACK_HOSTS
+    manifest_permits = ct_attr == "true" or (ct_attr is None and tsdk < 28)
+    if nsc.get("found"):
+        base = nsc.get("base_cleartext")   # "true"/"false"/None (ikut default targetSdk)
+        modern = (base is None and tsdk < 28) or (bool(nsc.get("cleartext_permitted")) and not loopback_only)
+    else:
+        modern = manifest_permits
+    legacy = manifest_permits and (facts.get("min_sdk") or 0) < LEGACY_NSC_API
+    return {"modern_permits": modern, "legacy_only": legacy and not modern,
+            "blocked": not modern and not legacy, "loopback_only": loopback_only}
+
+
+def rasp_view(facts: dict, re_facts: dict) -> dict:
+    """Sinyal RASP gabungan: string Dart + lib native (.so terpisah, mis. libts.so Talsec,
+    libtoolChecker.so RootBeer, luput dari string-mine libapp.so). Tidak mengubah re_facts:
+    re_facts kosong harus tetap berarti 'kode Dart tidak terbaca'."""
+    native = [l for l in (facts.get("security_libs") or []) if l["cls"] == "resilience"]
+    return {"rasp": bool(re_facts.get("rasp") or native),
+            "rasp_signals": sorted(set((re_facts.get("rasp_signals") or [])
+                                       + [l["label"].lower() for l in native]))[:8],
+            "raw_rasp": ((re_facts.get("raw_rasp") or [])
+                         + [f"{l['so']} ({l['label']})" for l in native])[:10],
+            "native": native}
+
+
 def apply_rules(facts: dict, re_facts: dict, secrets: list[dict], F: Findings) -> None:
     A = "androguard"
     B = "libapp-strings"   # sumber temuan kode Dart: string mentah libapp.so
     ct_attr = facts.get("cleartext_attr")   # "true"/"false"/None(absen)
     tsdk = facts.get("target_sdk") or 0
-    # Cleartext diblokir platform bila usesCleartextTraffic=false ATAU targetSdk>=28 (default),
-    # DAN NSC tak mengizinkan cleartext. Dipakai utk menilai risiko URL http:// yg tertanam:
-    # kalau diblokir, app tak bisa konek cleartext -> URL http sisa = risiko rendah (kecuali
-    # pengecualian NSC / dibuka di browser-WebView eksternal).
-    _nsc_cb = facts.get("nsc") or {}
-    _ct_domains = _nsc_cb.get("cleartext_domains")
-    # NSC cuma membuka HTTP ke localhost -> trafik tak keluar HP, bukan celah jaringan
-    nsc_loopback_only = bool(_ct_domains) and set(_ct_domains) <= LOOPBACK_HOSTS
-    cleartext_blocked = ((ct_attr == "false") or (ct_attr is None and tsdk >= 28)) \
-        and (not _nsc_cb.get("cleartext_permitted") or nsc_loopback_only)
-    if ct_attr == "true":
+    # Dipakai utk menilai risiko URL http:// yg tertanam: kalau diblokir, app tak bisa konek
+    # cleartext -> URL http sisa = risiko rendah (kecuali pengecualian NSC / browser-WebView eksternal).
+    ctp = cleartext_policy(facts)
+    cleartext_blocked, nsc_loopback_only = ctp["blocked"], ctp["loopback_only"]
+    _ct_domains = (facts.get("nsc") or {}).get("cleartext_domains")
+    if ctp["legacy_only"]:
+        F.add(A, "low", "confirmed", "MSTG-NETWORK-2", "HTTP polos hanya diizinkan di Android 6 ke bawah",
+              "AndroidManifest + network_security_config",
+              f"manifest mengizinkan cleartext, tapi NSC melarangnya; minSdk={facts.get('min_sdk') or '?'} < 24",
+              "Set android:usesCleartextTraffic=\"false\" supaya HP Android 6 ke bawah ikut terlindungi, "
+              "atau naikkan minSdk ke 24.", cwe="CWE-319", tags=["network"],
+              why=("Severity low: mulai Android 7 (API 24) network_security_config menimpa usesCleartextTraffic, "
+                   "dan NSC app ini melarang HTTP polos. Celahnya tinggal di HP Android 6 ke bawah yang masih bisa "
+                   "memasang app ini, yang jumlahnya sudah sangat sedikit."),
+              impact="Di HP Android 6 ke bawah, data yang lewat HTTP bisa disadap atau diubah di jaringan yang sama.")
+    elif not ctp["modern_permits"]:
+        pass   # NSC melarang cleartext & minSdk>=24: usesCleartextTraffic diabaikan Android
+    elif ct_attr == "true":
         F.add(A, "high", "confirmed", "MSTG-NETWORK-2", "Lalu lintas HTTP polos diizinkan (bisa disadap)",
               "AndroidManifest (usesCleartextTraffic=true)", 'android:usesCleartextTraffic="true"',
               "Matikan cleartext; paksa HTTPS via network_security_config.", cwe="CWE-319", tags=["network"], cvss="CLEARTEXT",
@@ -656,9 +700,9 @@ def apply_rules(facts: dict, re_facts: dict, secrets: list[dict], F: Findings) -
     nsc = facts.get("nsc") or {}
     ct_attr = facts.get("cleartext_attr")
     tsdk_g = facts.get("target_sdk") or 0
-    cleartext_blocked = (ct_attr == "false") or (ct_attr is None and tsdk_g >= 28)
-    if cleartext_blocked and not nsc.get("cleartext_permitted"):
+    if cleartext_policy(facts)["blocked"] and not nsc.get("cleartext_permitted"):
         basis = ('usesCleartextTraffic="false"' if ct_attr == "false"
+                 else "NSC (menimpa manifest di Android 7+, minSdk>=24)" if nsc.get("found")
                  else f"default pada targetSdk {tsdk_g} (>=28 memblokir cleartext)")
         good("MSTG-NETWORK-2", "Trafik dipaksa HTTPS (tak ada HTTP polos)", "AndroidManifest / NSC",
              "cleartext diblokir: " + basis + (" + NSC tak mengizinkan cleartext" if nsc.get("found") else ""),
@@ -676,19 +720,13 @@ def apply_rules(facts: dict, re_facts: dict, secrets: list[dict], F: Findings) -
     if nsc.get("pinning"):
         good("MSTG-NETWORK-4", "Certificate pinning dikonfigurasi", "network_security_config.xml", "<pin-set> ditemukan",
              "Koneksi hanya dipercaya ke sertifikat yang dipin → MITM lebih sulit meski ada CA jahat terpasang.", ["network"])
-    # gap#1: lib keamanan native (RASP/anti-tamper) sering hidup di .so TERPISAH (libts.so
-    # Talsec, libtoolChecker.so RootBeer) → luput dari string-mine libapp.so. Kenali
-    # by-filename & gabung ke sinyal rasp supaya finding/control/summary konsisten.
-    nat_res = [l for l in (facts.get("security_libs") or []) if l["cls"] == "resilience"]
-    if nat_res:
-        re_facts["rasp"] = True
-        re_facts["rasp_signals"] = sorted(set((re_facts.get("rasp_signals") or [])
-                                              + [l["label"].lower() for l in nat_res]))[:8]
-        re_facts["raw_rasp"] = ((re_facts.get("raw_rasp") or [])
-                                + [f"{l['so']} ({l['label']})" for l in nat_res])[:10]
-    if re_facts.get("rasp"):
-        sigs = ", ".join(re_facts.get("rasp_signals") or []) or "pola RASP"
-        loc = "libapp.so (Dart)" + (" + " + ", ".join(l["so"] for l in nat_res) if nat_res else "")
+    rv = rasp_view(facts, re_facts)
+    nat_res = rv["native"]
+    if rv["rasp"]:
+        sigs = ", ".join(rv["rasp_signals"]) or "pola RASP"
+        parts = (["libapp.so (Dart)"] if re_facts.get("rasp") else []) \
+            + ([", ".join(l["so"] for l in nat_res)] if nat_res else [])
+        loc = " + ".join(parts)
         F.add(A, "info", "confirmed", "MSTG-RESILIENCE-4",
               "Proteksi runtime (RASP/anti-tamper) terdeteksi", loc,
               f"sinyal: {sigs}", "Pertahankan; ini pertahanan yang baik.",
@@ -696,7 +734,7 @@ def apply_rules(facts: dict, re_facts: dict, secrets: list[dict], F: Findings) -
               why="RASP (mis. freeRASP/Talsec, RootBeer) mendeteksi root, debugger, emulator, dan alat "
                   "instrumentasi seperti frida saat app berjalan. Ini pertahanan yang baik. Catatan untuk "
                   "tim security: uji dinamis terhadap app ini perlu menangani RASP lebih dulu.",
-              detail="\n".join(re_facts.get("raw_rasp", [])) or None,
+              detail="\n".join(rv["raw_rasp"]) or None,
               highlight=["freerasp", "talsec", "frida", "RootBeer", "magisk"])
     if re_facts.get("aes_gcm") or re_facts.get("hmac"):
         algo = "AES-GCM" if re_facts.get("aes_gcm") else "HMAC (encrypt-then-MAC)"
