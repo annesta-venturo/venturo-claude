@@ -80,6 +80,7 @@ Di akhir, Claude memberi path PDF di `./hasil/`, jumlah temuan per tingkat, dan 
 
 - Berhenti kapan saja: tekan **Esc**. Kembalikan setelan HP seperti sebelum tes: minta Claude "reset HP" (atau `python3 scripts/device.py reset`).
 - Lanjut: jalankan perintah yang sama dengan APK yang sama di hari yang sama. Kategori yang sudah selesai dilewati.
+- Kabel tercabut atau HP terkunci di tengah tes: waktu kategori dijeda otomatis. Colok ulang, buka kunci HP, lalu jawab pertanyaan Claude; kategori dilanjutkan tanpa mengulang test case yang sudah dicatat, dan laporan mencatat jedanya (durasi kategori memakai waktu aktif).
 - Tes ulang dari awal: hapus folder `~/.apk-edge-test/sesi/<package>-v<versi>-<staging|production>-<tanggal>/`.
 
 ### Masalah umum

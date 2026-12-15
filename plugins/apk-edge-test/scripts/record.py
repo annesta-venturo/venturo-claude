@@ -2,6 +2,7 @@
 
   record.py status                       kategori selesai / berjalan / belum
   record.py mulai <kategori>             tandai kategori mulai (batas waktu dihitung dari sini)
+  record.py lanjut <kategori>            lanjutkan kategori yang berjalan/dijeda (HP terputus) tanpa mengulang case
   record.py case <kategori> pass|fail|blocked "<judul>" --langkah "1" --langkah "2" --expected E --actual A
                  [--layar L] [--catatan ..] [--temuan T-01]
   record.py temuan --kategori K --judul J --tingkat high|medium|low|info --layar L
@@ -15,8 +16,8 @@ import re
 import time
 from pathlib import Path
 
-from common import (CRASH_FILE, CRASH_MAKS_BARIS, DETIK_PER_MENIT, LIMIT_MENIT, PNG_MAGIC, Gagal, Sesi, main, now_wib,
-                    samarkan_rahasia)
+from common import (CRASH_FILE, CRASH_MAKS_BARIS, LIMIT_MENIT, PNG_MAGIC, Gagal, Sesi, main, menit_aktif, now_wib,
+                    samarkan_rahasia, tutup_jeda)
 
 RE_KODE_TEMUAN = re.compile(r"T-\d{2,}")
 KATEGORI = ["edge-input", "edge-interaksi", "edge-jaringan", "edge-navigasi",
@@ -37,14 +38,20 @@ def normal_hp(sesi):
     sesi.grant_back(dev)
 
 
+def batas(p):
+    return p.get("batas_menit", LIMIT_MENIT)
+
+
 def cmd_status(sesi, _):
     prog = sesi.progress()
     for k in KATEGORI:
         p = prog.get(k, {})
         if p.get("selesai"):
             state = "selesai"
+        elif p.get("jeda_mulai"):
+            state = f"dijeda (HP terputus) di {menit_aktif(p):.0f}/{batas(p)} menit aktif: record.py lanjut {k}"
         elif p.get("mulai"):
-            state = f"berjalan {(time.time() - p['mulai']) / DETIK_PER_MENIT:.0f}/{LIMIT_MENIT} menit"
+            state = f"berjalan {menit_aktif(p):.0f}/{batas(p)} menit aktif"
         else:
             state = "belum"
         print(f"{k}: {state}")
@@ -57,11 +64,32 @@ def cmd_mulai(sesi, a):
         sesi.cek_destruktif("kategori edge-destruktif")
     normal_hp(sesi)  # tiap kategori mulai dari HP normal
     prog = sesi.progress()
-    prog.setdefault(a.kategori, {})["mulai"] = time.time()
-    prog[a.kategori].pop("selesai", None)
+    prog[a.kategori] = {"mulai": time.time()}  # mulai ulang: jeda dan selesai lama dibuang
     sesi.save_progress(prog)
     sesi.log(f"mulai {a.kategori}")
     print(f"OK mulai {a.kategori} (HP direset, batas {LIMIT_MENIT} menit)")
+
+
+def cmd_lanjut(sesi, a):
+    """Lanjutkan kategori yang berjalan setelah HP terputus/sesi Claude terhenti: jeda ditutup (waktu jeda tidak
+    memotong batas), HP dinormalkan lagi, dan case yang sudah dicatat ditampilkan agar tidak diulang."""
+    check_kategori(a.kategori)
+    prog = sesi.progress()
+    p = prog.get(a.kategori, {})
+    if not p.get("mulai") or p.get("selesai"):
+        raise Gagal(f"kategori {a.kategori} tidak sedang berjalan; pakai record.py mulai {a.kategori}")
+    sesi.device().shell("true")  # HP masih terputus = GAGAL di sini, jeda tetap berjalan
+    normal_hp(sesi)
+    jeda = tutup_jeda(p)
+    sesi.save_progress(prog)
+    sesi.log(f"lanjut {a.kategori} (jeda {jeda:.1f} menit)")
+    sisa = batas(p) - menit_aktif(p)
+    cases = [c for c in sesi.read_jsonl("cases.jsonl") if c["kategori"] == a.kategori]
+    daftar = "".join(f"\n  {c['kode']} {c['hasil']}: {c['judul']}" for c in cases) or " -"
+    print(f"OK lanjut {a.kategori} (HP dinormalkan, jeda {jeda:.0f} menit tidak dihitung), sisa {max(sisa, 0):.0f} menit."
+          f"\nCase yang sudah dicatat (jangan diulang):{daftar}")
+    if sisa <= 0:
+        print(f"Waktu kategori habis: catat case terakhir lalu record.py selesai {a.kategori}.")
 
 
 def cmd_case(sesi, a):
@@ -145,8 +173,11 @@ def cmd_selesai(sesi, a):
     normal_hp(sesi)
     prog = sesi.progress()
     p = prog.setdefault(a.kategori, {})
-    p.update(selesai=time.time(), ringkasan=sesi.mask(a.ringkasan))
-    p["menit"] = round((p["selesai"] - p.get("mulai", p["selesai"])) / DETIK_PER_MENIT, 1)
+    now = time.time()
+    tutup_jeda(p, now)
+    p.setdefault("mulai", now)
+    p.update(selesai=now, ringkasan=sesi.mask(a.ringkasan))
+    p["menit"] = round(menit_aktif(p), 1)  # waktu aktif: jeda HP terputus tidak dihitung
     sesi.save_progress(prog)
     sesi.log(f"selesai {a.kategori}: {a.ringkasan}")
     sisa = [k for k in KATEGORI if not prog.get(k, {}).get("selesai")]
@@ -171,6 +202,9 @@ def build_parser():
     s = sub.add_parser("mulai")
     s.add_argument("kategori")
     s.set_defaults(fn=cmd_mulai)
+    s = sub.add_parser("lanjut")
+    s.add_argument("kategori")
+    s.set_defaults(fn=cmd_lanjut)
     s = sub.add_parser("case")
     s.add_argument("kategori")
     s.add_argument("hasil", choices=["pass", "fail", "blocked"])

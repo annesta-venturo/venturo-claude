@@ -188,6 +188,8 @@ def cmd_setup(a):
     done = [k for k, v in sesi.progress().items() if v.get("selesai")]
     if done:
         print(f"Lanjutan sesi: kategori selesai = {', '.join(done)}")
+    for k in sesi.berjalan():
+        print(f"Kategori {k} belum selesai: lanjutkan dengan record.py lanjut {k} (bukan mulai)")
     print(sesi.mask(regresi.catatan_setup(sesi)))
 
 

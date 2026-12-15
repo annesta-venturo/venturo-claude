@@ -203,7 +203,7 @@ def meta(s, progress, items):
     rows = [("Package", s["package"]), ("File APK", Path(s["apk"]).name),
             ("HP uji", f"{s.get('model', '-')}, Android {s.get('android', '-')}"), ("Mulai", tgl_jam(waktu_wib(s.get("mulai")))),
             ("Kategori", f"{selesai} selesai dari {len(progress)}"),
-            ("Durasi", f"{sum(p.get('menit', 0) for p in progress.values()):.0f} menit"),
+            ("Durasi aktif", f"{sum(p.get('menit', 0) for p in progress.values()):.0f} menit"),
             ("Temuan", temuan), ("Laporan dibuat", tgl_jam(now_wib()))]
     return '<dl class="meta">' + "".join(f"<div><dt>{k}</dt><dd>{e(v)}</dd></div>" for k, v in rows) + "</dl>"
 
@@ -345,8 +345,19 @@ def build_items(sesi, cases, audit):
     return app + [item_audit(n, i) for n, i in enumerate(audit, 1)]
 
 
-def footer(s):
-    notes = "".join(f"<p>{e(n)}</p>" for n in s.get("catatan_laporan") or [])
+def catatan_jeda(progress):
+    """Catatan kaki otomatis untuk kategori yang terjeda karena HP terputus."""
+    out = []
+    for name, p in progress.items():
+        jeda = p.get("jeda") or []
+        if jeda:
+            out.append(f"Kategori {KATEGORI_LABEL.get(name, name)} terjeda {angka(len(jeda))} kali ({sum(jeda):.0f} menit) "
+                       "karena HP terputus; durasinya memakai waktu aktif saja.")
+    return out
+
+
+def footer(s, progress):
+    notes = "".join(f"<p>{e(n)}</p>" for n in (s.get("catatan_laporan") or []) + catatan_jeda(progress))
     return f'<footer class="foot"><p>{FOOT}</p>{notes}</footer>'
 
 
@@ -363,7 +374,7 @@ def render(sesi):
             f'<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>{title}</title>\n{FONT}\n'
             f'<style>\n{CSS.replace("@@FOOT@@", foot)}</style>\n</head>\n<body>\n<div class="sheet">\n{masthead(s)}\n<main>\n'
             f"{verdict(s, cases, audit)}\n{matrix(groups, cases)}\n{meta(s, progress, items)}\n"
-            f"{regresi_section(reg)}{findings_section(items)}\n{kategori_section(groups, progress)}\n</main>\n{footer(s)}\n</div>\n</body>\n</html>\n")
+            f"{regresi_section(reg)}{findings_section(items)}\n{kategori_section(groups, progress)}\n</main>\n{footer(s, progress)}\n</div>\n</body>\n</html>\n")
 
 
 def browser():

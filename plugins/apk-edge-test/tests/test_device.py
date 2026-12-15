@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -16,6 +17,8 @@ import akun  # noqa: E402
 import common  # noqa: E402
 import destruct  # noqa: E402
 import device  # noqa: E402
+import record  # noqa: E402
+import report  # noqa: E402
 
 
 class DeviceParsing(unittest.TestCase):
@@ -225,6 +228,67 @@ class CrashOtomatis(unittest.TestCase):
             self.assertNotIn(bocor, hasil)
         self.assertIn("Bearer ***", hasil)
         self.assertTrue(hasil.endswith("selesai"))
+
+
+def sesi_jeda(tmp, prog):
+    d = Path(tmp)
+    (d / "session.json").write_text(json.dumps({"package": "a.b", "serial": "x"}))
+    sesi = common.Sesi(d)
+    sesi.save_progress(prog)
+    return sesi
+
+
+class HpTerputus(unittest.TestCase):
+    def test_adb_terputus_dikenali_juga_tanpa_check(self):
+        for err in (b"error: device 'ABC' not found", b"error: no devices/emulators found", b"error: device offline"):
+            hasil = mock.Mock(returncode=1, stdout=b"", stderr=err)
+            with mock.patch.object(common.subprocess, "run", return_value=hasil), self.assertRaises(common.Terputus):
+                common.run(["adb", "shell", "x"], check=False)
+        hasil = mock.Mock(returncode=1, stdout=b"", stderr=b"pm: unknown")
+        with mock.patch.object(common.subprocess, "run", return_value=hasil):
+            self.assertEqual(common.run(["adb", "shell", "x"], check=False), b"")
+
+    def test_waktu_jeda_tidak_dihitung(self):
+        p = {"mulai": 1000}
+        self.assertEqual(common.menit_aktif(p, now=1600), 10)
+        p["jeda_mulai"] = 1300
+        self.assertEqual(common.menit_aktif(p, now=9999), 5)  # dijeda: waktu berhenti
+        self.assertEqual(common.tutup_jeda(p, now=1900), 10)
+        self.assertEqual(common.menit_aktif(p, now=2200), 10)  # 20 menit berlalu, 10 di antaranya jeda
+        self.assertEqual((p["jeda"], common.tutup_jeda(p)), ([10.0], 0.0))
+
+    def test_terputus_menjeda_kategori_berjalan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sesi = sesi_jeda(tmp, {"edge-input": {"mulai": 1, "selesai": 2}, "edge-siklus": {"mulai": 100}})
+            with mock.patch.object(common.Sesi, "aktif", return_value=sesi):
+                pesan = common.jeda_kategori()
+            self.assertIn("record.py lanjut edge-siklus", pesan)
+            prog = sesi.progress()
+            self.assertIn("jeda_mulai", prog["edge-siklus"])
+            self.assertNotIn("jeda_mulai", prog["edge-input"])
+            self.assertIn("masih dijeda", sesi.over_limit())
+
+    def test_lanjut_tanpa_mengulang_case(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            now = time.time()
+            sesi = sesi_jeda(tmp, {"edge-siklus": {"mulai": now - 900, "jeda_mulai": now - 600}})
+            sesi.append_jsonl("cases.jsonl", {"kode": "TC-01", "kategori": "edge-siklus", "hasil": "pass", "judul": "Rotasi"})
+            sesi.device = mock.Mock()
+            out = io.StringIO()
+            with redirect_stdout(out):
+                record.cmd_lanjut(sesi, mock.Mock(kategori="edge-siklus"))
+            self.assertIn("TC-01 pass: Rotasi", out.getvalue())
+            self.assertIn("sisa 10 menit", out.getvalue())  # 15 - 5 menit aktif
+            p = sesi.progress()["edge-siklus"]
+            self.assertNotIn("jeda_mulai", p)
+            sesi.device.return_value.reset_state.assert_called_once()
+            with self.assertRaises(common.Gagal):
+                record.cmd_lanjut(sesi, mock.Mock(kategori="edge-input"))  # belum mulai
+
+    def test_laporan_catat_jeda(self):
+        notes = report.catatan_jeda({"edge-siklus": {"jeda": [2.0, 3.4]}, "edge-input": {}})
+        self.assertEqual(notes, ["Kategori Siklus hidup app terjeda dua kali (5 menit) karena HP terputus; "
+                                 "durasinya memakai waktu aktif saja."])
 
 
 class TapRekam(unittest.TestCase):

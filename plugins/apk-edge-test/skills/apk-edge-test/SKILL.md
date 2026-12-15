@@ -66,7 +66,8 @@ Skrip: `${CLAUDE_PLUGIN_ROOT}/scripts/` (dev checkout: dua tingkat di atas file 
 | `destruct.py monkey [50-500]` | input acak hanya ke app; masalah tercetak di output |
 | `destruct.py rotate landscape\|portrait` | putar layar. Selalu `portrait` lagi |
 | `destruct.py deny-permissions` | cabut semua izin runtime lalu buka lagi |
-| `record.py status` | kategori selesai/berjalan/belum |
+| `record.py status` | kategori selesai/berjalan/dijeda/belum (menit aktif) |
+| `record.py lanjut <kategori>` | lanjutkan kategori yang berjalan/dijeda tanpa mengulang case |
 | `record.py case ... --temuan T-xx` | tautkan case ke temuan yang sudah dicatat (boleh berulang) |
 | `record.py kesimpulan "<teks>" [--alasan ..] [--catatan ..]` | kalimat pembuka + catatan kaki laporan |
 
@@ -74,7 +75,9 @@ Nama tool di charter → skrip: network → `destruct.py network`, background_ap
 
 ## Jeda dan lanjut
 
-User menghentikan kamu (Esc) kapan saja. Sesi berikutnya: `device.py setup` dengan APK yang sama di hari yang sama memakai folder yang sama; `record.py status` menunjukkan kategori yang belum selesai. Kategori yang "berjalan" dimulai ulang dengan `record.py mulai`.
+User menghentikan kamu (Esc) kapan saja. Sesi berikutnya: `device.py setup` dengan APK yang sama di hari yang sama memakai folder yang sama; `record.py status` menunjukkan kategori yang belum selesai. Kategori yang "berjalan" dilanjutkan dengan `record.py lanjut <kategori>` (bukan `mulai`, yang mengulang dari nol).
+
+HP terputus di tengah kategori (pesan `HP TERPUTUS`): waktu kategori otomatis dijeda. Berhenti menguji, minta user mencolok ulang kabel dan membuka kunci HP (AskUserQuestion: "Sudah tersambung" / "Hentikan sesi"), lalu `S/record.py lanjut <kategori>`: HP dinormalkan lagi (jaringan nyala, potret, izin yang dicabut diberikan lagi), sisa waktu hanya menghitung waktu aktif, dan case yang sudah dicatat ditampilkan; jangan diulang. Aksi yang sedang berjalan saat terputus diulang dari langkah awalnya. Masih `HP TERPUTUS` → tanya user lagi. Laporan otomatis mencatat jeda di catatan kaki; jangan tulis catatan jeda manual.
 
 ## Catatan
 

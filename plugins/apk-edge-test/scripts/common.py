@@ -35,8 +35,18 @@ RE_BEARER = re.compile(r"(?i)(bearer\s+)[\w.~+/=-]+")
 RE_KUNCI_RAHASIA = re.compile(r"(?i)((?:password|passwd|pwd|token|secret|api[_-]?key)[\"']?\s*[:=]\s*[\"']?)[^\s\"',}&]+")
 
 
+RE_TERPUTUS = re.compile(r"device '[^']*' not found|no devices/emulators found|device offline|device unauthorized|"
+                         r"error: closed")
+PESAN_TERPUTUS = ("HP TERPUTUS dari adb. Minta user mencolok ulang kabel USB dan membuka kunci HP "
+                  "(setujui dialog USB debugging bila muncul).")
+
+
 class Gagal(Exception):
     """Error yang pesannya ditampilkan ke user apa adanya (tanpa traceback)."""
+
+
+class Terputus(Gagal):
+    """adb kehilangan HP (kabel dicabut, HP terkunci/offline): waktu kategori yang berjalan dijeda."""
 
 
 def main(fn):
@@ -46,9 +56,40 @@ def main(fn):
             stream.reconfigure(encoding="utf-8", errors="replace")
     try:
         fn(sys.argv[1:])
+    except Terputus as e:
+        print(f"GAGAL: {e}{jeda_kategori()}", file=sys.stderr)
+        sys.exit(2)
     except Gagal as e:
         print(f"GAGAL: {e}", file=sys.stderr)
         sys.exit(2)
+
+
+def jeda_kategori():
+    """Jeda waktu kategori yang berjalan di sesi aktif; teks lanjutan untuk pesan HP terputus."""
+    try:
+        names = Sesi.aktif().jeda()
+    except (Gagal, OSError, ValueError):
+        return ""
+    if not names:
+        return ""
+    return (f"\nWaktu kategori {', '.join(names)} dijeda. Setelah HP tersambung lagi: "
+            f"record.py lanjut {names[0]} (case yang sudah dicatat tidak perlu diulang).")
+
+
+def menit_aktif(p, now=None):
+    """Menit aktif kategori: dari mulai sampai selesai/jeda/sekarang, dikurangi total jeda karena HP terputus."""
+    akhir = p.get("selesai") or p.get("jeda_mulai") or now or time.time()
+    return (akhir - p["mulai"] - p.get("jeda_detik", 0)) / DETIK_PER_MENIT
+
+
+def tutup_jeda(p, now=None):
+    """Akhiri jeda yang sedang berjalan; lama jeda (menit) dicatat untuk catatan kaki laporan."""
+    if not p.get("jeda_mulai"):
+        return 0.0
+    detik = (now or time.time()) - p.pop("jeda_mulai")
+    p["jeda_detik"] = p.get("jeda_detik", 0) + detik
+    p.setdefault("jeda", []).append(round(detik / DETIK_PER_MENIT, 1))
+    return detik / DETIK_PER_MENIT
 
 
 def to_int(value, what):
@@ -108,8 +149,10 @@ def run(cmd, timeout=120, check=True):
         p = subprocess.run(cmd, capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise Gagal(f"perintah terlalu lama (> {timeout} dtk): {' '.join(cmd[:4])}")
+    msg = (p.stderr or p.stdout).decode("utf-8", "replace").strip()
+    if p.returncode != 0 and RE_TERPUTUS.search(msg):  # juga untuk check=False: HP hilang tidak boleh lolos diam-diam
+        raise Terputus(PESAN_TERPUTUS)
     if check and p.returncode != 0:
-        msg = (p.stderr or p.stdout).decode("utf-8", "replace").strip()
         raise Gagal(f"{Path(cmd[0]).stem} {' '.join(cmd[1:4])}: {msg[-400:]}")
     return p.stdout
 
@@ -439,13 +482,29 @@ class Sesi:
     def save_progress(self, prog):
         (self.dir / "progress.json").write_text(json.dumps(prog, indent=2, ensure_ascii=False), "utf-8")
 
+    def berjalan(self, prog=None):
+        """{kategori: progress} yang sudah mulai dan belum selesai."""
+        prog = self.progress() if prog is None else prog
+        return {k: p for k, p in prog.items() if p.get("mulai") and not p.get("selesai")}
+
+    def jeda(self):
+        """Tandai jeda kategori yang berjalan (HP terputus); kembalikan nama kategori yang sedang dijeda."""
+        prog = self.progress()
+        names = list(self.berjalan(prog))
+        for k in names:
+            prog[k].setdefault("jeda_mulai", time.time())
+        if names:
+            self.save_progress(prog)
+        return names
+
     def over_limit(self):
-        for name, p in self.progress().items():
-            if p.get("mulai") and not p.get("selesai"):
-                menit = (time.time() - p["mulai"]) / DETIK_PER_MENIT
-                if menit > LIMIT_MENIT:
-                    return (f"BATAS WAKTU: kategori {name} sudah {menit:.0f} menit (> {LIMIT_MENIT}). "
-                            f"Catat test case terakhir lalu jalankan record.py selesai {name}.")
+        for name, p in self.berjalan().items():
+            if p.get("jeda_mulai"):
+                return f"Kategori {name} masih dijeda (HP sempat terputus): jalankan record.py lanjut {name}."
+            menit, batas = menit_aktif(p), p.get("batas_menit", LIMIT_MENIT)
+            if menit > batas:
+                return (f"BATAS WAKTU: kategori {name} sudah {menit:.0f} menit aktif (> {batas}). "
+                        f"Catat test case terakhir lalu jalankan record.py selesai {name}.")
         return ""
 
     def shot_path(self, name):
