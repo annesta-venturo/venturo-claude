@@ -523,12 +523,15 @@ def _selfcheck_ios_cli() -> None:
     from contextlib import redirect_stderr, redirect_stdout
     from unittest.mock import patch
 
+    import history
+
     def invoke(ipa: Path, *args: str, quiet: bool = True) -> tuple[int, str, str]:
         stdout, stderr = io.StringIO(), io.StringIO()
         argv = ["flutterscan", str(ipa), "--stdout", *args]
         if quiet:
             argv.append("--quiet")
-        with patch.object(sys, "argv", argv), \
+        # riwayat ke folder sementara: tanpa ini app palsu fixture masuk /flutterscan-status user
+        with patch.object(sys, "argv", argv), history.temp_history_dir(), \
                 redirect_stdout(stdout), redirect_stderr(stderr):
             code = main()
         return code, stdout.getvalue(), stderr.getvalue()
