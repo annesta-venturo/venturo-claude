@@ -24,15 +24,21 @@ LIMIT_MENIT = 15  # batas waktu per kategori edge case
 DETIK_PER_MENIT = 60
 WIB = datetime.timezone(datetime.timedelta(hours=7))
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
-CRASH_GREP = "FATAL EXCEPTION|Process: |ANR in |flutter"  # disaring di HP: yang dikirim lewat USB sedikit
+CRASH_GREP = "AndroidRuntime|ANR in |Fatal signal|flutter"  # disaring di HP: yang dikirim lewat USB sedikit
 RE_FLUTTER_ERROR = re.compile(r"Unhandled Exception|EXCEPTION CAUGHT BY|overflowed by")
-RE_CRASH_BERAT = re.compile(r"FATAL EXCEPTION|ANR in |Unhandled Exception")  # yang memicu CRASH TERDETEKSI
+RE_CRASH_BERAT = re.compile(r"FATAL EXCEPTION|ANR in |Fatal signal|Unhandled Exception")  # memicu CRASH TERDETEKSI
 LOGCAT_WAKTU = slice(0, len("12-15 08:04:01.123"))  # awal baris `logcat -v time`
+RE_LOGCAT_WAKTU = re.compile(r"\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}")
+RE_LOGCAT_PID = re.compile(r"^\S+ \S+ \w/[^(]*\(\s*(\d+)\)")  # PID di baris `logcat -v time`
+BULAN_LOMPAT = 6  # selisih bulan > 6: penanda dan baris logcat beda tahun (12-31 lalu 01-01)
+PEMISAH_PID = "--pid--"
 CRASH_MAKS_BARIS = 30
 CRASH_FILE = "crash-terakhir.txt"  # potongan logcat crash terakhir, dipakai `record.py temuan --logcat`
 RE_JWT = re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]+")
-RE_BEARER = re.compile(r"(?i)(bearer\s+)[\w.~+/=-]+")
-RE_KUNCI_RAHASIA = re.compile(r"(?i)((?:password|passwd|pwd|token|secret|api[_-]?key)[\"']?\s*[:=]\s*[\"']?)[^\s\"',}&]+")
+RE_AUTH = re.compile(r"(?i)((?:bearer|basic)\s+|authorization:\s*\w+\s+)[\w.~+/=-]+")
+# kutip boleh ber-escape (JSON di dalam string log: {\"password\":\"x\"})
+RE_KUNCI_RAHASIA = re.compile(r"(?i)((?:password|passwd|pwd|token|secret|api[_-]?key|otp)(?:\\?[\"'])?\s*[:=]\s*"
+                              r"(?:\\?[\"'])?)[^\s\"',}&\\]+")
 
 
 RE_TERPUTUS = re.compile(r"device '[^']*' not found|no devices/emulators found|device offline|device unauthorized|"
@@ -149,10 +155,12 @@ def run(cmd, timeout=120, check=True):
         p = subprocess.run(cmd, capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise Gagal(f"perintah terlalu lama (> {timeout} dtk): {' '.join(cmd[:4])}")
+    if p.returncode == 0:
+        return p.stdout
     msg = (p.stderr or p.stdout).decode("utf-8", "replace").strip()
-    if p.returncode != 0 and RE_TERPUTUS.search(msg):  # juga untuk check=False: HP hilang tidak boleh lolos diam-diam
+    if RE_TERPUTUS.search(msg):  # juga untuk check=False: HP hilang tidak boleh lolos diam-diam
         raise Terputus(PESAN_TERPUTUS)
-    if check and p.returncode != 0:
+    if check:
         raise Gagal(f"{Path(cmd[0]).stem} {' '.join(cmd[1:4])}: {msg[-400:]}")
     return p.stdout
 
@@ -208,9 +216,12 @@ class Device:
         return png
 
     def crash_lines(self, pkg):
-        """Baris crash/ANR/error Flutter milik pkg di logcat (`; true`: grep tanpa hasil bukan error)."""
-        out = self.shell(f"logcat -d -v time -b crash -b system -b main | grep -E {shlex.quote(CRASH_GREP)}; true")
-        return filter_crash(out, pkg)
+        """Baris crash/ANR/error Flutter milik pkg di logcat (`; true`: grep tanpa hasil bukan error). PID app yang
+        berjalan dikirim lebih dulu agar error Flutter app lain di HP tidak ikut."""
+        out = self.shell(f"pidof {shlex.quote(pkg)}; echo {PEMISAH_PID}; "
+                         f"logcat -d -v time -b crash -b system -b main | grep -E {shlex.quote(CRASH_GREP)}; true")
+        pids, _, log = out.partition(PEMISAH_PID)
+        return filter_crash(log, pkg, set(pids.split()))
 
     def is_running(self, pkg):
         # `|| true`: app tidak jalan = exit 0 dengan output kosong; adb putus tetap jadi GAGAL (bukan "app mati")
@@ -263,25 +274,51 @@ class Device:
         self.shell(restore_cmd(orig) + "; true")
 
 
-def filter_crash(logcat, pkg):
-    """Baris crash/ANR milik pkg dan error Flutter. Baris FATAL EXCEPTION ditahan sampai baris Process
-    berikutnya: crash app lain tidak ikut."""
-    out, fatal = [], ""
+def filter_crash(logcat, pkg, pids=None):
+    """Baris crash/ANR/native crash milik pkg dan error Flutter. Baris FATAL EXCEPTION ditahan sampai baris Process
+    berikutnya (crash app lain tidak ikut); stack trace AndroidRuntime sesudahnya ikut sebagai bukti. pids = PID app
+    yang berjalan: error Flutter hanya diambil dari PID itu (kosong/None: app mati, semua error Flutter diambil)."""
+    q = re.escape(pkg)
+    proses = re.compile(rf"Process: {q}(?:[,:]|$)")
+    lain = re.compile(rf"ANR in {q}(?![\w.])|Fatal signal .*\({q}\)")
+    out, fatal, trace = [], "", False
     for line in logcat.splitlines():
         if "FATAL EXCEPTION" in line:
-            fatal = line
+            fatal, trace = line, False
         elif fatal and "Process: " in line:
-            out += [fatal, line] if f"Process: {pkg}," in line + "," else []
+            trace = bool(proses.search(line))
+            if trace:
+                out += [fatal, line]
             fatal = ""
-        elif f"ANR in {pkg}" in line or ("flutter" in line and RE_FLUTTER_ERROR.search(line)):
+        elif (trace and "AndroidRuntime" in line) or baris_error(line, lain, pids):
             out.append(line)
     return out
+
+
+def baris_error(line, lain, pids=None):
+    """ANR/native crash milik app (pola `lain`) atau error Flutter dari PID app."""
+    if lain.search(line):
+        return True
+    if "flutter" not in line or not RE_FLUTTER_ERROR.search(line):
+        return False
+    pid = RE_LOGCAT_PID.match(line)
+    return not pids or not pid or pid.group(1) in pids
+
+
+def lebih_baru(waktu, sampai):
+    """Waktu logcat `MM-DD hh:mm:ss.mmm` (tanpa tahun) setelah penanda; lompatan bulan > 6 = beda tahun."""
+    if not sampai:
+        return True
+    selisih = int(waktu[:2]) - int(sampai[:2])
+    if abs(selisih) > BULAN_LOMPAT:
+        return selisih < 0  # 01-xx setelah penanda 12-xx = tahun baru
+    return waktu > sampai
 
 
 def samarkan_rahasia(text):
     """Token JWT/Bearer dan nilai password/token/secret di potongan logcat diganti ***."""
     text = RE_JWT.sub("***", text)
-    text = RE_BEARER.sub(r"\1***", text)
+    text = RE_AUTH.sub(r"\1***", text)
     return RE_KUNCI_RAHASIA.sub(r"\1***", text)
 
 
@@ -524,14 +561,14 @@ class Sesi:
         """Potongan logcat crash/ANR/Unhandled Exception sejak cek terakhir (penanda waktu di session.json), atau ''.
         abaikan=True (app sengaja dimatikan: kill, deny-permissions): penanda maju tanpa peringatan."""
         sampai = self.data.get("crash_sampai", "")
-        baru = [l for l in dev.crash_lines(self.pkg) if l[LOGCAT_WAKTU] > sampai]
+        baru = [l for l in dev.crash_lines(self.pkg) if RE_LOGCAT_WAKTU.match(l) and lebih_baru(l[LOGCAT_WAKTU], sampai)]
         if not baru:
             return ""
-        self.data["crash_sampai"] = max(l[LOGCAT_WAKTU] for l in baru)
+        self.data["crash_sampai"] = baru[-1][LOGCAT_WAKTU]  # logcat urut waktu: baris terakhir = paling baru
         self.save()
         if abaikan or not any(RE_CRASH_BERAT.search(l) for l in baru):
             return ""
-        teks = self.mask(samarkan_rahasia("\n".join(baru[-CRASH_MAKS_BARIS:])))
+        teks = self.mask(samarkan_rahasia("\n".join(baru[:CRASH_MAKS_BARIS])))  # awal: jenis exception + frame teratas
         (self.dir / CRASH_FILE).write_text(teks, "utf-8")
         return teks
 

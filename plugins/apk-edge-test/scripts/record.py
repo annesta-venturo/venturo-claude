@@ -73,9 +73,13 @@ def cmd_status(sesi, _):
 
 def cmd_mulai(sesi, a):
     check_kategori(a.kategori, kategori_sesi(sesi))
+    if a.kategori in sesi.berjalan():
+        raise Gagal(f"kategori {a.kategori} sedang berjalan: lanjutkan dengan record.py lanjut {a.kategori}, "
+                    f"atau tutup dulu dengan record.py selesai {a.kategori}")
     if a.kategori == "edge-destruktif":
         sesi.cek_destruktif("kategori edge-destruktif")
     normal_hp(sesi)  # tiap kategori mulai dari HP normal
+    (sesi.dir / CRASH_FILE).unlink(missing_ok=True)  # potongan crash kategori lain tidak ikut ke temuan kategori ini
     prog = sesi.progress()
     prog[a.kategori] = {"mulai": time.time()}  # mulai ulang: jeda dan selesai lama dibuang
     if a.kategori == UJI_ULANG:
@@ -163,13 +167,11 @@ def is_png(path):
 
 
 def potongan_logcat(sesi):
-    """Bukti logcat temuan: potongan dari peringatan CRASH TERDETEKSI terakhir (sekali pakai), atau baris crash
-    terakhir di logcat HP. Maks CRASH_MAKS_BARIS baris, password/token disamarkan."""
+    """Bukti logcat temuan: potongan dari peringatan CRASH TERDETEKSI terakhir (dihapus setelah temuan tersimpan),
+    atau baris crash terakhir di logcat HP. Maks CRASH_MAKS_BARIS baris, password/token disamarkan."""
     path = sesi.dir / CRASH_FILE
     if path.exists():
-        teks = path.read_text("utf-8")
-        path.unlink()
-        return teks
+        return path.read_text("utf-8")
     lines = sesi.device().crash_lines(sesi.pkg)[-CRASH_MAKS_BARIS:]
     if not lines:
         raise Gagal("--logcat: tidak ada baris crash/ANR/error Flutter di logcat HP")
@@ -192,6 +194,8 @@ def cmd_temuan(sesi, a):
         rec["logcat"] = potongan_logcat(sesi)
     rec["langkah"] = [sesi.mask(s) for s in rec["langkah"]]
     sesi.append_jsonl("findings.jsonl", {k: sesi.mask(v) if isinstance(v, str) else v for k, v in rec.items()})
+    if a.logcat:
+        (sesi.dir / CRASH_FILE).unlink(missing_ok=True)  # sekali pakai: crash berikutnya membawa potongannya sendiri
     sesi.log(f"temuan {rec['kode']} [{a.tingkat}] {a.judul}")
     print(f"OK temuan {rec['kode']} dicatat, screenshot {shot}")
 

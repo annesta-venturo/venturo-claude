@@ -49,7 +49,8 @@ class Report(unittest.TestCase):
             sesi.dir, sesi.data = Path(tmp), {"package": "a.b"}
             (sesi.dir / common.CRASH_FILE).write_text("E/x: FATAL EXCEPTION", "utf-8")
             self.assertEqual(record.potongan_logcat(sesi), "E/x: FATAL EXCEPTION")
-            self.assertFalse((sesi.dir / common.CRASH_FILE).exists())  # sekali pakai
+            self.assertTrue((sesi.dir / common.CRASH_FILE).exists())  # baru dihapus setelah temuan tersimpan
+            (sesi.dir / common.CRASH_FILE).unlink()
             sesi.device = mock.Mock(return_value=mock.Mock(crash_lines=mock.Mock(return_value=[])))
             with self.assertRaises(common.Gagal):
                 record.potongan_logcat(sesi)

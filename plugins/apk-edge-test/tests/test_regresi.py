@@ -147,11 +147,19 @@ class UjiUlang(unittest.TestCase):
             with mock.patch.object(regresi, "sesi_sebelumnya", return_value=lama):
                 html = report.render(kini)
             self.assertIn("<title>Laporan Uji Ulang NJS", html)
-            self.assertIn("Dari 3 temuan sebelumnya, 0 masih ada</b>, 1 sudah diperbaiki, dan 2 tidak bisa diuji ulang", html)
+            self.assertIn("Dari 3 temuan app sebelumnya, 0 masih ada</b>, 1 sudah diperbaiki, dan 2 tidak bisa diuji ulang", html)
             self.assertLess(html.index("Dibanding pengujian sebelumnya"), html.index('class="matrix"'))
             self.assertIn(">Uji ulang<", html)
             self.assertNotIn(">Baru</span>", html)  # tidak ada temuan baru: status opsional disembunyikan
             self.assertTrue(report.nama_file(kini.data).startswith("Laporan-Uji-Ulang-NJS"))
+
+    def test_sesi_uji_ulang_bukan_pembanding_uji_penuh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lama, kini = sesi_uji_ulang(tmp)
+            penuh = buat_sesi(tmp, "penuh-lagi", "a.b", "2026-12-16T10:00:00+07:00")
+            self.assertEqual(regresi.sesi_sebelumnya(penuh, Path(tmp)).dir.name, "penuh")
+            self.assertEqual(regresi.sesi_sebelumnya(kini, Path(tmp)).dir.name, "penuh")  # dari uji_ulang.dari
+        self.assertIn("tidak terbaca", report.verdict_uji_ulang({}, None, []))
 
     def test_record_uji_ulang(self):
         with tempfile.TemporaryDirectory() as tmp:

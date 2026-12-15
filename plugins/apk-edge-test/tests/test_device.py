@@ -220,12 +220,46 @@ class CrashOtomatis(unittest.TestCase):
             self.assertFalse((sesi.dir / common.CRASH_FILE).exists())
         self.assertEqual(destruct.SENGAJA_MATI, ("kill", "deny-permissions"))
 
+    def test_stack_trace_anr_dan_native_crash(self):
+        log = (LOG_CRASH + "12-15 08:00:01.000 E/AndroidRuntime( 9): java.lang.IllegalStateException: boom\n"
+               "12-15 08:00:02.000 E/AndroidRuntime( 7): FATAL EXCEPTION: main\n"
+               "12-15 08:00:02.000 E/AndroidRuntime( 7): Process: a.bc, PID: 7\n"
+               "12-15 08:00:02.000 E/AndroidRuntime( 7): java.lang.Lain\n"
+               "12-15 08:00:03.000 E/ActivityManager( 1): ANR in a.bc\n"
+               "12-15 08:00:04.000 F/libc ( 9): Fatal signal 11 (SIGSEGV), pid 9 (a.b)\n")
+        lines = common.filter_crash(log, "a.b")
+        self.assertIn("IllegalStateException", "\n".join(lines))
+        self.assertNotIn("Lain", "\n".join(lines))
+        self.assertNotIn("ANR in a.bc", "\n".join(lines))
+        self.assertTrue(common.RE_CRASH_BERAT.search(lines[-1]))
+
+    def test_baris_tanpa_waktu_tidak_membekukan_penanda(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sesi, dev = sesi_crash(tmp, ["zz AndroidRuntime tanpa waktu\n" + LOG_CRASH])
+            self.assertIn("CRASH TERDETEKSI", sesi.alive_note(dev))
+            self.assertEqual(sesi.data["crash_sampai"], "12-15 08:00:01.000")
+
+    def test_flutter_app_lain_dan_pergantian_tahun(self):
+        log = ("12-15 08:00:01.000 I/flutter ( 50): Unhandled Exception: app lain\n"
+               "12-15 08:00:02.000 I/flutter ( 9): Unhandled Exception: app ini\n")
+        self.assertEqual([l[-7:] for l in common.filter_crash(log, "a.b", {"9"})], ["app ini"])
+        self.assertEqual(len(common.filter_crash(log, "a.b", set())), 2)  # app mati: PID tidak diketahui
+        self.assertTrue(common.lebih_baru("01-01 00:00:01.000", "12-31 23:59:59.000"))
+        self.assertFalse(common.lebih_baru("12-31 23:59:59.000", "01-01 00:00:01.000"))
+        self.assertTrue(common.lebih_baru("12-15 08:00:02.000", "12-15 08:00:01.000"))
+        dev = mock.Mock()
+        dev.shell = mock.Mock(return_value="9\n--pid--\n" + log)
+        self.assertEqual(len(common.Device.crash_lines(dev, "a.b")), 1)
+
     def test_samarkan_rahasia(self):
         teks = ('Authorization: Bearer abc.def-123 token=xyz789 {"password":"Rahasia1"} '
                 "jwt eyJhbGciOi.eyJzdWIi.c2lnbmF0dXJl selesai")
         hasil = common.samarkan_rahasia(teks)
         for bocor in ("abc.def-123", "xyz789", "Rahasia1", "eyJhbGciOi"):
             self.assertNotIn(bocor, hasil)
+        escaped = common.samarkan_rahasia('{\\"password\\":\\"Rahasia1\\"} Authorization: Basic dXNlcjpwYXNz otp=1234')
+        for bocor in ("Rahasia1", "dXNlcjpwYXNz", "1234"):
+            self.assertNotIn(bocor, escaped)
         self.assertIn("Bearer ***", hasil)
         self.assertTrue(hasil.endswith("selesai"))
 
@@ -284,6 +318,8 @@ class HpTerputus(unittest.TestCase):
             sesi.device.return_value.reset_state.assert_called_once()
             with self.assertRaises(common.Gagal):
                 record.cmd_lanjut(sesi, mock.Mock(kategori="edge-input"))  # belum mulai
+            with self.assertRaises(common.Gagal):  # mulai ulang kategori berjalan akan membuang waktu & jeda
+                record.cmd_mulai(sesi, mock.Mock(kategori="edge-siklus"))
 
     def test_laporan_catat_jeda(self):
         notes = report.catatan_jeda({"edge-siklus": {"jeda": [2.0, 3.4]}, "edge-input": {}})

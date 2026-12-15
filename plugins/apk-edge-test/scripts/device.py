@@ -33,7 +33,7 @@ from pathlib import Path
 
 from akun import samar
 import regresi
-from common import (CRASH_MAKS_BARIS, HASIL_DIR, PNG_MAGIC, SESI_DIR, Device, Gagal, Sesi, aapt_path, has_control,
+from common import (CRASH_FILE, CRASH_MAKS_BARIS, HASIL_DIR, PNG_MAGIC, SESI_DIR, Device, Gagal, Sesi, aapt_path, has_control,
                     hp_asli_path, main, now_wib, parse_badging, pick_device, pointer_path, run, samarkan_rahasia, slug,
                     to_int, untypeable)
 
@@ -146,7 +146,7 @@ def tulis_sesi(a, apk, info, dev):
         data["account_file"] = str(akun_file)
     if a.uji_ulang:  # Gagal sebelum session.json ditulis: sesi kosong tidak jadi "sesi sebelumnya"
         prev, temuan = regresi.temuan_uji_ulang(info["package"], data["mulai"], folder)
-        data.update(mode=regresi.UJI_ULANG, uji_ulang={"dari": prev.dir.name, "temuan": [f["kode"] for f in temuan]})
+        data.update(mode=regresi.UJI_ULANG, uji_ulang={"dari": prev.dir.name, "temuan": [f.get("kode") for f in temuan]})
     w, h = dev.screen_size()
     data.update(width=w, height=h)
     session.write_text(json.dumps(data, indent=2, ensure_ascii=False), "utf-8")
@@ -163,6 +163,7 @@ def pasang_dan_buka(dev, sesi, apk, hapus_lama):
     dev.run("logcat", "-c", check=False)
     sesi.data.pop("crash_sampai", None)  # logcat baru dikosongkan: penanda cek crash mulai dari awal
     sesi.save()
+    (sesi.dir / CRASH_FILE).unlink(missing_ok=True)
     dev.launch(sesi.pkg, sesi.data["activity"])
     dev.wait(LAUNCH_WAIT)
     simpan_ukuran_layar(sesi, dev.screenshot(sesi.shot_path("000-buka")))

@@ -38,7 +38,8 @@ def _mulai(data):
 
 
 def cari_sesi(pkg, sebelum, kecuali, root=SESI_DIR):
-    """Sesi package pkg dengan waktu mulai paling akhir sebelum `sebelum` (folder `kecuali` dilewati), atau None."""
+    """Sesi penuh package pkg dengan waktu mulai paling akhir sebelum `sebelum` (folder `kecuali` dilewati), atau None.
+    Sesi uji ulang dilewati: isinya hanya temuan yang masih ada, jadi tidak bisa jadi pembanding lengkap."""
     best = None
     for path in root.glob("*/session.json"):
         if path.parent.resolve() == Path(kecuali).resolve():
@@ -47,7 +48,7 @@ def cari_sesi(pkg, sebelum, kecuali, root=SESI_DIR):
             data = json.loads(path.read_text("utf-8"))
         except (OSError, ValueError):
             continue
-        if not isinstance(data, dict):
+        if not isinstance(data, dict) or data.get("mode") == UJI_ULANG:
             continue
         t = _mulai(data)
         if data.get("package") == pkg and t and t < sebelum and (not best or t > best[0]):
@@ -56,7 +57,11 @@ def cari_sesi(pkg, sebelum, kecuali, root=SESI_DIR):
 
 
 def sesi_sebelumnya(sesi, root=SESI_DIR):
-    """Sesi package yang sama dengan waktu mulai paling akhir sebelum sesi ini, atau None."""
+    """Sesi penuh package yang sama dengan waktu mulai paling akhir sebelum sesi ini, atau None. Sesi uji ulang
+    memakai sesi yang dicatat saat setup (`uji_ulang.dari`) bila foldernya masih ada."""
+    dari = (sesi.data.get("uji_ulang") or {}).get("dari")
+    if dari and (root / dari / "session.json").exists():
+        return Sesi(root / dari)
     now = _mulai(sesi.data)
     return cari_sesi(sesi.pkg, now, sesi.dir, root) if now else None
 
@@ -82,7 +87,8 @@ def catatan_uji_ulang(prev, temuan):
              "--kategori kategori aslinya, lalu case --temuan).",
              "Diuji ulang:"]
     for f in temuan:
-        lines.append(f"{f['kode']} [{f.get('tingkat', '-')}] [{f['kategori']}] {f['judul']} (layar {f.get('layar', '-')})")
+        lines.append(f"{f.get('kode')} [{f.get('tingkat', '-')}] [{f.get('kategori')}] {f.get('judul')} "
+                     f"(layar {f.get('layar', '-')})")
         lines += [f"  {n}. {step}" for n, step in enumerate(f.get("langkah") or [], 1)]
         lines.append(f"  Seharusnya: {f.get('expected', '-')}\n  Sebelumnya terjadi: {f.get('actual', '-')}")
     return "\n".join(lines)

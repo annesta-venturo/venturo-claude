@@ -1,6 +1,6 @@
 """Gambar QR uji (PNG) dari isi yang diberikan user, untuk test case yang butuh scan QR fisik.
 
-  qr.py "<isi QR>" [--nama nama] [--tanpa-buka]
+  qr.py "<isi QR>" [--nama nama] [--tanpa-buka]      isi diawali '-': qr.py -- "-isi"
 
 QR disimpan ke shots/qr-<nama>.png di folder sesi lalu dibuka di laptop: user mengarahkan kamera belakang HP ke
 layar laptop sampai app membacanya. Encoder QR ditulis dengan stdlib saja (mode byte, koreksi error M,
@@ -296,7 +296,10 @@ def cli(argv):
     path.write_bytes(png_qr(buat_qr(a.isi)))
     sesi.log(f"qr {path.name}")
     if not a.tanpa_buka:
-        buka(path)
+        try:
+            buka(path)
+        except OSError as err:
+            raise Gagal(f"QR tersimpan di {path} tapi tidak bisa dibuka otomatis ({err}); buka file itu manual") from None
     print(f"OK QR uji: {path}\nMinta user mengarahkan kamera belakang HP ke QR di layar laptop (jarak ±20-30 cm, "
           "kecerahan layar penuh), lalu `device.py layar` untuk melihat hasil scan.")
 

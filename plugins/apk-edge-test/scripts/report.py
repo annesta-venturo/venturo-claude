@@ -188,10 +188,12 @@ def verdict(s, cases, audit):
 
 def verdict_uji_ulang(s, reg, audit):
     """Kalimat pembuka laporan uji ulang: status temuan app sesi sebelumnya."""
-    rows = [r for r in (reg[1] if reg else []) if r["lama"] and r["lama"]["kategori"] != regresi.AUDIT]
-    n = {st: sum(1 for r in rows if r["status"] == st) for st in regresi.STATUS_UJI_ULANG}
     extra = e(s.get("kesimpulan")) or kalimat_audit(audit)
-    return (f'<p class="verdict"><b>Dari {len(rows)} temuan sebelumnya, {n[regresi.MASIH]} masih ada</b>, '
+    if not reg:
+        return f'<p class="verdict"><b>Data sesi sebelumnya tidak terbaca</b>, status temuan lama tidak bisa ditentukan. {extra}</p>'
+    rows = [r for r in reg[1] if r["lama"] and r["lama"]["kategori"] != regresi.AUDIT]
+    n = {st: sum(1 for r in rows if r["status"] == st) for st in regresi.STATUS_UJI_ULANG}
+    return (f'<p class="verdict"><b>Dari {len(rows)} temuan app sebelumnya, {n[regresi.MASIH]} masih ada</b>, '
             f"{n[regresi.DIPERBAIKI]} sudah diperbaiki, dan {n[regresi.TIDAK_BISA]} tidak bisa diuji ulang. {extra}</p>")
 
 
@@ -421,10 +423,10 @@ def print_pdf(exe, html, html_path, pdf_path):
     """Cetak html (versi cetak, file sementara) ke pdf_path; html_path = HTML laporan untuk pesan gagal."""
     profile = tempfile.mkdtemp(prefix="apk-edge-pdf-")
     cetak = Path(profile) / "cetak.html"
-    cetak.write_text(html_cetak(html), "utf-8")
     cmd = [exe, "--headless", "--disable-gpu", "--no-pdf-header-footer", f"--user-data-dir={profile}",
            f"--print-to-pdf={pdf_path}", cetak.as_uri()]
     try:
+        cetak.write_text(html_cetak(html), "utf-8")
         subprocess.run(cmd, capture_output=True, timeout=PDF_TIMEOUT)
     except subprocess.TimeoutExpired:
         pass  # PDF dicek di bawah; pesan Gagal menyarankan print manual dari HTML
