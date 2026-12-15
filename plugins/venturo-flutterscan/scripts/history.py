@@ -5,7 +5,9 @@ Lokasi: ~/.venturo/flutterscan-history/<app>/<jenis>/{last,prev}.json (jenis: ap
 Override dengan env FLUTTERSCAN_HISTORY_DIR (dipakai tes). Hanya stdlib: status bisa dibaca tanpa venv.
 
   python3 history.py            # status semua app yang pernah di-scan
-  python3 history.py testbed    # status app yang nama/paketnya memuat "testbed"
+  python3 history.py testbed    # status + checklist temuan app yang nama/paketnya memuat "testbed"
+  python3 history.py --cek F-3a9c1e "izin kamera hanya untuk scan QR"   # tandai dicek aman
+  python3 history.py --batal-cek F-3a9c1e
 """
 from __future__ import annotations
 
@@ -81,7 +83,8 @@ def _folder(app: str) -> str:
 
 def entry(kind: str, app: str, name: str | None, score: int | None, items: list[dict], report: str) -> dict:
     """Ringkasan satu scan: cukup untuk status + perbandingan, tanpa evidence (tak ada nilai sensitif)."""
-    found = [{"id": x["id"], "severity": x["severity"], "title": x["title"]} for x in items]
+    found = [{"id": x["id"], "severity": x["severity"], "title": x["title"], "location": x.get("location")}
+             for x in items]
     return {"kind": kind, "app": app, "name": name or app, "time": _now().isoformat(timespec="seconds"),
             "score": score, "counts": {s: sum(1 for x in found if x["severity"] == s) for s in SEV},
             "report": report, "findings": found}
@@ -99,12 +102,21 @@ def compare(prev: dict | None, cur: dict) -> dict:
             "fixed": [f for i, f in old.items() if i not in now]}
 
 
+def _seen(e: dict | None) -> dict:
+    """Semua temuan yang pernah muncul untuk app + jenis ini (id -> severity/judul); riwayat lama: temuannya saja."""
+    if not e:
+        return {}
+    return e.get("seen") or {f["id"]: {k: v for k, v in f.items() if k != "id"} for f in e["findings"]}
+
+
 def record(e: dict) -> dict:
     """Simpan scan ini sebagai last.json (yang lama jadi prev.json), kembalikan perbandingannya.
+    `seen` dibawa terus supaya temuan yang sudah beres tetap terlihat di checklist status.
     Gagal menulis tak boleh menggagalkan scan: laporan tetap jadi, perbandingan dikosongkan."""
     d = history_dir() / _folder(e["app"]) / e["kind"]
     last = d / "last.json"
     prev = _load(last)
+    e = {**e, "seen": {**_seen(prev), **_seen({"findings": e["findings"]})}}
     try:
         d.mkdir(parents=True, exist_ok=True)
         if prev:
@@ -125,29 +137,81 @@ def _age(time: str, now: datetime) -> tuple[str, bool]:
     return text, days > STALE_DAYS
 
 
-def status_row(e: dict, diff: dict, now: datetime) -> str:
+# ---------- checklist: belum / dicek aman / beres ----------
+
+CHECKED_FILE = "dicek.json"   # per app (semua jenis scan), isinya keputusan manusia: id -> alasan + waktu
+
+
+def checklist(e: dict, checked: dict, prev: dict | None) -> list[dict]:
+    """Semua temuan yang pernah muncul: beres = hilang di scan terakhir (menang atas dicek aman),
+    dicek = masih muncul tapi sudah dinyatakan aman oleh orang, belum = sisanya."""
+    now = {f["id"] for f in e["findings"]}
+    old = set(_seen(prev)) if prev else now
+    out = []
+    for i, f in _seen(e).items():
+        state = "beres" if i not in now else "dicek" if i in checked else "belum"
+        out.append({"id": i, **f, "state": state, "new": i not in old,
+                    "reason": checked.get(i, {}).get("reason") if state == "dicek" else None})
+    order = {"belum": 0, "dicek": 1, "beres": 2}
+    return sorted(out, key=lambda x: (order[x["state"]], SEV.index(x["severity"]) if x["severity"] in SEV else 9))
+
+
+def status_row(e: dict, items: list[dict], now: datetime) -> str:
     score = f"{e['score']}" if e.get("score") is not None else "tanpa skor"
-    counts = ", ".join(f"{e['counts'][s]} {s}" for s in SEV[:4] if e["counts"].get(s)) or "tanpa temuan"
+    left = [x for x in items if x["state"] == "belum"]
+    counts = ", ".join(f"{k} {s}" for s in SEV[:4] if (k := sum(1 for x in left if x["severity"] == s)))
+    n = {s: sum(1 for x in items if x["state"] == s) for s in ("beres", "dicek")}
     age, stale = _age(e["time"], now)
     if stale:
         age += f" (sudah lebih dari {STALE_DAYS} hari, scan ulang)"
-    change = (f"{len(diff['new'])} baru, {len(diff['fixed'])} beres" if diff["previous"] else "scan pertama")
-    return f"{e['name']} [{KIND_LABEL.get(e['kind'], e['kind'])}] {score} | {counts} | {age} | {change}"
+    return (f"{e['name']} [{KIND_LABEL.get(e['kind'], e['kind'])}] {score} | sisa {len(left)} dari {len(items)}"
+            f"{f' ({counts})' if counts else ''} | {n['beres']} beres, {n['dicek']} dicek aman | {age}")
+
+
+MARK = {"belum": "[ ] belum      ", "dicek": "[v] dicek aman ", "beres": "[x] beres      "}
+
+
+def item_line(x: dict) -> str:
+    extra = " (baru)" if x["new"] and x["state"] == "belum" else f" (alasan: {x['reason']})" if x["reason"] else ""
+    where = f" [{x['location']}]" if x.get("location") else ""
+    return f"    {MARK[x['state']]} {x['id']:<10} {x['severity']:<8} {x['title']}{where}{extra}"
 
 
 def status_lines(query: str | None = None, now: datetime | None = None) -> list[str]:
-    """Satu baris per app per jenis scan. App yang tak ada di riwayat = "belum di-scan", BUKAN aman."""
+    """Satu baris per app per jenis scan; dengan nama app, ditambah checklist tiap temuan.
+    App yang tak ada di riwayat = "belum di-scan", BUKAN aman."""
     now = now or _now()
     rows = []
     for last in sorted(history_dir().glob("*/*/last.json")):
         e = _load(last)
         if not e or (query and query.lower() not in f"{e['app']} {e['name']}".lower()):
             continue
-        rows.append(status_row(e, compare(_load(last.with_name("prev.json")), e), now))
+        items = checklist(e, _load(last.parent.parent / CHECKED_FILE) or {}, _load(last.with_name("prev.json")))
+        rows.append(status_row(e, items, now))
+        rows += [item_line(x) for x in items] if query else []
         rows.append(f"    laporan: {e['report']}")
     if rows:
         return rows
     return [f"{query}: belum di-scan" if query else "Belum ada app yang di-scan."]
+
+
+def mark(finding_id: str, reason: str | None) -> str:
+    """Tandai temuan dicek aman (reason terisi) atau batalkan (reason None), di app yang pernah memuat ID itu.
+    Hanya mengubah checklist status; laporan dan skor scan tidak berubah."""
+    if reason is not None and not reason.strip():
+        raise ValueError("alasan wajib diisi: kenapa temuan ini aman?")
+    apps = sorted({p.parent.parent for p in history_dir().glob("*/*/last.json")
+                   if finding_id in _seen(_load(p))})
+    if not apps:
+        raise ValueError(f"{finding_id} tidak ada di riwayat scan mana pun (cek ID di /flutterscan-status <app>)")
+    for app in apps:
+        path = app / CHECKED_FILE
+        checked = {k: v for k, v in (_load(path) or {}).items() if k != finding_id}
+        if reason is not None:
+            checked[finding_id] = {"reason": reason.strip(), "time": _now().isoformat(timespec="seconds")}
+        path.write_text(json.dumps(checked, indent=1, ensure_ascii=False), encoding="utf-8")
+    names = ", ".join(a.name for a in apps)
+    return f"{finding_id} ditandai dicek aman di {names}" if reason is not None else f"{finding_id} kembali belum dicek di {names}"
 
 
 def html_block(diff: dict | None) -> str:
@@ -193,7 +257,7 @@ def _selfcheck() -> None:
         taken: set[str] = set()
         assert [unique_id("F-x", taken) for _ in range(3)] == ["F-x", "F-x-2", "F-x-3"]
         assert status_lines("testbed") == ["testbed: belum di-scan"], "belum pernah scan != aman"
-        a = {"id": "F-a", "severity": "high", "title": "A"}
+        a = {"id": "F-a", "severity": "high", "title": "A", "location": "lib/a.dart:3"}
         b = {"id": "F-b", "severity": "low", "title": "B"}
         c = {"id": "F-c", "severity": "critical", "title": "C"}
         first = record(entry("apk", "com.x.testbed", "Testbed", 70, [a, b], "/r.html"))
@@ -203,10 +267,33 @@ def _selfcheck() -> None:
             ["F-c"], ["F-b"], ["F-a"]), second
         assert "1 baru" in html_block(second) and html_block(first) == "", "blok hanya bila ada scan sebelumnya"
         row = status_lines("testbed")[0]
-        assert row.startswith("Testbed [APK] 50 | 1 critical, 1 low | hari ini | 1 baru, 1 beres"), row
+        assert row == "Testbed [APK] 50 | sisa 2 dari 3 (1 critical, 1 low) | 1 beres, 0 dicek aman | hari ini", row
         later = _now() + timedelta(days=STALE_DAYS + 1)
         assert "scan ulang" in status_lines("TESTBED", later)[0], "hasil lama ditandai"
         assert len(status_lines()) == 2 and status_lines("lain") == ["lain: belum di-scan"]
+        # scan ulang tanpa perubahan: yang sudah beres TETAP terlihat beres (bukan hilang dari status)
+        record(entry("apk", "com.x.testbed", "Testbed", 50, [b, c], "/r.html"))
+        assert "sisa 2 dari 3 (1 critical, 1 low) | 1 beres" in status_lines("testbed")[0], status_lines("testbed")
+        assert "dicek aman di com.x.testbed" in mark("F-b", "izin kamera hanya untuk scan QR")
+        lines = status_lines("testbed")
+        assert "sisa 1 dari 3 (1 critical) | 1 beres, 1 dicek aman" in lines[0], lines
+        assert [ln.split()[:2] for ln in lines[1:4]] == [["[", "]"], ["[v]", "dicek"], ["[x]", "beres"]], lines
+        assert "alasan: izin kamera hanya untuk scan QR" in lines[2], lines
+        assert "C [" not in lines[1] and lines[3].endswith("A [lib/a.dart:3]"), "lokasi tampil bila ada"
+        assert len(status_lines()) == 2, "tanpa nama app: ringkasan saja, tanpa checklist"
+        # temuan muncul lagi setelah beres -> kembali belum; temuan dicek yang lalu beres -> beres
+        record(entry("apk", "com.x.testbed", "Testbed", 50, [a, c], "/r.html"))
+        app = history_dir() / "com.x.testbed"
+        states = {x["id"]: x["state"] for x in checklist(
+            _load(app / "apk" / "last.json"), _load(app / CHECKED_FILE), _load(app / "apk" / "prev.json"))}
+        assert states == {"F-a": "belum", "F-b": "beres", "F-c": "belum"}, states
+        assert "kembali belum dicek" in mark("F-b", None)
+        for bad in (("F-zzz", "x"), ("F-a", "  ")):
+            try:
+                mark(*bad)
+            except ValueError:
+                continue
+            raise AssertionError(f"harus ditolak: {bad}")
         assert _folder("com.x/../y") == "com.x_.._y" and _folder("待办") == "待办", "aman untuk nama folder"
         assert [_folder(n) for n in ("con", "NUL.app", "com1", "console", "a:b*c?")] == [
             "_con", "_NUL.app", "_com1", "console", "a_b_c"], "nama terlarang Windows"
@@ -215,7 +302,15 @@ def _selfcheck() -> None:
 
 if __name__ == "__main__":
     utf8_console()
-    if sys.argv[1:] == ["--selfcheck"]:
+    args = sys.argv[1:]
+    if args == ["--selfcheck"]:
         _selfcheck()
+    elif args[:1] in (["--cek"], ["--batal-cek"]):
+        try:
+            if args[0] == "--cek" and len(args) < 3 or args[0] == "--batal-cek" and len(args) != 2:
+                raise ValueError('pakai: --cek <ID> "<alasan aman>"  atau  --batal-cek <ID>')
+            print(mark(args[1], " ".join(args[2:]) if args[0] == "--cek" else None))
+        except (ValueError, OSError) as err:
+            sys.exit(f"gagal: {err}")
     else:
-        print("\n".join(status_lines(" ".join(sys.argv[1:]) or None)))
+        print("\n".join(status_lines(" ".join(args) or None)))

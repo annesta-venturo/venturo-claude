@@ -92,11 +92,16 @@ Untuk temuan secret, Claude hanya menunjukkan lokasi dan langkah perbaikan; kamu
 mengedit baris itu dan merotasi secret-nya.
 
 Status scan terakhir tanpa membuka laporan: `/flutterscan-status` (semua app) atau
-`/flutterscan-status <nama app/paket>`. Contoh: `Todo [APK] 70 | 1 critical, 2 high | 2 hari lalu | 2 baru, 3 beres`.
+`/flutterscan-status <nama app/paket>`. Contoh: `Todo [APK] 70 | sisa 2 dari 6 (1 critical, 1 high) | 3 beres, 1 dicek aman | 2 hari lalu`.
+Dengan nama app, status juga menampilkan checklist tiap temuan: `[ ] belum`, `[v] dicek aman` (masih terdeteksi,
+sudah diperiksa orang dan dinyatakan aman, dengan alasannya), `[x] beres` (hilang di scan terakhir, tetap tercatat
+walau di-scan ulang). Minta Claude menandai temuan yang sudah kamu cek, atau langsung:
+`python3 scripts/history.py --cek F-3a9c1e "izin kamera hanya untuk scan QR"` (`--batal-cek` untuk membatalkan).
+Tanda ini hanya mengubah checklist, bukan skor atau laporan.
 `belum di-scan` berarti tidak ada data, bukan aman; hasil lebih dari 7 hari ditandai sudah lama.
 
 Setiap scan (APK, IPA, source, gabungan) dicatat di riwayat lokal laptop ini,
-`~/.venturo/flutterscan-history/<paket>/<jenis>/` (`last.json` + `prev.json`), **tidak** di repo mana pun.
+`~/.venturo/flutterscan-history/<paket>/<jenis>/` (`last.json` + `prev.json`, plus `dicek.json` per app), **tidak** di repo mana pun.
 ID temuan tetap antar scan (dari aturan + lokasi, mis. `F-3a9c1e`), jadi laporan JSON (`previous_scan`)
 dan HTML menandai temuan yang baru, masih ada, dan sudah beres dibanding scan sebelumnya.
 Lokasi riwayat bisa dipindah dengan env `FLUTTERSCAN_HISTORY_DIR`.

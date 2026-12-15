@@ -301,6 +301,10 @@ Kalau JSON punya `previous_scan` dengan `previous` terisi, sebut perubahannya da
 setelah ringkasan: berapa temuan baru (`new`), sudah beres (`fixed`), masih ada (`still`), dan
 judul temuan baru yang high/critical. ID temuan tetap antar scan, jadi pakai ID itu saat merujuk.
 `previous` kosong = scan pertama untuk app ini di laptop ini; jangan menyebutnya "tidak berubah".
+Kalau user bilang sebuah temuan sudah dicek dan aman (mis. izin kamera memang dibutuhkan), tandai dengan
+`python3 "${CLAUDE_PLUGIN_ROOT}/scripts/history.py" --cek <ID> "<alasan dari user>"`. Hanya atas kata user,
+dengan alasannya; aturan lengkapnya di perintah `/flutterscan-status`. Tanda ini hanya mengubah checklist
+status, bukan JSON, skor, atau laporan.
 
 Lalu satu kalimat ringkasan (skor, jumlah critical/high/medium, tingkat yang dilewati), lalu:
 
