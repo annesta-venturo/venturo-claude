@@ -3,15 +3,20 @@
 Sesi sebelumnya = folder di ~/.apk-edge-test/sesi dengan package sama dan waktu mulai paling akhir sebelum sesi ini
 (versi APK, HP, dan lingkungan boleh beda). Temuan dicocokkan per kategori lewat kemiripan kata judul + layar;
 temuan audit (S) lewat judul yang sama. Status: Masih ada, Baru, Sudah diperbaiki, Tidak diuji ulang.
+Mode uji ulang (device.py setup --uji-ulang): temuan app lama dinilai dari case `record.py case uji-ulang --ulang T-xx`.
 """
 import datetime
 import json
 import re
+from pathlib import Path
 
-from common import SESI_DIR, WIB, Sesi
+from common import SESI_DIR, WIB, Gagal, Sesi
 
 MASIH, BARU, DIPERBAIKI, TIDAK_DIUJI = "Masih ada", "Baru", "Sudah diperbaiki", "Tidak diuji ulang"
+TIDAK_BISA = "Tidak bisa diuji ulang"  # mode uji ulang: case blocked atau temuan lama belum dicoba
 STATUS = [MASIH, BARU, DIPERBAIKI, TIDAK_DIUJI]
+STATUS_UJI_ULANG = [MASIH, DIPERBAIKI, TIDAK_BISA, BARU, TIDAK_DIUJI]
+UJI_ULANG = "uji-ulang"  # mode sesi dan nama kategorinya
 AUDIT = "audit"  # kategori semu untuk temuan audit keamanan (S)
 MIN_SKOR = 0.4  # kemiripan minimum agar dua temuan dianggap masalah yang sama
 BONUS_LAYAR = 0.2  # tambahan skor bila layarnya sama
@@ -32,14 +37,11 @@ def _mulai(data):
     return t if t.tzinfo else t.replace(tzinfo=WIB)
 
 
-def sesi_sebelumnya(sesi, root=SESI_DIR):
-    """Sesi package yang sama dengan waktu mulai paling akhir sebelum sesi ini, atau None."""
-    now = _mulai(sesi.data)
-    if not now:
-        return None
+def cari_sesi(pkg, sebelum, kecuali, root=SESI_DIR):
+    """Sesi package pkg dengan waktu mulai paling akhir sebelum `sebelum` (folder `kecuali` dilewati), atau None."""
     best = None
     for path in root.glob("*/session.json"):
-        if path.parent.resolve() == sesi.dir.resolve():
+        if path.parent.resolve() == Path(kecuali).resolve():
             continue
         try:
             data = json.loads(path.read_text("utf-8"))
@@ -48,9 +50,42 @@ def sesi_sebelumnya(sesi, root=SESI_DIR):
         if not isinstance(data, dict):
             continue
         t = _mulai(data)
-        if data.get("package") == sesi.pkg and t and t < now and (not best or t > best[0]):
+        if data.get("package") == pkg and t and t < sebelum and (not best or t > best[0]):
             best = (t, path.parent)
     return Sesi(best[1]) if best else None
+
+
+def sesi_sebelumnya(sesi, root=SESI_DIR):
+    """Sesi package yang sama dengan waktu mulai paling akhir sebelum sesi ini, atau None."""
+    now = _mulai(sesi.data)
+    return cari_sesi(sesi.pkg, now, sesi.dir, root) if now else None
+
+
+def temuan_uji_ulang(pkg, mulai, folder, root=SESI_DIR):
+    """(sesi sebelumnya, temuan app lengkap dengan langkahnya) untuk setup --uji-ulang; Gagal bila tidak ada."""
+    prev = cari_sesi(pkg, _mulai({"mulai": mulai}), folder, root)
+    if not prev:
+        raise Gagal("--uji-ulang: belum ada sesi sebelumnya untuk package ini. Jalankan mode penuh dulu (tanpa --uji-ulang).")
+    try:
+        temuan = prev.read_jsonl("findings.jsonl")
+    except ValueError:
+        raise Gagal(f"--uji-ulang: findings.jsonl sesi {prev.dir.name} rusak") from None
+    if not temuan:
+        raise Gagal(f"--uji-ulang: sesi {prev.dir.name} tidak punya temuan app untuk diuji ulang")
+    return prev, temuan
+
+
+def catatan_uji_ulang(prev, temuan):
+    """Output setup --uji-ulang: tiap temuan lama dengan langkah reproduksinya."""
+    lines = [f"MODE UJI ULANG: {len(temuan)} temuan dari sesi {prev.dir.name}. Ulangi langkah tiap temuan, lalu "
+             'record.py case uji-ulang pass|fail|blocked "<judul>" --ulang T-xx ... (fail: catat temuan dulu dengan '
+             "--kategori kategori aslinya, lalu case --temuan).",
+             "Diuji ulang:"]
+    for f in temuan:
+        lines.append(f"{f['kode']} [{f.get('tingkat', '-')}] [{f['kategori']}] {f['judul']} (layar {f.get('layar', '-')})")
+        lines += [f"  {n}. {step}" for n, step in enumerate(f.get("langkah") or [], 1)]
+        lines.append(f"  Seharusnya: {f.get('expected', '-')}\n  Sebelumnya terjadi: {f.get('actual', '-')}")
+    return "\n".join(lines)
 
 
 def kata(text):
@@ -126,6 +161,49 @@ def bandingkan(lama, baru, cases, diuji):
     return rows
 
 
+def temuan_of(case):
+    """Kode temuan yang ditautkan ke test case (record.py case --temuan); data lama: string tunggal atau kosong."""
+    v = case.get("temuan") or []
+    return [v] if isinstance(v, str) else list(v)
+
+
+def status_ulang(hasil):
+    """Status temuan lama dari hasil case --ulang-nya: fail = masih ada, pass = diperbaiki, lainnya = tidak bisa."""
+    if "fail" in hasil:
+        return MASIH
+    return DIPERBAIKI if "pass" in hasil else TIDAK_BISA
+
+
+def hasil_ulang(cases, kode_baru):
+    """Dari case --ulang: {kode lama: {hasil}} dan {kode lama: [kode temuan sekarang yang ditautkan]}."""
+    hasil, tautan = {}, {}
+    for c in cases:
+        for k in c.get("ulang") or []:
+            hasil.setdefault(k, set()).add(c["hasil"])
+            tautan.setdefault(k, []).extend(t for t in temuan_of(c) if t in kode_baru)
+    return hasil, tautan
+
+
+def pisah_audit(fs):
+    """(temuan app, temuan audit)."""
+    return [f for f in fs if f["kategori"] != AUDIT], [f for f in fs if f["kategori"] == AUDIT]
+
+
+def bandingkan_uji_ulang(lama, baru, cases, diuji):
+    """Mode uji ulang: temuan app lama dinilai dari case --ulang (temuan sekarang yang ditautkan case itu ikut tampil),
+    temuan app sekarang tanpa tautan = Baru, temuan audit tetap dicocokkan lewat judul."""
+    (lama_app, lama_audit), (baru_app, baru_audit) = pisah_audit(lama), pisah_audit(baru)
+    by_kode = {f["kode"]: f for f in baru_app}
+    hasil, tautan = hasil_ulang(cases, by_kode)
+    rows = []
+    for f in lama_app:
+        link = tautan.get(f["kode"])
+        rows.append({"lama": f, "baru": by_kode[link[0]] if link else None, "status": status_ulang(hasil.get(f["kode"], set()))})
+    dipakai = {r["baru"]["kode"] for r in rows if r["baru"]}
+    rows += [{"lama": None, "baru": f, "status": BARU} for f in baru_app if f["kode"] not in dipakai]
+    return rows + bandingkan(lama_audit, baru_audit, [], diuji)
+
+
 def regresi(sesi, prev):
     """(sesi_lama, rows) untuk laporan; None bila tidak ada sesi sebelumnya."""
     if not prev:
@@ -137,7 +215,8 @@ def regresi(sesi, prev):
     diuji = {k for k, p in sesi.progress().items() if p.get("selesai")}
     if judul_audit(sesi) is not None:
         diuji.add(AUDIT)
-    return prev, bandingkan(lama, temuan_sesi(sesi), sesi.read_jsonl("cases.jsonl"), diuji)
+    fn = bandingkan_uji_ulang if sesi.data.get("mode") == UJI_ULANG else bandingkan
+    return prev, fn(lama, temuan_sesi(sesi), sesi.read_jsonl("cases.jsonl"), diuji)
 
 
 def catatan_setup(sesi, root=SESI_DIR):

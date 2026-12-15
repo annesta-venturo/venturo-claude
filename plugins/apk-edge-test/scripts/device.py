@@ -3,7 +3,8 @@
 Pemakaian (dari folder kerja user; laporan ke ./hasil/, data kerja ke ~/.apk-edge-test/sesi/<app>-<tanggal>/):
   device.py cek                         cek adb, aapt, HP tersambung
   device.py setup <apk> --lingkungan staging|production [--izin-destruktif] [--timpa-app-terpasang]
-                   [--akun f.json] [--hapus-versi-lama]
+                   [--akun f.json] [--hapus-versi-lama] [--uji-ulang]
+                                        --uji-ulang: sesi hanya menguji ulang temuan sesi sebelumnya (build perbaikan)
   device.py layar [nama]                screenshot + daftar elemen UI
   device.py tap <x> <y> | tap <n>       tap koordinat / elemen nomor n dari `layar` (tanpa '#')
   device.py tap-rekam <n> | <x> <y> [--detik 4] [--nama x]
@@ -84,11 +85,12 @@ def install(dev, apk, pkg, hapus_lama):
     raise Gagal(f"install APK gagal: {reason}")
 
 
-def sesi_folder(info, lingkungan):
-    """Satu folder per package + versi + lingkungan + tanggal: APK berlabel sama atau
-    staging/production di hari yang sama tidak bercampur."""
+def sesi_folder(info, lingkungan, uji_ulang=False):
+    """Satu folder per package + versi + lingkungan + tanggal (+ mode uji ulang): APK berlabel sama,
+    staging/production, atau uji penuh/uji ulang di hari yang sama tidak bercampur."""
     versi = f"-v{slug(info['versi'])}" if info["versi"] else ""
-    return SESI_DIR / f"{slug(info['package'])}{versi}-{lingkungan}-{now_wib():%Y-%m-%d}"
+    mode = f"-{regresi.UJI_ULANG}" if uji_ulang else ""
+    return SESI_DIR / f"{slug(info['package'])}{versi}-{lingkungan}-{now_wib():%Y-%m-%d}{mode}"
 
 
 def baca_hp_asli(path):
@@ -129,7 +131,7 @@ def cek_terpasang(dev, pkg, a, baru):
 
 def tulis_sesi(a, apk, info, dev):
     """Buat/lanjutkan folder sesi; setelan asli HP disimpan untuk `device.py reset`."""
-    folder = sesi_folder(info, a.lingkungan)
+    folder = sesi_folder(info, a.lingkungan, a.uji_ulang)
     session = folder / "session.json"
     baru = not session.exists()
     cek_terpasang(dev, info["package"], a, baru)
@@ -142,6 +144,9 @@ def tulis_sesi(a, apk, info, dev):
         if not akun_file.is_file():
             raise Gagal(f"file akun uji tidak ada: {akun_file}")
         data["account_file"] = str(akun_file)
+    if a.uji_ulang:  # Gagal sebelum session.json ditulis: sesi kosong tidak jadi "sesi sebelumnya"
+        prev, temuan = regresi.temuan_uji_ulang(info["package"], data["mulai"], folder)
+        data.update(mode=regresi.UJI_ULANG, uji_ulang={"dari": prev.dir.name, "temuan": [f["kode"] for f in temuan]})
     w, h = dev.screen_size()
     data.update(width=w, height=h)
     session.write_text(json.dumps(data, indent=2, ensure_ascii=False), "utf-8")
@@ -190,7 +195,14 @@ def cmd_setup(a):
         print(f"Lanjutan sesi: kategori selesai = {', '.join(done)}")
     for k in sesi.berjalan():
         print(f"Kategori {k} belum selesai: lanjutkan dengan record.py lanjut {k} (bukan mulai)")
-    print(sesi.mask(regresi.catatan_setup(sesi)))
+    print(sesi.mask(catatan_mode(sesi)))
+
+
+def catatan_mode(sesi):
+    """Mode uji ulang: daftar temuan lama + langkahnya; mode penuh: temuan sesi sebelumnya untuk diuji ulang dulu."""
+    if sesi.data.get("mode") != regresi.UJI_ULANG:
+        return regresi.catatan_setup(sesi)
+    return regresi.catatan_uji_ulang(*regresi.temuan_uji_ulang(sesi.pkg, sesi.data["mulai"], sesi.dir))
 
 
 # ---------- layar ----------
@@ -540,6 +552,7 @@ def build_parser():
     s.add_argument("--timpa-app-terpasang", action="store_true")
     s.add_argument("--akun", help="file JSON {\"email\":..,\"password\":..} di luar folder hasil (default: akun.py)")
     s.add_argument("--hapus-versi-lama", action="store_true")
+    s.add_argument("--uji-ulang", action="store_true", help="hanya uji ulang temuan sesi sebelumnya (build perbaikan)")
     s.set_defaults(fn=cmd_setup)
     s = sub.add_parser("layar")
     s.add_argument("nama", nargs="?")

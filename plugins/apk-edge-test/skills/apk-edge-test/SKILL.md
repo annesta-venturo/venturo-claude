@@ -47,6 +47,15 @@ Skrip: `${CLAUDE_PLUGIN_ROOT}/scripts/` (dev checkout: dua tingkat di atas file 
 4. **Laporan.** Dulu `S/record.py kesimpulan "<1-2 kalimat terpenting, mis. masalah tinggi dari audit>" --alasan "<kenapa case tidak bisa diuji, mis. butuh QR fisik>" [--catatan "<catatan kaki, mis. kategori yang berhenti lebih awal>"]`: kalimat pembuka laporan menjadi "X dari N test case bermasalah, dan Y lagi tidak bisa diuji karena <alasan>. <kesimpulan>". Lalu `S/report.py` → `./hasil/Laporan-Pengujian-<App>-v<versi>-<Staging|Production>-<tanggal>.pdf` + `.html`. Beri user path PDF, jumlah temuan per tingkat, dan 3 temuan terpenting.
 5. **Akhir.** `S/device.py reset` (setelan HP kembali seperti sebelum sesi pertama di HP ini; izin yang dicabut `deny-permissions` diberikan lagi). Juga wajib saat user menghentikan sesi. Jangan uninstall app tanpa izin user.
 
+## Uji ulang (build perbaikan)
+
+Pakai bila user bilang APK ini build perbaikan / minta cek apakah temuan lama sudah diperbaiki (bukan uji penuh). Tanya bila ragu (AskUserQuestion: "Uji ulang temuan lama (±30 menit)" / "Uji penuh 7 kategori (1-2 jam)").
+
+1. `S/device.py setup <apk> --lingkungan .. --uji-ulang` → daftar temuan sesi sebelumnya (package sama) lengkap dengan langkah, seharusnya, dan yang terjadi dulu. `GAGAL: --uji-ulang: belum ada sesi sebelumnya` → tawarkan uji penuh.
+2. `S/record.py mulai uji-ulang` (batas 3 menit per temuan, maks 25 menit). Charter tidak perlu dibaca.
+3. Tiap temuan lama: ulangi langkahnya persis, lalu `S/record.py case uji-ulang pass|fail|blocked "<judul temuan>" --ulang T-xx --langkah .. --expected .. --actual ..`. Masih terjadi → catat `temuan` dulu (`--kategori` = kategori asli temuan itu) lalu case `fail --temuan T-yy --ulang T-xx`. Tidak bisa dijalankan (mis. butuh QR fisik) → `blocked`. Jangan eksplorasi kasus baru; masalah baru yang kebetulan terlihat tetap dicatat sebagai temuan.
+4. `S/record.py selesai uji-ulang "<ringkasan>"`, lalu audit keamanan (status temuan S ikut terbarui), `kesimpulan`, `report.py`, `reset` seperti alur biasa. Laporan bernama `Laporan-Uji-Ulang-...`: isi utamanya status tiap temuan lama (Masih ada / Sudah diperbaiki / Tidak bisa diuji ulang).
+
 ## Perintah
 
 | Perintah | Fungsi |

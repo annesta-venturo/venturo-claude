@@ -83,6 +83,16 @@ Di akhir, Claude memberi path PDF di `./hasil/`, jumlah temuan per tingkat, dan 
 - Kabel tercabut atau HP terkunci di tengah tes: waktu kategori dijeda otomatis. Colok ulang, buka kunci HP, lalu jawab pertanyaan Claude; kategori dilanjutkan tanpa mengulang test case yang sudah dicatat, dan laporan mencatat jedanya (durasi kategori memakai waktu aktif).
 - Tes ulang dari awal: hapus folder `~/.apk-edge-test/sesi/<package>-v<versi>-<staging|production>-<tanggal>/`.
 
+### Uji ulang build perbaikan
+
+Saat developer mengirim build perbaikan, cukup uji ulang temuan sesi sebelumnya (±30 menit, bukan 1-2 jam):
+
+```
+/apk-edge-test:apk-edge-test njs-fix.apk, uji ulang temuan kemarin
+```
+
+Claude menjalankan `setup --uji-ulang`: hanya temuan sesi terakhir untuk package yang sama yang diuji ulang, dengan langkah reproduksi yang sama, lalu audit keamanan dijalankan lagi. Hasilnya `hasil/Laporan-Uji-Ulang-<App>-v<versi>-<Staging|Production>-<tanggal>.pdf`: tiap temuan lama berstatus Masih ada, Sudah diperbaiki, atau Tidak bisa diuji ulang. Uji penuh tetap dipakai untuk build dengan fitur baru.
+
 ### Masalah umum
 
 | Pesan | Solusi |
