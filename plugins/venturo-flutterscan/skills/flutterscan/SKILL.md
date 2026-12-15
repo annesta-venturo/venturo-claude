@@ -297,6 +297,11 @@ Kenaikan ke critical hanya di laporanmu; JSON mesin tidak diubah. Jangan pernah 
 mengakses bucket/database/tabel itu sendiri untuk "membuktikan" (itu menyentuh server
 orang lain); yang memastikan adalah pemilik console.
 
+Kalau JSON punya `previous_scan` dengan `previous` terisi, sebut perubahannya dalam satu kalimat
+setelah ringkasan: berapa temuan baru (`new`), sudah beres (`fixed`), masih ada (`still`), dan
+judul temuan baru yang high/critical. ID temuan tetap antar scan, jadi pakai ID itu saat merujuk.
+`previous` kosong = scan pertama untuk app ini di laptop ini; jangan menyebutnya "tidak berubah".
+
 Lalu satu kalimat ringkasan (skor, jumlah critical/high/medium, tingkat yang dilewati), lalu:
 
 Severity temuan critical/high/medium mesin berasal dari skor CVSS v4.0 di field `cvss`

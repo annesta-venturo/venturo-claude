@@ -91,6 +91,16 @@ Di Claude Code: `/flutterscan` atau minta "cek keamanan APK ini". Skill akan:
 Untuk temuan secret, Claude hanya menunjukkan lokasi dan langkah perbaikan; kamu yang
 mengedit baris itu dan merotasi secret-nya.
 
+Status scan terakhir tanpa membuka laporan: `/flutterscan-status` (semua app) atau
+`/flutterscan-status <nama app/paket>`. Contoh: `Todo [APK] 70 | 1 critical, 2 high | 2 hari lalu | 2 baru, 3 beres`.
+`belum di-scan` berarti tidak ada data, bukan aman; hasil lebih dari 7 hari ditandai sudah lama.
+
+Setiap scan (APK, IPA, source, gabungan) dicatat di riwayat lokal laptop ini,
+`~/.venturo/flutterscan-history/<paket>/<jenis>/` (`last.json` + `prev.json`), **tidak** di repo mana pun.
+ID temuan tetap antar scan (dari aturan + lokasi, mis. `F-3a9c1e`), jadi laporan JSON (`previous_scan`)
+dan HTML menandai temuan yang baru, masih ada, dan sudah beres dibanding scan sebelumnya.
+Lokasi riwayat bisa dipindah dengan env `FLUTTERSCAN_HISTORY_DIR`.
+
 Langsung dari terminal, tanpa Claude:
 
 ```bash
@@ -104,13 +114,15 @@ Langsung dari terminal, tanpa Claude:
 ## Isi plugin
 
 - `skills/flutterscan/SKILL.md`: instruksi untuk Claude.
+- `commands/flutterscan-status.md`: perintah `/flutterscan-status`.
 - `scripts/`: mesin scan **statik**. `cli.py` (pintu masuk), `facts.py` (ambil fakta dari
   APK), `rules.py` (fakta jadi temuan), `cvss_map.py` (vektor CVSS v4.0 tiap aturan),
   `findings.py` (temuan + skor), `source_config.py` (konfigurasi Android dari source,
   aturan sama dengan scan APK), `osv.py` (library dengan celah dikenal dari
   pubspec.lock, database OSV offline), `flutterscan.py`
   (rakit laporan), `render.py` (HTML, dipakai APK & iOS), `render_source.py` (HTML scan source / gabungan, hanya bila diminta), `merge.py`
-  (gabung APK + source jadi satu laporan, deterministik), `source_scan.py` (scan repo),
+  (gabung APK + source jadi satu laporan, deterministik), `history.py` (ID temuan tetap,
+  riwayat scan lokal, perbandingan, status; hanya stdlib), `source_scan.py` (scan repo),
   `ios_bridge.py` (jembatan: petakan temuan iOS ke skema `Findings` + skor di sini),
   `ios/` (mesin statik iOS: `ios_scanner.py` baca IPA, `macho_analyzer.py` parser Mach-O
   LIEF/bawaan, `common.py` tipe & pola, `_tools.py` helper, `patterns.json` aturan). Cek mandiri:
