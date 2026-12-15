@@ -210,10 +210,6 @@ def _reportable_findings(summary: ScanSummary):
 
 
 def _rated_finding(f: Finding, ats: dict) -> tuple[str, str | None, str]:
-    secret = _secret_rating(f.rule_id)
-    if secret:
-        severity, cid = secret
-        return severity, cid, SECRET_WHY.get(cid, f.description)
     cid = IOS_CVSS.get(f.rule_id)
     if f.rule_id == "IOS-ATS-ARBITRARY-LOADS" and ats_global_loads_ignored(ats):
         return "info", None, "Severity info: iOS 10 ke atas mengabaikan flag global saat ada kunci ATS yang lebih spesifik."
@@ -234,7 +230,12 @@ def _to_findings(summary: ScanSummary) -> Findings:
     F = Findings()
     ats = summary.metadata.get("ats", {})
     for f in _reportable_findings(summary):
-        sev, cid, why = _rated_finding(f, ats)
+        secret = _secret_rating(f.rule_id)
+        if secret:
+            sev, cid = secret
+            why = SECRET_WHY.get(cid, f.description)
+        else:
+            sev, cid, why = _rated_finding(f, ats)
         confidence = "confirmed" if f.rule_id in CONFIRMED_IOS_RULES else "suspected"
         if f.rule_id in FIREBASE_CHECKS or f.rule_id == "NET-CLEARTEXT-URL":
             confidence = "needs-dynamic"
@@ -244,6 +245,7 @@ def _to_findings(summary: ScanSummary) -> Findings:
             evidence=_safe_text(f.evidence), remediation=_safe_text(f.recommendation),
             impact=_safe_text(f.description), why=_safe_text(why),
             detail=_safe_text(f.code_snippet) or None, rule_id=f.rule_id, cvss=cid,
+            cwe="CWE-798" if secret else None,
             **({"must_check": FIREBASE_CHECKS[f.rule_id]} if f.rule_id in FIREBASE_CHECKS else {}),
             **({"cvss_note": "CVSS tidak diterapkan pada catatan informasional."
                 if sev == "info" else "Aturan low ini tidak memakai vektor CVSS."} if cid is None else {}),
@@ -285,14 +287,20 @@ def _scan_coverage(summary: ScanSummary, *, use_gitleaks: bool) -> dict:
     if not meta.get("has_App_framework"):
         dart_reason = "Biner App.framework/App tidak ditemukan."
     parser = meta.get("main_macho_parser")
+    macho_reason = None if parser else "Parser tidak dapat membaca Mach-O utama."
+    if meta.get("dart_encrypted"):
+        dart_read = False
+        dart_reason = "Biner App.framework/App terenkripsi (FairPlay)."
+    if meta.get("macho_encrypted"):
+        macho_reason = "Biner Mach-O utama terenkripsi (FairPlay)."
     entitlements_read = bool(meta.get("entitlements_read"))
     return {
         "dart": {"ran": dart_read, "reason": None if dart_read else dart_reason},
-        "macho": {"ran": bool(parser), "source": parser,
-                  "reason": None if parser else "Parser tidak dapat membaca Mach-O utama."},
+        "macho": {"ran": macho_reason is None, "source": parser, "reason": macho_reason},
         "entitlements": {"ran": entitlements_read, "source": meta.get("entitlements_source"),
                          "reason": None if entitlements_read else "Entitlements dari signature tidak terbaca."},
         "gitleaks": _gitleaks_status(summary, use_gitleaks=use_gitleaks),
+        **({"encrypted_binaries": meta["encrypted_binaries"]} if meta.get("encrypted_binaries") else {}),
     }
 
 
@@ -462,6 +470,7 @@ def _selfcheck() -> None:
         sx = ScanSummary(platform="ios", target_path="s.ipa", is_flutter=True)
         sx.findings = [Finding(rid, "t", "HIGH", "MASVS-STORAGE", "App", "d", evidence="redacted")]
         x = _report(sx)["findings"][0]
+        assert x.get("cwe") == (None if rid == "SEC-SENTRY-DSN" else "CWE-798")
         return x["severity"], (x.get("cvss") or {}).get("score")
     assert _sec("SEC-AWS-KEY") == ("critical", 9.3), _sec("SEC-AWS-KEY")
     assert _sec("SEC-FIREBASE-APIKEY")[0] == "medium" and _sec("SEC-GENERIC-SECRET")[0] == "medium"

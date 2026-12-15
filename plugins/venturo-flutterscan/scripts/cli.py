@@ -465,6 +465,7 @@ def run_ios(ipa: Path, a: argparse.Namespace) -> int:
 def _selfcheck_ios_cli() -> None:
     import io
     import plistlib
+    import struct
     import tempfile
     from contextlib import redirect_stderr, redirect_stdout
     from unittest.mock import patch
@@ -484,12 +485,12 @@ def _selfcheck_ios_cli() -> None:
         info = {"CFBundleIdentifier": "com.example.fixture", "CFBundleExecutable": "Fixture"}
 
         def write_fixture(plist: bytes | None, *, has_executable: bool = True,
-                          dart_bytes: bytes | None = None) -> None:
+                          dart_bytes: bytes | None = None, main_bytes: bytes = b"fixture") -> None:
             with zipfile.ZipFile(ipa, "w") as archive:
                 bundle = "Payload/Fixture.app"
                 archive.writestr(f"{bundle}/Frameworks/Flutter.framework/Flutter", "fixture")
                 if has_executable:
-                    archive.writestr(f"{bundle}/Fixture", "fixture")
+                    archive.writestr(f"{bundle}/Fixture", main_bytes)
                 if plist is not None:
                     archive.writestr(f"{bundle}/Info.plist", plist)
                 if dart_bytes is not None:
@@ -528,6 +529,43 @@ def _selfcheck_ios_cli() -> None:
             assert report["endpoints"]["hosts"] == ["api.fixture.dev"]
             assert coverage["gitleaks"] == {"requested": True, "ran": False, "reason": "gitleaks timeout"}
             assert "gitleaks timeout" in rnd.render(report)
+
+        entitlements = plistlib.dumps({"get-task-allow": True})
+        signature = struct.pack(">7I", 0xFADE0CC0, 28 + len(entitlements), 1, 5, 20,
+                                0xFADE7171, 8 + len(entitlements)) + entitlements
+        payload = b"http://encrypted.fixture.dev"
+        encrypted = (struct.pack("<18I", 0xFEEDFACF, 0x0100000C, 0, 2, 2, 40, 0, 0,
+                                 0x2C, 24, 72, len(payload), 1, 0, 0x1D, 16, 72 + len(payload), len(signature))
+                     + payload + signature)
+        clear_main = struct.pack("<8I", 0xFEEDFACF, 0x0100000C, 0, 2, 0, 0, 0x200000, 0)
+        clear_dart = b"https://api.fixture.dev"
+        for executable, dart, paths in (
+            (encrypted, encrypted, ["Fixture", "Frameworks/App.framework/App"]),
+            (clear_main, encrypted, ["Frameworks/App.framework/App"]),
+            (encrypted, clear_dart, ["Fixture"]),
+        ):
+            write_fixture(plistlib.dumps({**info, "NSAppTransportSecurity": ats}),
+                          main_bytes=executable, dart_bytes=dart)
+            with patch("ios.macho_analyzer._analyze_with_lief", return_value=None):
+                code, out, err = invoke(ipa, "--no-gitleaks")
+            assert code == 0, err
+            report = json.loads(out)
+            coverage = report["scan_meta"]
+            assert coverage["encrypted_binaries"] == paths
+            assert coverage["macho"]["ran"] == (executable == clear_main)
+            if executable == encrypted:
+                assert "FairPlay" in coverage["macho"]["reason"]
+            assert coverage["entitlements"]["ran"] == (executable == encrypted)
+            assert coverage["dart"]["ran"] == (dart == clear_dart)
+            expected = ["IOS-ATS-ARBITRARY-LOADS"]
+            if executable == encrypted:
+                expected.append("IOS-GET-TASK-ALLOW")
+            else:
+                expected.append("IOS-NO-STACK-CANARY")
+            rules = [f["rule_id"] for f in report["findings"]]
+            assert rules == expected, (paths, rules)
+            html = rnd.render(report)
+            assert "Analisis kode terbatas karena enkripsi FairPlay" in html and "Skor cakupan terbatas" in html
 
         code, out, err = invoke(ipa, "--source", tmp)
         assert code == 2 and not out and "--source" in err, (code, err)

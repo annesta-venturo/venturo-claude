@@ -172,6 +172,9 @@ def _analyze_with_lief(binary_path: Path, raw_bytes: bytes) -> Optional[MachOInf
         cs_raw = bytes(chosen.code_signature.content)
         info.entitlements = parse_entitlements_from_superblob(cs_raw)
 
+    if info.crypt_id:
+        return info
+
     imp_set: Set[str] = set()
     for fn in getattr(chosen, "imported_functions", []):
         name = getattr(fn, "name", "")
@@ -265,6 +268,7 @@ def _analyze_with_pure_python(raw_bytes: bytes) -> Optional[MachOInfo]:
     text_fileoff: Optional[int] = None
     sym_offsets: Dict[str, int] = {}
     symtab_params: Optional[Tuple[int, int, int, int]] = None
+    string_sections = []
 
     for _ in range(ncmds):
         if lc_pos + 8 > len(raw_bytes):
@@ -287,14 +291,9 @@ def _analyze_with_pure_python(raw_bytes: bytes) -> Optional[MachOInfo]:
                     break
                 sectname = raw_bytes[sec_pos : sec_pos + 16].split(b"\x00", 1)[0].decode("ascii", errors="ignore")
                 _, _, sec_size, sec_off, _ = struct.unpack("<16sQQII", raw_bytes[sec_pos + 16 : sec_pos + 56])
-                if sec_size > 0 and offset + sec_off + sec_size <= len(raw_bytes):
-                    sec_bytes = raw_bytes[offset + sec_off : offset + sec_off + sec_size]
-                    if sectname == "__cstring":
-                        info.cstrings.extend(_split_null_strings(sec_bytes, min_len=4))
-                    elif sectname == "__objc_methname":
-                        info.objc_methods.extend(_split_null_strings(sec_bytes, min_len=2))
-                    elif sectname == "__objc_classname":
-                        info.objc_classes.extend(_split_null_strings(sec_bytes, min_len=2))
+                if (sectname in ("__cstring", "__objc_methname", "__objc_classname")
+                        and sec_size > 0 and offset + sec_off + sec_size <= len(raw_bytes)):
+                    string_sections.append((sectname, offset + sec_off, sec_size))
                 sec_pos += 80
 
         elif cmd == LC_CODE_SIGNATURE and lc_pos + 16 <= len(raw_bytes):
@@ -318,6 +317,18 @@ def _analyze_with_pure_python(raw_bytes: bytes) -> Optional[MachOInfo]:
             symtab_params = (symoff, nsyms, stroff, strsize)
 
         lc_pos += cmdsize
+
+    if info.crypt_id:
+        return info
+
+    section_targets = {
+        "__cstring": (info.cstrings, 4),
+        "__objc_methname": (info.objc_methods, 2),
+        "__objc_classname": (info.objc_classes, 2),
+    }
+    for name, start, size in string_sections:
+        strings, min_len = section_targets[name]
+        strings.extend(_split_null_strings(raw_bytes[start : start + size], min_len=min_len))
 
     if symtab_params is not None:
         symoff, nsyms, stroff, strsize = symtab_params
@@ -377,10 +388,13 @@ def audit_macho_binary(
     if info.engine not in summary.tools_used:
         summary.tools_used.append(info.engine)
 
-    if is_main_executable:
-        if info.crypt_id is not None:
-            summary.metadata["macho_encrypted"] = info.crypt_id != 0
+    if is_main_executable and info.crypt_id is not None:
+        summary.metadata["macho_encrypted"] = info.crypt_id != 0
+    if info.crypt_id:
+        summary.metadata.setdefault("encrypted_binaries", []).append(display_name)
+        return info
 
+    if is_main_executable:
         if info.is_pie is False:
             summary.findings.append(
                 Finding(

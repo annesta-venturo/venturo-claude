@@ -344,6 +344,14 @@ def _notices(data, t, artifact, tool_list):
         notice = ""
 
     scan_meta = data.get("scan_meta") or {}
+    encrypted_binaries = scan_meta.get("encrypted_binaries") if ios else None
+    if encrypted_binaries:
+        names = ", ".join(esc(name) for name in encrypted_binaries)
+        notice += ('<div class="notice strong"><b>Analisis kode terbatas karena enkripsi FairPlay.</b> '
+                   f'Pemeriksaan simbol dan string dilewati pada {names}. '
+                   '<b>Temuan kode kosong BUKAN berarti aman.</b> Skor hanya mencakup bagian yang diperiksa. '
+                   'Pindai IPA tanpa enkripsi hasil ekspor Xcode (Ad Hoc / Development) '
+                   'atau artefak build tim sebelum diunggah ke TestFlight.</div>')
     gl = scan_meta.get("gitleaks") or {}
     if ios and "dart" not in scan_meta and gl.get("ran") is False:
         notice += ('<div class="notice strong"><b>Scan secret TIDAK dijalankan dengan Gitleaks.</b> '
@@ -383,6 +391,9 @@ def render(data):
     # platform_label/sdk_label: diisi bridge iOS supaya meta tak ketulis "SDK min/target" ala Android
     platform = t.get("platform_label") or ("Flutter" if t.get("flutter") else "Native (non-Flutter)")
     ios = t.get("platform") == "ios"
+    code_limited = ios and (data.get("scan_meta") or {}).get("encrypted_binaries")
+    if code_limited and in_scope and raw_score is not None:
+        score_cap = "Skor cakupan terbatas"
     artifact = "IPA" if ios else "APK"
     app = esc(t.get("app_name") or t.get("package") or artifact)
 
@@ -415,8 +426,9 @@ def render(data):
     lede = (f"{n_vuln} temuan, diurutkan dari yang paling berat. Status menunjukkan keyakinan: terkonfirmasi, "
             "dugaan, atau perlu uji dinamis. Temuan dugaan dan perlu uji dinamis harus dicek orang dulu sebelum jadi tiket.")
     cards = "".join(_card(f) for f in vulns) if vulns else ""
+    empty_findings = "Tidak ada temuan pada bagian yang diperiksa." if code_limited else "Tidak ada temuan."
     findings = (f'<section class="findings-sec" aria-labelledby="h-findings"><h2 id="h-findings">Temuan</h2>'
-                f'<p class="lede">{lede if vulns else "Tidak ada temuan."}</p>{cards}</section>')
+                f'<p class="lede">{lede if vulns else empty_findings}</p>{cards}</section>')
     good_html = ('<section class="good-sec" aria-labelledby="h-good"><h2 id="h-good">Postur baik, sudah benar</h2>'
                  '<p class="lede">Hal yang sudah dikerjakan dengan benar. Pertahankan di rilis berikutnya.</p>'
                  + "".join(_card(f) for f in goods) + "</section>") if goods else ""

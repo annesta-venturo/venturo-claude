@@ -473,10 +473,17 @@ def scan_ipa(
             combined_ascii: List[str] = []
 
             # Scan App.framework binary (Mach-O sections + ASCII Dart strings)
+            app_bytes = None
+            app_macho = None
             if has_app_framework:
-                summary.tools_used.append("macho-dart-string-scanner (built-in)")
                 app_bytes = app_framework_bin.read_bytes()
                 app_macho = analyze_macho_binary(app_framework_bin, raw_bytes=app_bytes)
+                if app_macho and app_macho.crypt_id:
+                    summary.metadata["dart_encrypted"] = True
+                    summary.metadata.setdefault("encrypted_binaries", []).append("Frameworks/App.framework/App")
+                    app_bytes = None
+            if app_bytes is not None:
+                summary.tools_used.append("macho-dart-string-scanner (built-in)")
                 ascii_lines = extract_ascii_strings(app_bytes, min_len=7)
                 del app_bytes
                 if app_macho and app_macho.cstrings:
@@ -513,7 +520,7 @@ def scan_ipa(
                 )
 
             # Also inspect main executable Mach-O strings (native iOS plugins / delegates)
-            if main_exec_bin and main_exec_bin.exists() and main_exec_bin.is_file():
+            if not summary.metadata.get("macho_encrypted"):
                 exec_ascii = extract_ascii_strings(main_exec_bin.read_bytes(), min_len=7)
                 if main_macho and main_macho.cstrings:
                     seen_ex = set(exec_ascii)
