@@ -88,7 +88,8 @@ Mulai dari repo: kalau user menunjuk repo, cari juga APK rilisnya (user menyebut
 tanya sekali "Ini APK yang dirilis?" sebelum memakainya. Jangan mem-build sendiri.
 
 Output gabungan `combined-<apk>.json` (deterministik, dibuat mesin):
-- `merged`: satu daftar temuan, urut severity. `origin` = `keduanya` / `apk` / `source`;
+- `merged`: satu daftar temuan, urut severity. `id` = ID gabungan `M-...` (ID asal di `origin_id`).
+  `origin` = `keduanya` / `apk` / `source`;
   `fix_in` = file yang diperbaiki (termasuk placeholder gradle dan `signingConfigs`);
   `source_severity` muncul bila source menilai beda (severity resmi tetap dari APK).
   Temuan `kind: secret` dan `kind: library` berasal dari source.
@@ -300,6 +301,9 @@ orang lain); yang memastikan adalah pemilik console.
 Kalau JSON punya `previous_scan` dengan `previous` terisi, sebut perubahannya dalam satu kalimat
 setelah ringkasan: berapa temuan baru (`new`), sudah beres (`fixed`), masih ada (`still`), dan
 judul temuan baru yang high/critical. ID temuan tetap antar scan, jadi pakai ID itu saat merujuk.
+Di laporan gabungan (`combined-*.json`), `id` tiap temuan `merged` adalah ID gabungan `M-...`; itu yang
+dicatat riwayat `[APK+source]` dan yang dipakai untuk `--cek`. ID asal APK/source ada di `origin_id`.
+ID berakhiran `-2`, `-3` = temuan kembar yang hanya dibedakan urutan; tidak bisa ditandai dicek aman.
 `previous` kosong = scan pertama untuk app ini di laptop ini; jangan menyebutnya "tidak berubah".
 Kalau user bilang sebuah temuan sudah dicek dan aman (mis. izin kamera memang dibutuhkan), tandai dengan
 `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/history.py" --cek <ID> --app <app yang dibahas> "<alasan dari user>"`. Hanya atas kata user,

@@ -12,17 +12,21 @@ Override dengan env FLUTTERSCAN_HISTORY_DIR (dipakai tes). Hanya stdlib: status 
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import html
 import json
 import os
 import re
 import sys
+from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 
 SEV = ("critical", "high", "medium", "low", "info")
 STALE_DAYS = 7
+ID_HEX = 6           # panjang hash ID temuan (F-xxxxxx)
+TWIN_SUFFIX = re.compile(r"-\d+$")   # F-xxxxxx-2: kembar yang hanya dibedakan urutan
 KIND_LABEL = {"apk": "APK", "ipa": "IPA", "source": "source", "gabungan": "APK+source"}
 # nama perangkat yang tak boleh jadi nama file/folder di Windows (juga dengan ekstensi, mis. "nul.app")
 WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
@@ -42,13 +46,27 @@ def history_dir() -> Path:
 
 # ---------- ID temuan tetap ----------
 
-def stable_id(prefix: str, category: str | None, location: str | None, title: str | None) -> str:
+def stable_id(prefix: str, category: str | None, location: str | None, title: str | None,
+              keep_line: bool = False) -> str:
     """ID dari aturan + lokasi (kunci yang sama dengan merge.py), bukan dari urutan.
     Angka di judul dibuang: "minSdk 24" lalu "minSdk 26" tetap temuan yang sama. Nomor baris di
-    lokasi juga dibuang: baris yang bergeser bukan berarti temuan lama beres dan ada temuan baru."""
-    place = re.sub(r":\d+(-\d+)?$", "", location or "")
+    lokasi juga dibuang: baris yang bergeser bukan berarti temuan lama beres dan ada temuan baru.
+    keep_line=True untuk temuan kembar (lihat assign_ids)."""
+    place = location or "" if keep_line else re.sub(r":\d+(-\d+)?$", "", location or "")
     key = "|".join((category or "", place, re.sub(r"\d+", "#", title or "")))
-    return f"{prefix}-{hashlib.sha1(key.encode()).hexdigest()[:6]}"
+    return f"{prefix}-{hashlib.sha1(key.encode()).hexdigest()[:ID_HEX]}"
+
+
+def assign_ids(items: list[dict], prefix: str, key, field: str = "id") -> None:
+    """ID tetap untuk sekumpulan temuan; key(x) -> (kategori, lokasi, judul).
+    Kembar (kunci sama tanpa nomor baris, mis. dua secret aturan sama di satu file) dibedakan nomor
+    barisnya: lebih baik tampil "baru, belum dicek" daripada mewarisi tanda dicek aman milik temuan lain.
+    Yang tetap kembar diberi -2, -3 (bergantung urutan) dan tidak bisa ditandai dicek aman (lihat mark)."""
+    keys = [key(x) for x in items]
+    count = Counter(stable_id(prefix, *k) for k in keys)
+    taken: set[str] = set()
+    for x, k in zip(items, keys):
+        x[field] = unique_id(stable_id(prefix, *k, keep_line=count[stable_id(prefix, *k)] > 1), taken)
 
 
 def unique_id(base: str, taken: set[str]) -> str:
@@ -71,7 +89,7 @@ def _now() -> datetime:
 ENTRY_KEYS = ("kind", "app", "name", "time", "report", "findings")
 
 
-def _load(path: Path, keys: tuple[str, ...] = ()) -> dict | None:
+def _load(path: Path, valid=lambda d: isinstance(d, dict)) -> dict | None:
     """JSON riwayat; rusak atau bentuknya tak dikenal = dianggap belum ada (dengan pesan), bukan crash."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -80,19 +98,36 @@ def _load(path: Path, keys: tuple[str, ...] = ()) -> dict | None:
     except (OSError, ValueError) as e:
         print(f"  (riwayat {path} tak terbaca: {e}; dianggap belum ada)", file=sys.stderr)
         return None
-    if not isinstance(data, dict) or any(k not in data for k in keys) \
-            or ("findings" in keys and not isinstance(data["findings"], list)):
+    if not valid(data):
         print(f"  (riwayat {path} bentuknya tak dikenal; dianggap belum ada)", file=sys.stderr)
         return None
     return data
 
 
+def _valid_entry(d) -> bool:
+    """Semua yang dibaca status/perbandingan ada dan bertipe benar: satu file aneh tak boleh mematikan semua."""
+    if not isinstance(d, dict) or any(k not in d for k in ENTRY_KEYS) or not isinstance(d["findings"], list):
+        return False
+    if not all(isinstance(d[k], str) for k in ("kind", "app", "name", "time", "report")):
+        return False
+    try:
+        datetime.fromisoformat(d["time"])
+    except ValueError:
+        return False
+    found = d["findings"] + [{"id": k, **v} for k, v in (d.get("seen") or {}).items() if isinstance(v, dict)]
+    return isinstance(d.get("seen") or {}, dict) and all(
+        isinstance(f, dict) and all(isinstance(f.get(k), str) for k in ("id", "severity", "title")) for f in found)
+
+
 def _entry(path: Path) -> dict | None:
-    return _load(path, ENTRY_KEYS)
+    return _load(path, _valid_entry)
 
 
-def _matches(e: dict, query: str) -> bool:
-    return query.lower() in f"{e['app']} {e['name']}".lower()
+def _match_apps(found: list[tuple[Path, dict]], query: str) -> list[tuple[Path, dict]]:
+    """Nama/paket yang persis sama didahulukan: `com.acme.todo` tak ikut memilih `com.acme.todo.staging`."""
+    q = query.lower()
+    exact = [x for x in found if q in (x[1]["app"].lower(), x[1]["name"].lower())]
+    return exact or [x for x in found if q in f"{x[1]['app']} {x[1]['name']}".lower()]
 
 
 def _folder(app: str) -> str:
@@ -206,9 +241,9 @@ def status_lines(query: str | None = None, now: datetime | None = None) -> list[
     rows = []
     for last in sorted(history_dir().glob("*/*/last.json")):
         e = _entry(last)
-        if not e or (query and not _matches(e, query)):
+        if not e or (query and query.lower() not in f"{e['app']} {e['name']}".lower()):
             continue
-        items = checklist(e, _load(last.parent.parent / CHECKED_FILE) or {}, _entry(last.with_name("prev.json")))
+        items = checklist(e, _checked(last.parent.parent / CHECKED_FILE) or {}, _entry(last.with_name("prev.json")))
         rows.append(status_row(e, items, now))
         rows += [item_line(x) for x in items] if query else []
         rows.append(f"    laporan: {e['report']}")
@@ -224,9 +259,12 @@ def mark(finding_id: str, reason: str | None, app: str | None = None) -> str:
     Hanya mengubah checklist status; laporan dan skor scan tidak berubah."""
     if reason is not None and not reason.strip():
         raise ValueError("alasan wajib diisi: kenapa temuan ini aman?")
+    if reason is not None and TWIN_SUFFIX.search(finding_id):
+        raise ValueError(f"{finding_id} adalah temuan kembar yang hanya dibedakan urutan; tandanya bisa pindah ke "
+                         "temuan lain saat kode berubah, jadi tidak bisa ditandai dicek aman. Bereskan temuannya.")
     folder = _one_app(finding_id, app)
     path = folder / CHECKED_FILE
-    old = _load(path)
+    old = _checked(path)
     if old is None and path.exists():   # jangan timpa: semua tanda dicek aman lain akan hilang
         raise ValueError(f"{path} rusak; perbaiki atau hapus file itu dulu")
     checked = {k: v for k, v in (old or {}).items() if k != finding_id}
@@ -237,10 +275,15 @@ def mark(finding_id: str, reason: str | None, app: str | None = None) -> str:
             else f"{finding_id} kembali belum dicek di {folder.name}")
 
 
+def _checked(path: Path) -> dict | None:
+    return _load(path, lambda d: isinstance(d, dict) and all(isinstance(v, dict) for v in d.values()))
+
+
 def _one_app(finding_id: str, app: str | None) -> Path:
     """Folder riwayat satu-satunya app yang memuat ID itu (disaring `app` bila diberikan)."""
-    apps = sorted({p.parent.parent for p in history_dir().glob("*/*/last.json")
-                   if (e := _entry(p)) and finding_id in _seen(e) and (not app or _matches(e, app))})
+    found = [(p.parent.parent, e) for p in history_dir().glob("*/*/last.json")
+             if (e := _entry(p)) and finding_id in _seen(e)]
+    apps = sorted({folder for folder, _ in (_match_apps(found, app) if app else found)})
     if not apps:
         where = f" app '{app}'" if app else " mana pun"
         raise ValueError(f"{finding_id} tidak ada di riwayat scan{where} (cek ID di /flutterscan-status <app>)")
@@ -260,7 +303,7 @@ def html_block(diff: dict | None) -> str:
     def items(fs: list[dict]) -> str:
         return "".join(f'<li>{esc(f["title"])} ({esc(f["severity"])}, {esc(f["id"])})</li>' for f in fs)
 
-    parts = [f'<div class="notice"><b>Dibanding scan sebelumnya ({when}).</b>'
+    parts = [f'<div class="notice"><b>Dibanding scan sebelumnya ({when}).</b> '
              f'{len(diff["new"])} baru, {len(diff["fixed"])} beres, {len(diff["still"])} masih ada.']
     if diff["new"]:
         parts.append(f"<br>Baru:<ul>{items(diff['new'])}</ul>")
@@ -362,23 +405,61 @@ def _selfcheck_robust(app: Path, a: dict, c: dict) -> None:
     assert _entry(app / "apk" / "last.json") and not (app / "apk" / "last.json.tmp").exists()
     (app / "apk" / "last.json").write_text('{"app": "x"}', encoding="utf-8")
     assert status_lines("testbed") == ["testbed: belum di-scan"], "kunci hilang -> lewati, bukan KeyError"
+    good = json.loads(json.dumps(entry("apk", "com.x.testbed", "Testbed", 50, [a], "/r.html")))
+    for broken in ({**good, "time": "kemarin"}, {**good, "time": None}, {**good, "findings": [{"title": "t"}]}):
+        (app / "apk" / "last.json").write_text(json.dumps(broken), encoding="utf-8")
+        assert status_lines("testbed") == ["testbed: belum di-scan"], f"isi rusak dilewati, bukan crash: {broken}"
+    _selfcheck_review27(c)
+
+
+def _selfcheck_review27(c: dict) -> None:
+    """Review PR #27: nama app persis didahulukan, ID kembar tak bisa ditandai, --app di mana saja, spasi HTML."""
+    import contextlib
+    import io
+    for pkg in ("com.acme.todo", "com.acme.todo.staging"):
+        record(entry("apk", pkg, pkg, 80, [c], "/t.html"))
+    assert "di com.acme.todo\n" in mark("F-c", "aman di todo", app="com.acme.todo") + "\n", "nama persis menang"
+    _expect_error(mark, "F-c-2", "x", must="kembar")
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert main(["--cek", "F-c", "izin kamera untuk QR", "--app", "com.acme.todo.staging"]) == 0
+    saved = _load(history_dir() / "com.acme.todo.staging" / CHECKED_FILE)
+    assert saved["F-c"]["reason"] == "izin kamera untuk QR", "--app di akhir tak ikut masuk alasan"
+    assert "</b> 1 baru" in html_block({"previous": "2026-12-14T10:00", "new": [c], "fixed": [], "still": []})
+
+
+def _parse(argv: list[str]) -> argparse.Namespace:
+    """Opsi boleh di mana saja (`--app` sebelum atau sesudah alasan); `--app=x` juga dikenali."""
+    p = argparse.ArgumentParser(prog="history.py", description="Status riwayat scan flutterscan dan checklist temuan.")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--cek", metavar="ID", help="tandai temuan dicek aman (wajib alasan)")
+    g.add_argument("--batal-cek", metavar="ID", help="batalkan tanda dicek aman")
+    g.add_argument("--selfcheck", action="store_true")
+    p.add_argument("--app", help="nama app atau paket (wajib bila ID ada di beberapa app)")
+    p.add_argument("kata", nargs="*", help="alasan (untuk --cek) atau nama app (untuk status)")
+    a = p.parse_intermixed_args(argv)
+    if a.batal_cek and a.kata:
+        p.error("--batal-cek tidak memakai alasan")
+    if a.app and not (a.cek or a.batal_cek):
+        p.error("--app hanya untuk --cek / --batal-cek")
+    return a
+
+
+def main(argv: list[str]) -> int:
+    a = _parse(argv)
+    if a.selfcheck:
+        _selfcheck()
+        return 0
+    if a.cek or a.batal_cek:
+        try:
+            print(mark(a.cek or a.batal_cek, " ".join(a.kata) if a.cek else None, a.app))
+        except (ValueError, OSError) as err:
+            print(f"gagal: {err}", file=sys.stderr)
+            return 1
+        return 0
+    print("\n".join(status_lines(" ".join(a.kata) or None)))
+    return 0
 
 
 if __name__ == "__main__":
     utf8_console()
-    args = sys.argv[1:]
-    if args == ["--selfcheck"]:
-        _selfcheck()
-    elif args[:1] in (["--cek"], ["--batal-cek"]):
-        try:
-            cmd, rest, app_name = args[0], args[1:], None
-            if len(rest) >= 3 and rest[1] == "--app":   # --cek <ID> --app <nama> "<alasan>"
-                app_name, rest = rest[2], [rest[0], *rest[3:]]
-            if cmd == "--cek" and len(rest) < 2 or cmd == "--batal-cek" and len(rest) != 1:
-                raise ValueError('pakai: --cek <ID> [--app <nama app>] "<alasan aman>"  atau  '
-                                 '--batal-cek <ID> [--app <nama app>]')
-            print(mark(rest[0], " ".join(rest[1:]) if cmd == "--cek" else None, app_name))
-        except (ValueError, OSError) as err:
-            sys.exit(f"gagal: {err}")
-    else:
-        print("\n".join(status_lines(" ".join(args) or None)))
+    sys.exit(main(sys.argv[1:]))

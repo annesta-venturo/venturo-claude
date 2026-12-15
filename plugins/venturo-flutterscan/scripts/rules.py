@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from pathlib import Path
 
 from facts import LOOPBACK_HOSTS, WEBVIEW_PLUGINS
@@ -485,10 +486,15 @@ def apply_rules(facts: dict, re_facts: dict, secrets: list[dict], F: Findings) -
               impact="Tanpa batasan paket+SHA, key ini bisa dipakai orang lain dari app/skrip mereka sendiri — membebani kuota atau menyalahgunakan layanan Google atas nama proyek ini (bisa jadi biaya).",
               detail="\n".join(f"{k} = (ada, nilai diredaksi)" for k in facts.get("res_keys", [])),
               highlight=["google_api_key"])
+    # urutan gitleaks tak tetap: urutkan supaya ID temuan sama di setiap scan
+    secrets = sorted(secrets, key=lambda s: (s.get("File") or "", s.get("StartLine") or 0, s.get("RuleID") or ""))
+    per_file = Counter((s.get("RuleID", "secret"), s.get("File", "")) for s in secrets)
     for s in secrets:
         rule = s.get("RuleID", "secret")
         fpath = s.get("File", "")
         fname = Path(fpath).name
+        twin = per_file[(rule, fpath)] > 1   # beberapa secret aturan sama di satu file: bedakan barisnya
+        where = f"{fpath}:{s.get('StartLine', '?')}" if twin else fpath
         det = (f"RuleID : {rule}\nFile   : {fpath}\nLine   : {s.get('StartLine', '?')}\n"
                f"Desc   : {s.get('Description', '')}\nMatch  : {s.get('Match', '(redacted)')}")
         # peredam FP: verification.properties bawaan sentry-android = token build SDK, bukan secret klien
@@ -502,9 +508,9 @@ def apply_rules(facts: dict, re_facts: dict, secrets: list[dict], F: Findings) -
                   detail=det, highlight=[fname])
             continue
         F.add("gitleaks", "medium", "suspected", "MSTG-STORAGE-1", f"Kemungkinan secret tertanam ({rule})",
-              fname, f"gitleaks: {rule} (nilai diredaksi)",
+              where, f"gitleaks: {rule} (nilai diredaksi)",
               "Verifikasi; pindahkan secret ke backend / build-time config.", cwe="CWE-798", tags=["secret"],
-              cvss="GENERIC_SECRET",
+              cvss="GENERIC_SECRET", keep_line=twin,
               why=(f"Severity medium (suspected): gitleaks mencocokkan pola '{rule}' di file APK. "
                       "Bukan high: pola ini sering cocok dengan token publik (client id, key Firebase), perlu dilihat manusia. "
                       "Bukan low: kalau ternyata rahasia sungguhan, siapa pun yang punya APK bisa mengambilnya."),

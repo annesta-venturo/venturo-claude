@@ -12,7 +12,7 @@ Aturan gabung:
 """
 from __future__ import annotations
 
-from history import stable_id, unique_id
+from history import assign_ids, stable_id, unique_id
 
 SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 ORIGIN_ORDER = {"keduanya": 0, "apk": 1, "source": 2}
@@ -39,7 +39,7 @@ def secret_items(rep: dict) -> list[dict]:
             g["now"] = g["now"] or where == "now"
             if where == "history" and s.get("Commit"):
                 g["commits"].add(s["Commit"][:7])
-    out, taken = [], set()
+    out = []
     for (rule, path, line), g in sorted(groups.items(), key=lambda kv: (
             SEV_ORDER.get(kv[1]["s"]["severity"], 9), kv[0][1] or "", kv[0][2] or 0)):
         s = g["s"]
@@ -47,7 +47,7 @@ def secret_items(rep: dict) -> list[dict]:
         if g["commits"]:
             where += f"; tercatat di {len(g['commits'])} commit ({', '.join(sorted(g['commits'])[:5])})"
         out.append({
-            "id": unique_id(stable_id("S", rule, f"{path}:{line}", s.get("Name")), taken), "severity": s["severity"], "confidence": "suspected", "category": "MSTG-STORAGE-1",
+            "id": None, "severity": s["severity"], "confidence": "suspected", "category": "MSTG-STORAGE-1",
             "cwe": "CWE-798", "source": "gitleaks", "kind": "secret",
             "title": f"Kemungkinan secret ({rule})" + (f": {s['Name']}" if s.get("Name") else ""),
             "location": f"{path}:{line}", "in_working_tree": g["now"], "commits": sorted(g["commits"]),
@@ -56,6 +56,8 @@ def secret_items(rep: dict) -> list[dict]:
             "remediation": FIX_SHIPPED if s["ships_in_apk"] else FIX_REPO,
             "cvss": {**s["cvss"], "band": s["severity"]},
         })
+    # ID tanpa nomor baris (baris bergeser != beres); secret kembar di satu file dibedakan barisnya
+    assign_ids(out, "S", lambda x: (x["category"], x["location"], x["title"]))
     return out
 
 
@@ -141,9 +143,11 @@ def merge(apk_rep: dict, src_rep: dict) -> dict:
         if gradle and (x.get("cvss") or {}).get("id") == "DEBUG_SIGNED":
             x["fix_in"] = f"{gradle} (signingConfigs.release)"
     merged.sort(key=lambda x: (SEV_ORDER.get(x["severity"], 9), ORIGIN_ORDER[x["origin"]], x["title"], x["location"]))
-    taken: set[str] = set()
-    for x in merged:   # ID tetap antar scan: kunci sama dengan pencocokan (kategori + lokasi + judul)
-        x["mid"] = unique_id(stable_id("M", x["category"], x["location"], x["title"]), taken)
+    # ID tetap antar scan: kunci sama dengan pencocokan (kategori + lokasi + judul). Di laporan gabungan
+    # `id` = M-ID (yang dicatat riwayat dan dipakai --cek); ID asal APK/source disimpan di `origin_id`.
+    assign_ids(merged, "M", lambda x: (x["category"], x["location"], x["title"]), field="mid")
+    for x in merged:
+        x["origin_id"], x["id"] = x.get("id"), x["mid"]
     app_id, pkg = cfg.get("application_id"), (apk_rep.get("target") or {}).get("package")
     return {
         "tool": "flutterscan", "schema": "0.2-combined",
@@ -223,7 +227,26 @@ def _selfcheck() -> None:
     m3 = merge({**apk, "findings": apk["findings"] + [dbg]}, {**src, "config": {**src["config"], "sdk": {"gradle": "android/app/build.gradle"}}})
     assert [x["fix_in"] for x in m3["merged"] if x["title"] == "Debug"] == ["android/app/build.gradle (signingConfigs.release)"]
     assert merge({**apk, "target": {**apk["target"], "package": "com.y"}}, src)["package_match"] is False
+    # laporan gabungan: `id` = M-ID (yang dicatat riwayat), ID asal tetap ada
+    assert all(x["id"] == x["mid"] for x in m["merged"]), "id gabungan harus sama dengan yang dicatat riwayat"
+    assert {x["origin_id"] for x in m["merged"] if x["origin"] == "apk"} <= {f["id"] for f in apk["findings"]}
+    _selfcheck_secret_ids()
     print("merge selfcheck OK")
+
+
+def _selfcheck_secret_ids() -> None:
+    """Review PR #27: secret kembar di satu file tak boleh mewarisi ID (dan tanda dicek aman) secret lain."""
+    def sec(line: int) -> dict:
+        return {"RuleID": "generic-api-key", "File": "lib/k.dart", "StartLine": line, "severity": "medium",
+                "ships_in_apk": True, "cvss": {"score": 5.3, "vector": "v", "basis": "b"}}
+
+    def ids(*lines: int) -> list[str]:
+        return [x["id"] for x in secret_items({"working_tree": [sec(n) for n in lines]})]
+    fake = ids(5)[0]
+    assert ids(9) == [fake], "satu secret, barisnya bergeser: ID sama (bukan beres + baru)"
+    both = ids(3, 5)
+    assert fake not in both and len(set(both)) == 2, "key asli ditambah di atas key palsu: tak ada yang mewarisi ID-nya"
+    assert ids(5, 3) == both, "urutan gitleaks tak mengubah ID"
 
 
 if __name__ == "__main__":

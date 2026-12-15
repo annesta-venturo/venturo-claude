@@ -54,6 +54,10 @@ atau paket yang sedang dibahas user), jangan memilih sendiri:
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/history.py" --cek <ID> --app <nama app> "<alasan>"
 ```
 
+Nama atau paket yang persis sama didahulukan (`com.acme.todo` tidak ikut memilih `com.acme.todo.staging`).
+ID berakhiran `-2`, `-3` adalah temuan kembar yang hanya dibedakan urutan, jadi tandanya bisa pindah ke
+temuan lain; perintah menolak menandainya. Sampaikan ke user bahwa temuan itu harus dibereskan, bukan diterima.
+
 Tanda ini disimpan di laptop ini saja (`dicek.json` di folder riwayat app), tidak di repo.
 
 Aturan saat menjelaskan hasil:

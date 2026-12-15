@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 import subprocess
 import sys
@@ -512,9 +513,12 @@ def run_gitleaks(apk_path: str, gitleaks_bin: str) -> list[dict]:
                             "-f", "json", "-r", str(out), "--redact", "--exit-code", "0"],
                            capture_output=True, timeout=180)
             try:
-                return json.loads(out.read_text())
+                found = json.loads(out.read_text())
             except (OSError, ValueError) as e:
                 raise GitleaksSkipped(f"laporan gitleaks tak terbaca ({type(e).__name__})") from e
+            # path di dalam APK (assets/flutter_assets/.env), bukan folder sementara acak:
+            # dev/.env dan prod/.env tetap dua temuan, dan lokasi sama di setiap scan
+            return [{**s, "File": os.path.relpath(s.get("File") or "", d)} for s in found]
     except ValueError as e:   # dari _check_unpack_size
         raise GitleaksSkipped(str(e)) from e
     except subprocess.TimeoutExpired as e:

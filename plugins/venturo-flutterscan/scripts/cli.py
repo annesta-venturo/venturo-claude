@@ -123,7 +123,8 @@ def report_path(apk: Path, out_dir: Path, fmt: str) -> Path:
 
 def remember(kind: str, report: dict, items: list[dict], app: str | None, name: str | None,
              where: Path | str) -> dict:
-    """Catat scan di riwayat lokal (~/.venturo, bukan repo) + pasang perbandingannya di report["history"]."""
+    """Catat scan di riwayat lokal (~/.venturo, bukan repo) + pasang perbandingannya di report["previous_scan"].
+    Bukan report["history"]: key itu milik secret riwayat git di laporan source."""
     import history
     report["previous_scan"] = history.record(history.entry(
         kind, app or name or "app", name, (report.get("summary") or {}).get("score"), items, str(where)))
@@ -396,7 +397,7 @@ def run_combined(apk_report: dict, apk: Path, repo: Path, a: argparse.Namespace)
     comb["version"] = source_scan.version_check(repo, (apk_report.get("target") or {}).get("version_name"))
     fmt = a.format or SOURCE_DEFAULT_FORMAT
     out_dir = Path(a.out_dir).expanduser() if a.out_dir else apk.parent
-    remember("gabungan", comb, [{**x, "id": x["mid"]} for x in comb["merged"]],
+    remember("gabungan", comb, comb["merged"],
              comb["package"] or comb["application_id"], (apk_report.get("target") or {}).get("app_name"),
              "(stdout)" if a.stdout else out_dir / (f"laporan-{_slug(comb)}-gabungan.html" if fmt in ("html", "both")
                                                     else f"combined-{apk.stem}.json"))
