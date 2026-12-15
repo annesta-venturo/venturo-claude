@@ -97,6 +97,7 @@ Dengan nama app, status juga menampilkan checklist tiap temuan: `[ ] belum`, `[v
 sudah diperiksa orang dan dinyatakan aman, dengan alasannya), `[x] beres` (hilang di scan terakhir, tetap tercatat
 walau di-scan ulang). Minta Claude menandai temuan yang sudah kamu cek, atau langsung:
 `python3 scripts/history.py --cek F-3a9c1e "izin kamera hanya untuk scan QR"` (`--batal-cek` untuk membatalkan).
+Tanda berlaku untuk satu app; kalau ID yang sama ada di beberapa app, tambahkan `--app <nama app>`.
 Tanda ini hanya mengubah checklist, bukan skor atau laporan.
 `belum di-scan` berarti tidak ada data, bukan aman; hasil lebih dari 7 hari ditandai sudah lama.
 

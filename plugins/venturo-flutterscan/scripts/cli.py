@@ -455,7 +455,7 @@ def run_source(repo: Path, a: argparse.Namespace) -> int:
     cfg = rep.get("config") or {}
     remember("source", rep, merge.secret_items(rep) + (cfg.get("findings") or []) + merge.library_items(rep.get("libraries") or {}),
              cfg.get("application_id") or Path(rep["repo"]).name, cfg.get("app_label"),
-             "(stdout)" if a.stdout else stem.with_suffix(".html" if fmt in ("html", "both") else ".json"))
+             "(stdout)" if a.stdout else stem.parent / (stem.name + (".html" if fmt in ("html", "both") else ".json")))
     html = render_source.render_source(rep) if fmt in ("html", "both") else None
     write_report(rep, html, stem, fmt, a.stdout)
     if not a.quiet:

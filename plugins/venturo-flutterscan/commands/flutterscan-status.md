@@ -46,6 +46,14 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/history.py" --cek <ID> "<alasan>"
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/history.py" --batal-cek <ID>
 ```
 
+Tanda berlaku untuk satu app saja. Temuan umum (mis. allowBackup) punya ID yang sama di banyak app; kalau
+ID itu ada di beberapa app, perintah menolak dan minta app dipilih. Tambahkan `--app <nama app>` (nama
+atau paket yang sedang dibahas user), jangan memilih sendiri:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/history.py" --cek <ID> --app <nama app> "<alasan>"
+```
+
 Tanda ini disimpan di laptop ini saja (`dicek.json` di folder riwayat app), tidak di repo.
 
 Aturan saat menjelaskan hasil:
