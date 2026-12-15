@@ -169,10 +169,62 @@ class DeviceParsing(unittest.TestCase):
     def test_crash_and_monkey(self):
         log = ("E/AndroidRuntime: FATAL EXCEPTION: main\nE/AndroidRuntime: Process: a.b, PID: 1\n"
                "E/ActivityManager: ANR in a.b\nI/flutter: [ERROR] Unhandled Exception: x\nI/Other: ok\n")
-        self.assertEqual(len(device.filter_crash(log, "a.b")), 4)
+        self.assertEqual(len(common.filter_crash(log, "a.b")), 4)
         self.assertEqual(destruct.monkey_problems("// CRASH: a.b\n:Sending x\n"), ["// CRASH: a.b"])
         dump = "  android.permission.CAMERA: granted=true\n  android.permission.CAMERA: granted=true\n"
         self.assertEqual(destruct.granted_permissions(dump), ["android.permission.CAMERA"])
+
+
+LOG_CRASH = ("12-15 08:00:01.000 E/AndroidRuntime( 9): FATAL EXCEPTION: main\n"
+             "12-15 08:00:01.000 E/AndroidRuntime( 9): Process: a.b, PID: 9\n")
+
+
+def sesi_crash(tmp, logcat):
+    sesi = common.Sesi.__new__(common.Sesi)
+    sesi.dir, sesi.data = Path(tmp), {"package": "a.b"}
+    (sesi.dir / "session.json").write_text("{}")
+    sesi.mask = lambda t: t
+    dev = mock.Mock()
+    dev.crash_lines.side_effect = lambda pkg: common.filter_crash(logcat[0], pkg)
+    dev.is_running.return_value = True
+    return sesi, dev
+
+
+class CrashOtomatis(unittest.TestCase):
+    def test_crash_app_lain_tidak_ikut(self):
+        log = ("E/AndroidRuntime: FATAL EXCEPTION: main\nE/AndroidRuntime: Process: com.lain, PID: 3\n"
+               "E/AndroidRuntime: FATAL EXCEPTION: main\nE/AndroidRuntime: Process: a.bc, PID: 4\n")
+        self.assertEqual(common.filter_crash(log, "a.b"), [])
+
+    def test_crash_baru_sekali_lalu_diam(self):
+        logcat = [LOG_CRASH]
+        with tempfile.TemporaryDirectory() as tmp:
+            sesi, dev = sesi_crash(tmp, logcat)
+            note = sesi.alive_note(dev)
+            self.assertIn("CRASH TERDETEKSI", note)
+            self.assertIn("Process: a.b", (sesi.dir / common.CRASH_FILE).read_text("utf-8"))
+            self.assertEqual(sesi.alive_note(dev), "app hidup")  # crash yang sama tidak diulang
+            logcat[0] += "12-15 08:00:09.000 I/flutter ( 9): RenderFlex overflowed by 3 pixels\n"
+            self.assertEqual(sesi.alive_note(dev), "app hidup")  # overflow layout bukan crash
+            logcat[0] += "12-15 08:00:10.000 E/ActivityManager( 1): ANR in a.b\n"
+            self.assertIn("ANR in a.b", sesi.alive_note(dev))
+
+    def test_kill_disengaja_tidak_memicu(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sesi, dev = sesi_crash(tmp, [LOG_CRASH])
+            self.assertEqual(sesi.alive_note(dev, abaikan_crash=True), "app hidup")
+            self.assertEqual(sesi.alive_note(dev), "app hidup")  # penanda sudah maju
+            self.assertFalse((sesi.dir / common.CRASH_FILE).exists())
+        self.assertEqual(destruct.SENGAJA_MATI, ("kill", "deny-permissions"))
+
+    def test_samarkan_rahasia(self):
+        teks = ('Authorization: Bearer abc.def-123 token=xyz789 {"password":"Rahasia1"} '
+                "jwt eyJhbGciOi.eyJzdWIi.c2lnbmF0dXJl selesai")
+        hasil = common.samarkan_rahasia(teks)
+        for bocor in ("abc.def-123", "xyz789", "Rahasia1", "eyJhbGciOi"):
+            self.assertNotIn(bocor, hasil)
+        self.assertIn("Bearer ***", hasil)
+        self.assertTrue(hasil.endswith("selesai"))
 
 
 class TapRekam(unittest.TestCase):

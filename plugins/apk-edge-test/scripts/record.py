@@ -5,7 +5,7 @@
   record.py case <kategori> pass|fail|blocked "<judul>" --langkah "1" --langkah "2" --expected E --actual A
                  [--layar L] [--catatan ..] [--temuan T-01]
   record.py temuan --kategori K --judul J --tingkat high|medium|low|info --layar L
-                   --langkah "1" --langkah "2" --expected E --actual A [--shot path]
+                   --langkah "1" --langkah "2" --expected E --actual A [--shot path] [--logcat]
   record.py selesai <kategori> "<ringkasan 1-3 kalimat>"
   record.py kesimpulan "<1-2 kalimat untuk pembuka laporan>" [--alasan "<kenapa case tidak bisa diuji>"]
                        [--catatan "<catatan kaki>"]
@@ -15,7 +15,8 @@ import re
 import time
 from pathlib import Path
 
-from common import DETIK_PER_MENIT, LIMIT_MENIT, PNG_MAGIC, Gagal, Sesi, main, now_wib
+from common import (CRASH_FILE, CRASH_MAKS_BARIS, DETIK_PER_MENIT, LIMIT_MENIT, PNG_MAGIC, Gagal, Sesi, main, now_wib,
+                    samarkan_rahasia)
 
 RE_KODE_TEMUAN = re.compile(r"T-\d{2,}")
 KATEGORI = ["edge-input", "edge-interaksi", "edge-jaringan", "edge-navigasi",
@@ -105,6 +106,20 @@ def is_png(path):
         return False
 
 
+def potongan_logcat(sesi):
+    """Bukti logcat temuan: potongan dari peringatan CRASH TERDETEKSI terakhir (sekali pakai), atau baris crash
+    terakhir di logcat HP. Maks CRASH_MAKS_BARIS baris, password/token disamarkan."""
+    path = sesi.dir / CRASH_FILE
+    if path.exists():
+        teks = path.read_text("utf-8")
+        path.unlink()
+        return teks
+    lines = sesi.device().crash_lines(sesi.pkg)[-CRASH_MAKS_BARIS:]
+    if not lines:
+        raise Gagal("--logcat: tidak ada baris crash/ANR/error Flutter di logcat HP")
+    return sesi.mask(samarkan_rahasia("\n".join(lines)))
+
+
 def cmd_temuan(sesi, a):
     check_kategori(a.kategori)
     n = len(sesi.read_jsonl("findings.jsonl")) + 1
@@ -117,6 +132,8 @@ def cmd_temuan(sesi, a):
     rec = {"kode": f"T-{n:02d}", "kategori": a.kategori, "judul": a.judul, "tingkat": a.tingkat,
            "layar": a.layar, "langkah": a.langkah, "expected": a.expected, "actual": a.actual,
            "screenshot": str(Path(shot).resolve()), "waktu": now_wib().isoformat(timespec="seconds")}
+    if a.logcat:
+        rec["logcat"] = potongan_logcat(sesi)
     rec["langkah"] = [sesi.mask(s) for s in rec["langkah"]]
     sesi.append_jsonl("findings.jsonl", {k: sesi.mask(v) if isinstance(v, str) else v for k, v in rec.items()})
     sesi.log(f"temuan {rec['kode']} [{a.tingkat}] {a.judul}")
@@ -171,6 +188,7 @@ def build_parser():
     s.add_argument("--tingkat", required=True, choices=["high", "medium", "low", "info"])
     s.add_argument("--langkah", action="append", required=True)
     s.add_argument("--shot")
+    s.add_argument("--logcat", action="store_true", help="lampirkan potongan logcat crash (maks 30 baris, tersamar)")
     s.set_defaults(fn=cmd_temuan)
     s = sub.add_parser("selesai")
     s.add_argument("kategori")

@@ -36,6 +36,24 @@ class Report(unittest.TestCase):
         self.assertIn("T-01", html)
         self.assertNotIn("Rahasia123", html)
 
+    def test_logcat_terlipat_di_html_terbuka_di_pdf(self):
+        blok = report.logcat_html("E/x: <FATAL>\nE/y: Process: a.b")
+        self.assertIn('<details class="log"><summary>Potongan logcat (2 baris)', blok)
+        self.assertIn("&lt;FATAL&gt;", blok)
+        self.assertIn('<details class="log" open>', report.html_cetak(blok))
+        self.assertEqual(report.logcat_html(""), "")
+
+    def test_temuan_logcat_dari_peringatan_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sesi = common.Sesi.__new__(common.Sesi)
+            sesi.dir, sesi.data = Path(tmp), {"package": "a.b"}
+            (sesi.dir / common.CRASH_FILE).write_text("E/x: FATAL EXCEPTION", "utf-8")
+            self.assertEqual(record.potongan_logcat(sesi), "E/x: FATAL EXCEPTION")
+            self.assertFalse((sesi.dir / common.CRASH_FILE).exists())  # sekali pakai
+            sesi.device = mock.Mock(return_value=mock.Mock(crash_lines=mock.Mock(return_value=[])))
+            with self.assertRaises(common.Gagal):
+                record.potongan_logcat(sesi)
+
     def test_css_dan_gambar_aman(self):
         self.assertEqual(report.css_text('A"b\'c\\d</style>'), "Abcd/style")
         with tempfile.TemporaryDirectory() as tmp:

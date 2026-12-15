@@ -14,7 +14,8 @@ Pemakaian (dari folder kerja user; laporan ke ./hasil/, data kerja ke ~/.apk-edg
   device.py hapus-teks | back | buka
   device.py reset                       akhir sesi: setelan HP dan izin app dikembalikan seperti sebelum setup
   device.py swipe up|down|left|right | swipe <x1> <y1> <x2> <y2>
-  device.py crash [--clear]             baris crash/ANR/error Flutter sejak clear terakhir
+  device.py crash [--clear]             baris crash/ANR/error Flutter sejak clear terakhir (crash baru juga
+                                        otomatis dicek setelah tiap aksi: CRASH TERDETEKSI)
 """
 import argparse
 import base64
@@ -31,8 +32,9 @@ from pathlib import Path
 
 from akun import samar
 import regresi
-from common import (HASIL_DIR, PNG_MAGIC, SESI_DIR, Device, Gagal, Sesi, aapt_path, has_control, hp_asli_path, main,
-                    now_wib, parse_badging, pick_device, pointer_path, run, slug, to_int, untypeable)
+from common import (CRASH_MAKS_BARIS, HASIL_DIR, PNG_MAGIC, SESI_DIR, Device, Gagal, Sesi, aapt_path, has_control,
+                    hp_asli_path, main, now_wib, parse_badging, pick_device, pointer_path, run, samarkan_rahasia, slug,
+                    to_int, untypeable)
 
 LAUNCH_WAIT = 5  # detik tunggu app selesai membuka layar pertama
 CLEAR_KEYS = 500  # jumlah DEL pengosong field di Android < 13 (tanpa `input keycombination`)
@@ -154,6 +156,8 @@ def pasang_dan_buka(dev, sesi, apk, hapus_lama):
     dev.reset_state()
     install(dev, apk, sesi.pkg, hapus_lama)
     dev.run("logcat", "-c", check=False)
+    sesi.data.pop("crash_sampai", None)  # logcat baru dikosongkan: penanda cek crash mulai dari awal
+    sesi.save()
     dev.launch(sesi.pkg, sesi.data["activity"])
     dev.wait(LAUNCH_WAIT)
     simpan_ukuran_layar(sesi, dev.screenshot(sesi.shot_path("000-buka")))
@@ -505,32 +509,13 @@ def cmd_reset(_):
     print(f"OK HP direset: setelan sebelum sesi dikembalikan, {perms} izin app diberikan lagi")
 
 
-def filter_crash(logcat, pkg, limit=30):
-    """Baris crash/ANR milik pkg dan error Flutter dari output logcat."""
-    out, fatal = [], False
-    flutter = re.compile(r"Unhandled Exception|EXCEPTION CAUGHT BY|overflowed by")
-    for line in logcat.splitlines():
-        if "FATAL EXCEPTION" in line:
-            fatal = True
-            out.append(line)
-        elif fatal and f"Process: {pkg}" in line:
-            out.append(line)
-            fatal = False
-        elif f"ANR in {pkg}" in line or ("flutter" in line and flutter.search(line)):
-            out.append(line)
-        if len(out) >= limit:
-            break
-    return out
-
-
 def cmd_crash(a):
     sesi = Sesi.aktif()
     dev = sesi.device()
-    raw = dev.run("logcat", "-d", "-v", "time", "-b", "crash", "-b", "main", "-b", "system")
-    lines = filter_crash(raw.decode("utf-8", "replace"), sesi.pkg)
+    lines = dev.crash_lines(sesi.pkg)[-CRASH_MAKS_BARIS:]
     if a.clear:
         dev.run("logcat", "-c", check=False)
-    print(sesi.mask("\n".join(lines)) if lines else "Tidak ada crash/ANR/error Flutter di logcat.")
+    print(sesi.mask(samarkan_rahasia("\n".join(lines))) if lines else "Tidak ada crash/ANR/error Flutter di logcat.")
 
 
 def cmd_cek(_):

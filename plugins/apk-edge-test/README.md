@@ -102,6 +102,8 @@ hasil/
   Laporan-Pengujian-NJS-QC-v1.0.7-Staging-2026-12-10.html
 ```
 
+Crash, ANR, dan Unhandled Exception Flutter dicek otomatis setelah tiap aksi di HP (kecuali saat app sengaja dimatikan); temuan crash memuat potongan logcat (maks 30 baris, password/token disamarkan) yang bisa dilipat di HTML dan tercetak di PDF.
+
 Isi laporan: kalimat kesimpulan, matriks hasil test case per kategori (Aman / Bermasalah / Tidak bisa diuji), info sesi, temuan app (T) dan audit keamanan (S) digabung urut tingkat dengan screenshot, lalu semua test case per kategori (ringkasan agen AI, langkah, seharusnya dan yang terjadi, hasil). Baris test case bermasalah tertaut ke kartu temuannya. Bila ada sesi sebelumnya untuk package yang sama (versi/HP/lingkungan boleh beda), laporan menambah bagian "Dibanding pengujian sebelumnya": tiap temuan diberi status Masih ada, Baru, Sudah diperbaiki, atau Tidak diuji ulang. HTML berdiri sendiri (screenshot tertanam), bisa dibuka di browser mana pun.
 
 Data kerja Claude (log aksi, temuan mentah `findings.jsonl`/`cases.jsonl`/`audit.json`, screenshot) disimpan terpisah di `~/.apk-edge-test/sesi/<package>-v<versi>-<staging|production>-<tanggal>/`, tidak perlu dibuka kecuali untuk debugging.

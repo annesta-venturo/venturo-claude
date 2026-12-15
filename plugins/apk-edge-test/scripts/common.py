@@ -24,6 +24,15 @@ LIMIT_MENIT = 15  # batas waktu per kategori edge case
 DETIK_PER_MENIT = 60
 WIB = datetime.timezone(datetime.timedelta(hours=7))
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+CRASH_GREP = "FATAL EXCEPTION|Process: |ANR in |flutter"  # disaring di HP: yang dikirim lewat USB sedikit
+RE_FLUTTER_ERROR = re.compile(r"Unhandled Exception|EXCEPTION CAUGHT BY|overflowed by")
+RE_CRASH_BERAT = re.compile(r"FATAL EXCEPTION|ANR in |Unhandled Exception")  # yang memicu CRASH TERDETEKSI
+LOGCAT_WAKTU = slice(0, len("12-15 08:04:01.123"))  # awal baris `logcat -v time`
+CRASH_MAKS_BARIS = 30
+CRASH_FILE = "crash-terakhir.txt"  # potongan logcat crash terakhir, dipakai `record.py temuan --logcat`
+RE_JWT = re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]+")
+RE_BEARER = re.compile(r"(?i)(bearer\s+)[\w.~+/=-]+")
+RE_KUNCI_RAHASIA = re.compile(r"(?i)((?:password|passwd|pwd|token|secret|api[_-]?key)[\"']?\s*[:=]\s*[\"']?)[^\s\"',}&]+")
 
 
 class Gagal(Exception):
@@ -155,6 +164,11 @@ class Device:
         Path(dst).write_bytes(png)
         return png
 
+    def crash_lines(self, pkg):
+        """Baris crash/ANR/error Flutter milik pkg di logcat (`; true`: grep tanpa hasil bukan error)."""
+        out = self.shell(f"logcat -d -v time -b crash -b system -b main | grep -E {shlex.quote(CRASH_GREP)}; true")
+        return filter_crash(out, pkg)
+
     def is_running(self, pkg):
         # `|| true`: app tidak jalan = exit 0 dengan output kosong; adb putus tetap jadi GAGAL (bukan "app mati")
         return bool(self.shell(f"pidof {shlex.quote(pkg)} || true"))
@@ -204,6 +218,28 @@ class Device:
     def restore_settings(self, orig):
         # `; true`: perintah setelan yang tidak ada di Android lama tidak menggagalkan, adb putus tetap GAGAL
         self.shell(restore_cmd(orig) + "; true")
+
+
+def filter_crash(logcat, pkg):
+    """Baris crash/ANR milik pkg dan error Flutter. Baris FATAL EXCEPTION ditahan sampai baris Process
+    berikutnya: crash app lain tidak ikut."""
+    out, fatal = [], ""
+    for line in logcat.splitlines():
+        if "FATAL EXCEPTION" in line:
+            fatal = line
+        elif fatal and "Process: " in line:
+            out += [fatal, line] if f"Process: {pkg}," in line + "," else []
+            fatal = ""
+        elif f"ANR in {pkg}" in line or ("flutter" in line and RE_FLUTTER_ERROR.search(line)):
+            out.append(line)
+    return out
+
+
+def samarkan_rahasia(text):
+    """Token JWT/Bearer dan nilai password/token/secret di potongan logcat diganti ***."""
+    text = RE_JWT.sub("***", text)
+    text = RE_BEARER.sub(r"\1***", text)
+    return RE_KUNCI_RAHASIA.sub(r"\1***", text)
 
 
 # (namespace, key) setelan HP yang diubah skrip apk-edge-test
@@ -425,5 +461,25 @@ class Sesi:
             return []
         return [json.loads(l) for l in path.read_text("utf-8").splitlines() if l.strip()]
 
-    def alive_note(self, dev):
-        return "app hidup" if dev.is_running(self.pkg) else "APP TIDAK BERJALAN"
+    def crash_baru(self, dev, abaikan=False):
+        """Potongan logcat crash/ANR/Unhandled Exception sejak cek terakhir (penanda waktu di session.json), atau ''.
+        abaikan=True (app sengaja dimatikan: kill, deny-permissions): penanda maju tanpa peringatan."""
+        sampai = self.data.get("crash_sampai", "")
+        baru = [l for l in dev.crash_lines(self.pkg) if l[LOGCAT_WAKTU] > sampai]
+        if not baru:
+            return ""
+        self.data["crash_sampai"] = max(l[LOGCAT_WAKTU] for l in baru)
+        self.save()
+        if abaikan or not any(RE_CRASH_BERAT.search(l) for l in baru):
+            return ""
+        teks = self.mask(samarkan_rahasia("\n".join(baru[-CRASH_MAKS_BARIS:])))
+        (self.dir / CRASH_FILE).write_text(teks, "utf-8")
+        return teks
+
+    def alive_note(self, dev, abaikan_crash=False):
+        """Status app setelah aksi + peringatan crash baru di logcat (tanpa perintah `crash` terpisah)."""
+        note = "app hidup" if dev.is_running(self.pkg) else "APP TIDAK BERJALAN"
+        crash = self.crash_baru(dev, abaikan_crash)
+        if crash:
+            note += f"\nCRASH TERDETEKSI (catat temuan high dengan --logcat):\n{crash}"
+        return note

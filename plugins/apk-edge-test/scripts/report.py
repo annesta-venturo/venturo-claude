@@ -236,11 +236,24 @@ def regresi_section(reg):
 
 # ---------- Temuan ----------
 
+def logcat_html(teks):
+    """Potongan logcat temuan (record.py temuan --logcat): bisa dilipat di HTML, dicetak terbuka di PDF."""
+    if not teks:
+        return ""
+    n = len(teks.splitlines())
+    return f'<details class="log"><summary>Potongan logcat ({n} baris)</summary><pre>{e(teks)}</pre></details>'
+
+
+def html_cetak(html):
+    """Versi HTML untuk PDF: blok logcat yang terlipat dibuka agar isinya ikut tercetak."""
+    return html.replace('<details class="log">', '<details class="log" open>')
+
+
 def item_app(f, shots_dir, tc_links):
     tcs = tc_links.get(f["kode"], [])
     tclink = ('<p class="tclink">Test case: ' + ", ".join(f'<a href="#{anchor(t)}">{e(t)}</a>' for t in tcs) + "</p>") if tcs else ""
     kolom = pair(("Seharusnya", f["expected"]), ("Yang terjadi", f["actual"]), (EXP_CLASS, ACT_CLASS))
-    body = f"<h4>Langkah</h4>{steps_html(f['langkah'])}{kolom}{tclink}"
+    body = f"<h4>Langkah</h4>{steps_html(f['langkah'])}{kolom}{logcat_html(f.get('logcat'))}{tclink}"
     src = f"{KATEGORI_LABEL.get(f['kategori'], f['kategori'])} di layar {f['layar']}"
     return {"kode": f["kode"], "sev": f["tingkat"], "src": src, "judul": f["judul"], "status": STATUS_T, "body": body,
             "shot": img_data(f.get("screenshot"), shots_dir)}
@@ -359,10 +372,13 @@ def browser():
     return next((c for c in cands if c and Path(c).is_file()), None)
 
 
-def print_pdf(exe, html_path, pdf_path):
+def print_pdf(exe, html, html_path, pdf_path):
+    """Cetak html (versi cetak, file sementara) ke pdf_path; html_path = HTML laporan untuk pesan gagal."""
     profile = tempfile.mkdtemp(prefix="apk-edge-pdf-")
+    cetak = Path(profile) / "cetak.html"
+    cetak.write_text(html_cetak(html), "utf-8")
     cmd = [exe, "--headless", "--disable-gpu", "--no-pdf-header-footer", f"--user-data-dir={profile}",
-           f"--print-to-pdf={pdf_path}", html_path.resolve().as_uri()]
+           f"--print-to-pdf={pdf_path}", cetak.as_uri()]
     try:
         subprocess.run(cmd, capture_output=True, timeout=PDF_TIMEOUT)
     except subprocess.TimeoutExpired:
@@ -399,7 +415,7 @@ def cli(argv):
         print("Edge/Chrome tidak ditemukan: PDF dilewati, HTML tetap tersimpan.")
         return
     pdf_path.unlink(missing_ok=True)
-    print_pdf(exe, html_path, pdf_path)
+    print_pdf(exe, html, html_path, pdf_path)
     sesi.log("laporan PDF dibuat")
     print(f"PDF: {pdf_path}")
 
