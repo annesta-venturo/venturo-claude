@@ -62,13 +62,19 @@ def pubspec_assets(repo: Path) -> list[str]:
             in_flutter, in_assets = line.strip() == "flutter:", False
         elif in_flutter and line.strip() == "assets:":
             in_assets, assets_indent, item_indent = True, indent, None
-        elif in_assets and indent <= assets_indent:
-            in_assets = False
+        elif in_assets and (indent < assets_indent or (indent == assets_indent and not line.strip().startswith("-"))):
+            in_assets = False   # YAML boleh menulis `- item` sejajar dengan `assets:`; kunci lain sejajar = selesai
         elif in_assets and line.strip().startswith("-") and indent == (item_indent or indent):
-            # entri string (`- assets/`) atau map (`- path: assets/` + `flavors:`); kunci bersarang dilewati
+            # entri string (`- assets/`), map (`- path: assets/` + `flavors:`), atau flow map
+            # (`- {path: assets/, flavors: [prod]}`); kunci bersarang dilewati
             item_indent = indent
             entry = line.strip()[1:].strip()
-            if entry.startswith("path:"):
+            if entry.startswith("{"):
+                m = re.search(r"(?:^\{|,)\s*path\s*:\s*([^,}]+)", entry)
+                if not m:
+                    continue
+                entry = m.group(1).strip()
+            elif entry.startswith("path:"):
                 entry = entry[len("path:"):].strip()
             elif ":" in entry:   # kunci map lain di baris pertama (mis. `- flavors:`): bukan path
                 continue
@@ -278,6 +284,10 @@ def _selfcheck(gitleaks: Path | None) -> None:
         (repo / "pubspec.yaml").write_text(   # bentuk map (Flutter 3.19+): path + flavors
             "name: x\nflutter:\n  assets:\n    - path: assets/config/\n      flavors:\n        - prod\n"
             "    - flavors:\n        - dev\n      path: assets/dev/\n    - assets/img/\n")
+        assert pubspec_assets(repo) == ["assets/config/", "assets/dev/", "assets/img/"], pubspec_assets(repo)
+        (repo / "pubspec.yaml").write_text(   # cek ulang PR #25 (e): flow map + daftar sejajar `assets:`
+            "name: x\nflutter:\n  assets:\n  - {path: assets/config/, flavors: [prod]}\n  - {flavors: [dev], path: assets/dev/}\n"
+            "  - {flavors: [x]}\n  - assets/img/\n  fonts:\n  - family: F\n")
         assert pubspec_assets(repo) == ["assets/config/", "assets/dev/", "assets/img/"], pubspec_assets(repo)
         (repo / "pubspec.yaml").write_text(
             "name: x\nflutter:\n  uses-material-design: true\n  assets:\n    - .env\n    - assets/\n")

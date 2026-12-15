@@ -202,7 +202,9 @@ def _selfcheck() -> None:
         (app / "android/app/build.gradle.kts").write_text("android {\n  minSdk = 24\n  targetSdk = 35\n}\n")
         rep = scan(app)
         by = {x["title"]: x for x in rep["findings"]}
-        assert by["Lalu lintas HTTP polos diizinkan (bisa disadap)"]["cvss"]["score"] == 7.6, by.keys()
+        assert by["network_security_config mengizinkan HTTP polos"]["cvss"]["score"] == 7.6, by.keys()
+        # minSdk>=24: manifest diabaikan saat NSC ada, jadi tak ada temuan manifest dobel
+        assert "Lalu lintas HTTP polos diizinkan (bisa disadap)" not in by, by.keys()
         # NSC tanpa atribut cleartext + targetSdk>=28 + minSdk>=24: usesCleartextTraffic=true diabaikan Android
         nsc_file = app / "android/app/src/main/res/xml/nsc.xml"
         nsc_file.write_text(nsc_file.read_text().replace(' cleartextTrafficPermitted="true"', ""))

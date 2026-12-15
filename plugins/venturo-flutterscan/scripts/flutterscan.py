@@ -258,6 +258,31 @@ def _selfcheck() -> None:
     assert _ct(min_sdk=24, nsc={"found": False}) == (["high"], "absent"), "tanpa NSC manifest berlaku"
     assert _ct(min_sdk=24, cleartext_attr=None, target_sdk=26, nsc={"found": False}) == (["high"], "absent"), \
         "checklist tak boleh bilang Ada saat default targetSdk<28 mengizinkan"
+    # cek ulang PR #25 (b): NSC tanpa atribut + targetSdk<28 tetap celah walau manifest bilang false
+    assert _ct(min_sdk=24, target_sdk=27, nsc=loose, cleartext_attr="false") == (["high"], "absent"), \
+        "usesCleartextTraffic=false diabaikan saat NSC ada (Android 7+)"
+    # cek ulang PR #25 (d): NSC buka domain tertentu -> manifest true tak boleh jadi HIGH 'semua domain'
+    dom = nsc_facts('<network-security-config><base-config cleartextTrafficPermitted="false"/><domain-config '
+                    'cleartextTrafficPermitted="true"><domain>api.example.com</domain></domain-config>'
+                    '</network-security-config>')
+    def _ct_titles(**fx):
+        Fc = Findings(); apply_rules({"cleartext_attr": "true", "target_sdk": 33, "nsc": dom, **fx}, {}, [], Fc)
+        return sorted((x["severity"], x["title"]) for x in Fc.items
+                      if x["category"] == "MSTG-NETWORK-2" and not x.get("positive"))
+    assert _ct_titles(min_sdk=24) == [("high", "network_security_config mengizinkan HTTP polos")], _ct_titles(min_sdk=24)
+    assert [s for s, _ in _ct_titles(min_sdk=21)] == ["high", "low"], "minSdk<24: sisa celah manifest hanya HP lama"
+    # cek ulang PR #25 (c): URL http saat cleartext hanya terbuka di HP lama = low, bukan HIGH 'tidak diblokir'
+    Fu = Findings()
+    apply_rules({"cleartext_attr": "true", "target_sdk": 33, "min_sdk": 21, "nsc": strict},
+                {"cleartext_urls": ["http://api.example.com"]}, [], Fu)
+    assert sorted(x["severity"] for x in Fu.items if x["category"] == "MSTG-NETWORK-2") == ["low", "low"], \
+        [(x["severity"], x["title"]) for x in Fu.items]
+    # cek ulang PR #25 (a): teks bukti 'Trafik dipaksa HTTPS' menyebut minSdk asli
+    def _https_ev(**fx):
+        Fg = Findings(); apply_rules({"cleartext_attr": None, "target_sdk": 33, "nsc": strict, **fx}, {}, [], Fg)
+        return next(x["evidence"] for x in Fg.items if x.get("positive") and x["category"] == "MSTG-NETWORK-2")
+    assert "minSdk>=24" not in _https_ev(min_sdk=21) and "minSdk=21" in _https_ev(min_sdk=21), _https_ev(min_sdk=21)
+    assert "minSdk=26" in _https_ev(min_sdk=26), _https_ev(min_sdk=26)
     # plugin Android dari registrant DEX: WebView desktop-only tak boleh jadi temuan Android
     reg = b"Error registering plugin webview_flutter_android, io.flutter.plugins.webviewflutter.X"
     assert android_plugins([reg, b"junk"]) == ["webview_flutter_android"], "plugin registrant parse"

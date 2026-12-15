@@ -140,7 +140,7 @@ def cleartext_policy(facts: dict) -> dict:
     else:
         modern = manifest_permits
     legacy = manifest_permits and (facts.get("min_sdk") or 0) < LEGACY_NSC_API
-    return {"modern_permits": modern, "legacy_only": legacy and not modern,
+    return {"modern_permits": modern, "legacy": legacy, "legacy_only": legacy and not modern,
             "blocked": not modern and not legacy, "loopback_only": loopback_only}
 
 
@@ -166,7 +166,10 @@ def apply_rules(facts: dict, re_facts: dict, secrets: list[dict], F: Findings) -
     # cleartext -> URL http sisa = risiko rendah (kecuali pengecualian NSC / browser-WebView eksternal).
     ctp = cleartext_policy(facts)
     cleartext_blocked, nsc_loopback_only = ctp["blocked"], ctp["loopback_only"]
-    _ct_domains = (facts.get("nsc") or {}).get("cleartext_domains")
+    _nsc = facts.get("nsc") or {}
+    _ct_domains = _nsc.get("cleartext_domains")
+    nsc_found = bool(_nsc.get("found"))
+    nsc_opens = bool(_nsc.get("cleartext_permitted")) and not nsc_loopback_only   # NSC membuka HTTP ke server
     if ctp["legacy_only"]:
         F.add(A, "low", "confirmed", "MSTG-NETWORK-2", "HTTP polos hanya diizinkan di Android 6 ke bawah",
               "AndroidManifest + network_security_config",
@@ -179,7 +182,20 @@ def apply_rules(facts: dict, re_facts: dict, secrets: list[dict], F: Findings) -
               impact="Di HP Android 6 ke bawah, data yang lewat HTTP bisa disadap atau diubah di jaringan yang sama.")
     elif not ctp["modern_permits"]:
         pass   # NSC melarang cleartext & minSdk>=24: usesCleartextTraffic diabaikan Android
-    elif ct_attr == "true":
+    elif nsc_opens:
+        # Android 7+ memakai NSC (temuan NSC di bawah melaporkan domain yang dibuka), manifest diabaikan.
+        if ctp["legacy"]:
+            F.add(A, "low", "confirmed", "MSTG-NETWORK-2", "HTTP polos ke semua domain di Android 6 ke bawah",
+                  "AndroidManifest + network_security_config",
+                  f"manifest mengizinkan cleartext untuk semua domain; NSC hanya berlaku mulai Android 7; "
+                  f"minSdk={facts.get('min_sdk') or '?'} < 24",
+                  "Set android:usesCleartextTraffic=\"false\" supaya HP Android 6 ke bawah ikut terlindungi, "
+                  "atau naikkan minSdk ke 24.", cwe="CWE-319", tags=["network"],
+                  why=("Severity low: di Android 7 ke atas izin HTTP polos mengikuti network_security_config "
+                       "(dilaporkan terpisah). Izin ke semua domain dari manifest tinggal berlaku di HP Android 6 "
+                       "ke bawah yang masih bisa memasang app ini, yang jumlahnya sudah sangat sedikit."),
+                  impact="Di HP Android 6 ke bawah, data ke domain mana pun yang lewat HTTP bisa disadap atau diubah.")
+    elif ct_attr == "true" and not nsc_found:
         F.add(A, "high", "confirmed", "MSTG-NETWORK-2", "Lalu lintas HTTP polos diizinkan (bisa disadap)",
               "AndroidManifest (usesCleartextTraffic=true)", 'android:usesCleartextTraffic="true"',
               "Matikan cleartext; paksa HTTPS via network_security_config.", cwe="CWE-319", tags=["network"], cvss="CLEARTEXT",
@@ -197,9 +213,23 @@ def apply_rules(facts: dict, re_facts: dict, secrets: list[dict], F: Findings) -
                   "Bukan medium: izin bawaan tetap izin, data yang lewat HTTP bisa dibaca dan diubah di jaringan. "
                   "Tetap suspected karena statik belum tentu melihat endpoint HTTP yang benar-benar dipakai."),
               impact="Bila ada endpoint HTTP, datanya terkirim tanpa enkripsi dan bisa disadap/diubah di jaringan yang sama.")
-    elif ct_attr is None and tsdk == 0:   # P4: targetSdk tak terbaca → jangan diam, tandai konservatif
+    elif nsc_found and 0 < tsdk < 28:   # NSC ada tapi base-config tak menulis atribut cleartext
+        F.add(A, "high", "suspected", "MSTG-NETWORK-2", "HTTP polos mungkin diizinkan (NSC ikut default targetSdk<28)",
+              "AndroidManifest + network_security_config",
+              f"network_security_config tanpa cleartextTrafficPermitted & targetSdk={tsdk} → default mengizinkan cleartext "
+              f"(usesCleartextTraffic={ct_attr or 'tak di-set'} diabaikan di Android 7+)",
+              "Tulis cleartextTrafficPermitted=\"false\" di base-config network_security_config, atau naikkan targetSdk ke >=28.",
+              cwe="CWE-319", tags=["network"], cvss="CLEARTEXT",
+              why=("Severity high (suspected): mulai Android 7, network_security_config menimpa usesCleartextTraffic. "
+                   "Base-config app ini tidak menulis cleartextTrafficPermitted, jadi ikut default targetSdk<28 yang "
+                   "mengizinkan HTTP polos ke semua domain (CVSS 7.6). Setelan usesCleartextTraffic di manifest tidak menolong. "
+                   "Bukan medium: izin bawaan tetap izin, data yang lewat HTTP bisa dibaca dan diubah di jaringan. "
+                   "Tetap suspected karena statik belum tentu melihat endpoint HTTP yang benar-benar dipakai."),
+              impact="Bila ada endpoint HTTP, datanya terkirim tanpa enkripsi dan bisa disadap/diubah di jaringan yang sama.")
+    elif (ct_attr is None or nsc_found) and tsdk == 0:   # P4: targetSdk tak terbaca → jangan diam, tandai konservatif
         F.add(A, "low", "needs-dynamic", "MSTG-NETWORK-2", "Status cleartext tak dapat dipastikan (targetSdk tak terbaca)",
-              "AndroidManifest", "usesCleartextTraffic absen & targetSdk tak terbaca → default tak dapat dipastikan",
+              "AndroidManifest", ("network_security_config tanpa atribut cleartext" if nsc_found else "usesCleartextTraffic absen")
+              + " & targetSdk tak terbaca → default tak dapat dipastikan",
               "Set network_security_config yang eksplisit melarang cleartext.", cwe="CWE-319", tags=["network"],
               why="Severity low (needs-dynamic): tanpa targetSdk, default cleartext tak bisa disimpulkan statis.",
               impact="Bila default ternyata mengizinkan cleartext dan ada endpoint HTTP, data bisa disadap. Perlu dipastikan via konfigurasi/uji.")
@@ -594,6 +624,18 @@ def apply_rules(facts: dict, re_facts: dict, secrets: list[dict], F: Findings) -
                   impact="Risiko nyata hanya bila ada pengecualian cleartext di network_security_config untuk host ini, atau URL dibuka di luar app (browser/WebView eksternal). Jika tidak, dampaknya minim.",
                   detail="URL http tertanam (cleartext diblokir platform):\n" + "\n".join(f"  {u}" for u in urls),
                   highlight=urls)
+        elif ctp["legacy_only"]:
+            # Sejalan dengan temuan config "hanya Android 6 ke bawah" (low): jangan HIGH "tidak diblokir".
+            F.add(B, "low", "needs-dynamic", "MSTG-NETWORK-2",
+                  "URL http polos tertanam, cleartext hanya terbuka di Android 6 ke bawah (risiko rendah)",
+                  "libapp.so (Dart) + manifest",
+                  "URL http: " + ", ".join(urls) + " (cleartext diblokir NSC di Android 7+, terbuka di Android 6 ke bawah)",
+                  "Bersihkan URL http sisa; jika host ini memang dipakai, pastikan via HTTPS.", cwe="CWE-319", tags=["network"],
+                  why=("Severity low: di Android 7 ke atas network_security_config memblokir HTTP polos, jadi URL http:// "
+                       "ini hanya bisa dipakai sebagai cleartext di HP Android 6 ke bawah yang jumlahnya sudah sangat sedikit."),
+                  impact="Di HP Android 6 ke bawah, bila URL ini dihubungi, datanya terkirim tanpa enkripsi dan bisa disadap.",
+                  detail="URL http tertanam (cleartext hanya terbuka di Android 6 ke bawah):\n" + "\n".join(f"  {u}" for u in urls),
+                  highlight=urls)
         else:
             F.add(B, "high", "needs-dynamic", "MSTG-NETWORK-2",
                   "Backend HTTP polos tertanam — cek apakah benar melayani cleartext saat runtime",
@@ -701,8 +743,12 @@ def apply_rules(facts: dict, re_facts: dict, secrets: list[dict], F: Findings) -
     ct_attr = facts.get("cleartext_attr")
     tsdk_g = facts.get("target_sdk") or 0
     if cleartext_policy(facts)["blocked"] and not nsc.get("cleartext_permitted"):
+        min_sdk_g = facts.get("min_sdk") or 0
         basis = ('usesCleartextTraffic="false"' if ct_attr == "false"
-                 else "NSC (menimpa manifest di Android 7+, minSdk>=24)" if nsc.get("found")
+                 else f"NSC (menimpa manifest di Android 7+, minSdk={min_sdk_g})"
+                 if nsc.get("found") and min_sdk_g >= LEGACY_NSC_API
+                 else f"NSC untuk Android 7+, default targetSdk {tsdk_g} untuk Android 6 ke bawah "
+                      f"(minSdk={min_sdk_g or '?'})" if nsc.get("found")
                  else f"default pada targetSdk {tsdk_g} (>=28 memblokir cleartext)")
         good("MSTG-NETWORK-2", "Trafik dipaksa HTTPS (tak ada HTTP polos)", "AndroidManifest / NSC",
              "cleartext diblokir: " + basis + (" + NSC tak mengizinkan cleartext" if nsc.get("found") else ""),
