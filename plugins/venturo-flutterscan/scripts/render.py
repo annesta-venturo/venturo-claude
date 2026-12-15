@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """findings.json -> satu file HTML laporan (non-AI, gaya klasifikasi).
 
-HTML = sumber. PDF = Ctrl-P di browser (print-CSS sudah diatur).
+HTML = sumber. PDF = cetak dari browser (print-CSS + kaki halaman A4 di report.css).
+Gaya disamakan dengan laporan apk-edge-test (masthead, kalimat pembuka, matriks, kartu temuan).
 Stdlib only. Deterministik.
 
   python render.py findings.json -o report.html
   python render.py --selfcheck
 """
 import argparse
+import datetime
 import html
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -56,60 +59,89 @@ def _cvss_line(cv):
             f'<br><code>{esc(cv["vector"])}</code></p>')
 
 
+CONF_LABEL = {"confirmed": "Terkonfirmasi", "suspected": "Dugaan", "needs-dynamic": "Perlu uji dinamis"}
+DOMAIN_LABEL = {"STORAGE": "Penyimpanan", "CRYPTO": "Kriptografi", "AUTH": "Autentikasi", "NETWORK": "Jaringan",
+                "PLATFORM": "Platform", "CODE": "Kode", "RESILIENCE": "Ketahanan", "PRIVACY": "Privasi"}
+OTHER_DOMAIN = "Lainnya"
+CSS = (Path(__file__).parent / "report.css").read_text("utf-8")
+FONT = ('<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
+        '<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..800&display=swap" rel="stylesheet">')
+
+
+BULAN = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"]
+
+
+def tgl_jam(iso):
+    """2026-12-15T09:04:16+07:00 -> 15 Des 2026, 09:04 (UTC+7). Bukan ISO valid: tampil apa adanya."""
+    try:
+        dt = datetime.datetime.fromisoformat(str(iso))
+    except ValueError:
+        return str(iso or "")
+    off = dt.utcoffset()
+    zona = "" if off is None else " WIB" if off == datetime.timedelta(hours=7) else f" {dt:%z}"
+    return f"{dt.day} {BULAN[dt.month - 1]} {dt.year}, {dt:%H:%M}{zona}"
+
+
+def css_text(text):
+    """Teks aman di dalam string CSS content:"..." (tanpa kutip, backslash, tag, baris baru)."""
+    return re.sub(r"[\"'\\<>\r\n]", "", str(text or ""))
+
+
+def page(title, foot, body):
+    """Kerangka HTML bersama (APK/IPA, source, gabungan). foot = teks kaki halaman PDF."""
+    return (f'<!doctype html>\n<html lang="id"><head><meta charset="utf-8">\n'
+            f'<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>{title}</title>\n{FONT}\n'
+            f'<style>\n{CSS.replace("@@FOOT@@", css_text(foot))}</style></head>\n'
+            f'<body><div class="sheet">\n{body}\n</div></body></html>\n')
+
+
+def masthead(kind, title, version="", right=""):
+    ver = f" <span>{version}</span>" if version else ""
+    return f'<header class="mast"><p class="kind">{kind}</p><h1>{title}{ver}</h1>{right}</header>'
+
+
+def meta_dl(rows):
+    """rows: [(label, nilai sudah di-escape, mono?)]"""
+    return '<dl class="meta">' + "".join(
+        f'<div><dt>{k}</dt><dd{" class=mono" if mono else ""}>{v}</dd></div>' for k, v, mono in rows) + "</dl>"
+
+
+def anchor(f):
+    return "f-" + esc(str(f.get("id", "")).lower())
+
+
 def _card(f):
     sev = f.get("severity", "info")
     pos = bool(f.get("positive"))
+    key = "good" if pos else sev
     src = f.get("source", "")
     cat = f.get("category", "")
     url = masvs_url(cat)
-    cat_badge = (f'<a class="badge cat" href="{esc(url)}" target="_blank" rel="noopener">{esc(cat)} ↗</a>'
-                 if url else f'<span class="badge cat">{esc(cat)}</span>')
-    first_badge = ('<span class="badge good">✓ Baik</span>' if pos
-                   else f'<span class="badge sev-{esc(sev)}">{esc(SEV_LABEL.get(sev, sev))}</span>')
-    badges = [first_badge,
-        f'<span class="badge conf">{esc(f.get("confidence", ""))}</span>',
-        cat_badge]
-    if f.get("cwe"):
-        badges.append(f'<span class="badge cwe">{esc(f["cwe"])}</span>')
-    if src:
-        badges.append(f'<span class="badge src">{esc(SOURCE_LABEL.get(src, src))}</span>')
+    cat_html = f'<a href="{esc(url)}" target="_blank" rel="noopener">{esc(cat)}</a>' if url else esc(cat)
+    meta = " · ".join(x for x in (cat_html, esc(f.get("cwe", "")), esc(SOURCE_LABEL.get(src, src))) if x)
+    sev_lbl = "Baik" if pos else SEV_LABEL.get(sev, sev)
+    conf = f.get("confidence", "")
 
-    rows = [
-        ("Lokasi", esc(f.get("location", "")), "mono"),
-        ("Bukti", esc(f.get("evidence", "")), "mono evidence"),
-        ("Remediasi", esc(f.get("remediation", "")), ""),
-    ]
-
-    body = "".join(
-        f'<div class="row"><div class="k">{k}</div>'
-        f'<div class="v {cls}">{v}</div></div>'
-        for k, v, cls in rows if v
-    )
-    fid = esc(f.get("id", ""))
-    title = esc(f.get("title", ""))
-    detail = _detail_block(f)
     if f.get("why") and pos:
         why = f'<p class="benefit"><b>Kenapa baik:</b> {esc(f["why"])}</p>'
     elif f.get("why"):
         why = f'<p class="why">{esc(f["why"])}</p>'
     else:
         why = ""
-    impact = (f'<p class="impact"><b>Kalau dibiarkan:</b> {esc(f["impact"])}</p>'
-              if f.get("impact") else "")
-    impact += _cvss_line(f.get("cvss"))
+    impact = f'<p class="impact"><b>Kalau dibiarkan:</b> {esc(f["impact"])}</p>' if f.get("impact") else ""
+    cvss = _cvss_line(f.get("cvss"))
     if f.get("cvss_note"):
-        impact += f'<p class="cvss">{esc(f["cvss_note"])}</p>'
-    return f'''<article class="finding" data-sev="{esc("good" if pos else sev)}">
-      <header class="fh">
-        <span class="fid">{fid}</span>
-        <h3>{title}</h3>
-      </header>
-      <div class="badges">{"".join(badges)}</div>
-      {impact}
-      {why}
-      <div class="rows">{body}</div>
-      {detail}
-    </article>'''
+        cvss += f'<p class="cvss">{esc(f["cvss_note"])}</p>'
+
+    loc = f'<p class="loc">{esc(f["location"])}</p>' if f.get("location") else ""
+    ev = f'<p class="ev">{esc(f["evidence"])}</p>' if f.get("evidence") else ""
+    pair = (f'<div class="pair"><div><h4>Bukti</h4>{loc}{ev or "<p>-</p>"}</div>'
+            f'<div class="fix"><h4>{"Pertahankan" if pos else "Yang perlu dilakukan"}</h4>'
+            f'<p>{esc(f.get("remediation", "")) or "-"}</p></div></div>')
+    return (f'<article class="finding sev-{esc(key)}" data-sev="{esc(key)}" id="{anchor(f)}">'
+            f'<header class="fhead"><span class="fid">{esc(f.get("id", ""))}</span><span class="sev">{esc(sev_lbl)}</span>'
+            f'<span class="fsrc">{meta}</span><span class="fstatus">{esc(CONF_LABEL.get(conf, conf))}</span></header>'
+            f'<div class="fbody"><h3>{esc(f.get("title", ""))}</h3>{impact}{why}{cvss}{pair}{_detail_block(f)}</div></article>')
 
 
 def _detail_block(f):
@@ -129,37 +161,37 @@ def _detail_block(f):
 
 
 SENS_LABEL = {"high": "Tinggi", "medium": "Sedang", "low": "Rendah"}
-CTL_STATE = {"present": ("✓", "ok"), "absent": ("✗", "no"), "unknown": ("?", "unk")}
+CTL_STATE = {"present": ("Ada", "ok"), "absent": ("Tidak ada", "no"), "unknown": ("Tak pasti", "unk")}
 
 
 def _exec_summary(score_display, in_scope, counts, context, controls):
-    """Ringkasan eksekutif — kalimat awam yang dibaca lebih dulu."""
+    """Kalimat pembuka (gaya 'verdict'): dibaca lebih dulu, bahasa awam."""
     lvl = context.get("level", "low")
     gaps = [c for c in controls if c.get("relevant") and c.get("state") == "absent"]
     parts = []
-    if in_scope and score_display not in ("—", None):
-        parts.append(f"Skor postur keamanan statis <b>{esc(score_display)}/100</b>.")
     cr, hi, md = counts.get("critical", 0), counts.get("high", 0), counts.get("medium", 0)
     if cr:
-        parts.append(f"Ada <b>{cr} temuan CRITICAL</b>" + (f" dan <b>{hi} prioritas tinggi</b>" if hi else "")
+        parts.append(f"<b>Ada {cr} temuan CRITICAL</b>" + (f" dan <b>{hi} prioritas tinggi</b>" if hi else "")
                      + " yang perlu segera ditangani.")
     elif hi:
-        parts.append(f"Ada <b>{hi} temuan prioritas tinggi</b> yang perlu segera ditangani.")
+        parts.append(f"<b>Ada {hi} temuan prioritas tinggi</b> yang perlu segera ditangani.")
     elif md:
         parts.append(f"Tidak ada temuan kritis; <b>{md} hal berisiko sedang</b> untuk ditinjau.")
     else:
-        parts.append("Tidak ada temuan berisiko tinggi/sedang dari pindai statis.")
+        parts.append("<b>Tidak ada temuan berisiko tinggi/sedang</b> dari pindai statis.")
+    if in_scope and score_display not in ("—", None):
+        parts.append(f"Skor postur keamanan statis {esc(score_display)}/100.")
     if lvl == "unknown":
         parts.append("Sensitivitas data belum dapat diperkirakan dari IPA.")
     else:
-        parts.append(f"Data yang dipegang diperkirakan <b>bersensitivitas {SENS_LABEL.get(lvl, lvl).lower()}</b>.")
+        parts.append(f"Data yang dipegang diperkirakan bersensitivitas {SENS_LABEL.get(lvl, lvl).lower()}.")
     if any(c.get("id") == "rasp" and c.get("state") == "present" for c in controls):
-        parts.append("App memakai <b>proteksi runtime (RASP/anti-tamper)</b>: tahan terhadap root, "
+        parts.append("App memakai proteksi runtime (RASP/anti-tamper): tahan terhadap root, "
                      "debugger, dan alat instrumentasi.")
     if gaps:
-        parts.append("Kontrol yang <b>diharapkan untuk app seperti ini namun belum ada</b>: "
+        parts.append("Kontrol yang diharapkan untuk app seperti ini namun belum ada: "
                      + ", ".join(esc(g["label"]) for g in gaps) + ".")
-    return '<section class="execsum"><h2>Ringkasan</h2><p>' + " ".join(parts) + "</p></section>"
+    return '<section class="execsum" aria-label="Ringkasan"><p class="verdict">' + " ".join(parts) + "</p></section>"
 
 
 def _sensitivity_block(context):
@@ -169,10 +201,10 @@ def _sensitivity_block(context):
     note = {"high": "Kontrol seperti pinning & secure storage DIHARAPKAN ada untuk app ini.",
             "medium": "Beberapa kontrol jaringan sebaiknya ada.",
             "low": "Kontrol berat (mis. certificate pinning) opsional untuk app ini."}.get(lvl, "")
-    return (f'<section class="sens sens-{lvl}"><div class="sens-head">'
-            f'<span class="sens-lbl">Sensitivitas data (perkiraan statis)</span>'
-            f'<span class="sens-badge sens-b-{lvl}">{SENS_LABEL.get(lvl, "Belum dinilai")}</span></div>'
-            f'<div class="sigs">{chips}</div><p class="sens-note">{esc(note)}</p></section>')
+    badge_cls = lvl if lvl in SENS_LABEL else "unknown"
+    return (f'<div class="sens"><span class="sens-lbl">Sensitivitas data (perkiraan statis)</span>'
+            f'<span class="sens-badge sens-b-{badge_cls}">{SENS_LABEL.get(lvl, "Belum dinilai")}</span></div>'
+            f'<div class="sigs">{chips}</div><p class="sens-note">{esc(note)}</p>')
 
 
 def _controls_block(controls, artifact="APK"):
@@ -180,17 +212,23 @@ def _controls_block(controls, artifact="APK"):
         return ""
     rows = []
     for c in controls:
-        icon, cls = CTL_STATE.get(c["state"], ("?", "unk"))
+        label, cls = CTL_STATE.get(c["state"], ("Tak pasti", "unk"))
         warn = c.get("relevant") and c["state"] == "absent"
         tag = '<span class="ctl-exp">diharapkan</span>' if warn else ""
         note = f'<span class="ctl-note">{esc(c["note"])}</span>' if c.get("note") else ""
         rows.append(f'<div class="ctl ctl-{cls}{" ctl-warn" if warn else ""}">'
-                    f'<span class="ctl-ic">{icon}</span>'
+                    f'<span class="res r-{cls}">{label}</span>'
                     f'<span class="ctl-lbl">{esc(c["label"])}{tag}</span>{note}</div>')
-    return ('<section class="controls"><h2>Checklist kontrol keamanan</h2>'
-            '<div class="ctl-grid">' + "".join(rows) + '</div>'
-            f'<p class="ctl-legend">✓ ada · ✗ tidak ada · ? tak bisa dipastikan dari {artifact} ini. '
-            '<b>diharapkan</b> = penting untuk tingkat sensitivitas app ini.</p></section>')
+    return ('<div class="controls"><h3>Checklist kontrol keamanan</h3>' + "".join(rows) +
+            f'<p class="ctl-legend">Tak pasti = tak bisa dipastikan dari {artifact} ini. '
+            '<b>diharapkan</b> = penting untuk tingkat sensitivitas app ini.</p></div>')
+
+
+def _context_section(sensitivity, controls):
+    if not (sensitivity or controls):
+        return ""
+    return ('<section class="ctx-sec" aria-labelledby="h-ctx"><h2 id="h-ctx">Konteks app dan kontrol</h2>'
+            f'{sensitivity}{controls}</section>')
 
 
 def _endpoints_block(data):
@@ -203,62 +241,80 @@ def _endpoints_block(data):
         return ""
     host_html = "".join(f'<span class="ep-host">{esc(h)}</span>' for h in hosts) \
         or '<span class="muted">tak terdeteksi (mungkin di konfigurasi/runtime)</span>'
-    style = ('<style>.ep-host{display:inline-block;background:var(--pre);border:1px solid var(--line2);'
-             'border-radius:4px;padding:1px 7px;margin:2px 4px 2px 0;font-size:12px}</style>')
     ios = data.get("target", {}).get("platform") == "ios"
     path_note = "" if ios else (
-        f'<p class="muted" style="font-size:13px">{n} jalur API terbaca dari APK. Daftarnya sengaja '
+        f'<p class="lede">{n} jalur API terbaca dari APK. Daftarnya sengaja '
         'tidak ditampilkan: laporan ini bisa beredar, dan daftar jalur = peta untuk penyerang. '
         'Keamanan API harus dijaga di server (otorisasi per user), bukan dengan menyembunyikan alamat.</p>')
-    return (style + '<section class="endpoints"><h2 class="sec" style="color:var(--navy);border-top-color:var(--line)">'
-            f'Server backend</h2><p>Host: {host_html}</p>'
-            + path_note +
-            '</section>')
+    return ('<section class="endpoints" aria-labelledby="h-ep"><h2 id="h-ep">Server backend</h2>'
+            f'<p>Host: {host_html}</p>{path_note}</section>')
 
 
 def _high_flag(counts):
     cr, hi = counts.get("critical", 0), counts.get("high", 0)
     if cr:
-        return f'<div class="hichip">⚠ {cr} temuan CRITICAL' + (f' · {hi} HIGH' if hi else "") + '</div>'
-    return f'<div class="hichip">⚠ {hi} temuan HIGH</div>' if hi else ""
+        return f'<span class="hichip">⚠ {cr} temuan CRITICAL' + (f' · {hi} HIGH' if hi else "") + '</span>'
+    return f'<span class="hichip">⚠ {hi} temuan HIGH</span>' if hi else ""
 
 
-ANDROID_SCOPE = """<li><b>Tidak diperiksa:</b> proteksi runtime (FLAG_SECURE/anti-screenshot, deteksi root/tamper, mutabilitas PendingIntent), konfigurasi WebView saat berjalan, dan <i>aturan keamanan Firebase sebenarnya</i> (hanya bisa dipastikan dengan uji dinamis).</li>
-    <li><b>Aplikasi native</b> (non-Flutter): kode DEX/Kotlin tidak dibongkar, pemindai ini khusus Dart/Flutter.</li>"""
+def _domain(category):
+    """MSTG-CRYPTO-2 / MASVS-NETWORK -> label domain MASVS untuk baris matriks."""
+    parts = (category or "").split("-")
+    return DOMAIN_LABEL.get(parts[1], OTHER_DOMAIN) if len(parts) >= 2 else OTHER_DOMAIN
+
+
+def _matrix(vulns, goods, counts):
+    """Satu kotak per temuan, dikelompokkan per domain MASVS; klik kotak = lompat ke kartunya."""
+    allf = vulns + goods
+    if not allf:
+        return ""
+    order = list(DOMAIN_LABEL.values()) + [OTHER_DOMAIN]
+    rows = []
+    for dom in order:
+        fs = [f for f in allf if _domain(f.get("category")) == dom]
+        if not fs:
+            continue
+        cells = "".join(
+            f'<a class="cell c-{esc("good" if f.get("positive") else f.get("severity", "info"))}" href="#{anchor(f)}" '
+            f'title="{esc(f.get("id", ""))}: {esc(f.get("title", ""))}"><span class="sr">{esc(f.get("id", ""))}</span></a>'
+            for f in fs)
+        berat = sum(1 for f in fs if not f.get("positive") and f.get("severity") in ("critical", "high"))
+        note = f"{len(fs)} temuan" + (f", <b>{berat} berat</b>" if berat else "")
+        rows.append(f'<div class="mrow"><span class="mlabel">{dom}</span><div class="cells">{cells}</div>'
+                    f'<span class="mnote">{note}</span></div>')
+    legend = "".join(f'<span><i class="c-{s}"></i>{SEV_LABEL[s]}, {counts.get(s, 0)}</span>'
+                     for s in SEV_ORDER if counts.get(s, 0))
+    if goods:
+        legend += f'<span><i class="c-good"></i>Baik, {len(goods)}</span>'
+    return (f'<section class="matrix" aria-label="Temuan per kategori OWASP MASVS">{"".join(rows)}'
+            f'<div class="legend">{legend}</div></section>')
+
+
+ANDROID_SCOPE = """<li><b>Tidak diperiksa:</b> proteksi runtime (FLAG_SECURE/anti-screenshot, deteksi root/tamper, mutabilitas PendingIntent), konfigurasi WebView saat berjalan, dan <i>aturan keamanan Firebase sebenarnya</i> (hanya bisa dipastikan dengan uji dinamis).</li>"""
 IOS_SCOPE = (
     "<li><b>Tidak diperiksa:</b> efektivitas deteksi jailbreak, penyimpanan Keychain saat aplikasi "
     "berjalan, perilaku WKWebView, dan aturan akses Firebase di server.</li>"
 )
+DART_SCOPE = ("<li>Deteksi kripto/pinning/WebView berbasis pola pada string kode Dart: "
+              "<b>keberadaan pola ≠ bukti pasti</b> implementasi aman/tidak.</li>")
+FOOT_HEAD = "<p>flutterscan, laporan klasifikasi statis (non-AI). Kategori: OWASP MASVS/MSTG. Nilai kredensial diredaksi.</p>"
+FOOT_SCORE = """<p>Skor = 100 − Σ(penalti tingkat × faktor keyakinan); critical 25 / high 15 / medium 8 / low 3, dikali terkonfirmasi 1,0 · dugaan 0,5 · perlu uji dinamis 0,35.
+Temuan positif &amp; info = 0. Ada critical: skor maks 60 (maks 50 bila terkonfirmasi/perlu uji dinamis); ada high: maks 85 (maks 70 bila terkonfirmasi/perlu uji dinamis). Skor adalah panduan, bukan vonis, baca temuannya.</p>"""
+FOOT_CVSS = "<p>Tingkat aturan high/medium mengikuti pita skor CVSS v4.0 (FIRST): 9,0+ critical, 7,0+ high, 4,0+ medium, di bawahnya low.</p>"
 
 
-def render(data):
-    t = data.get("target", {})
-    scan = data.get("scan", {})
-    allf = data.get("findings", [])
-    vulns = sorted((f for f in allf if not f.get("positive")),
-                   key=lambda f: (SEV_ORDER.get(f.get("severity", "info"), 9), f.get("id", "")))
-    goods = [f for f in allf if f.get("positive")]
-    counts = data.get("summary", {}).get("counts") or _counts(vulns)
-    summary = data.get("summary", {})
-    in_scope = summary.get("in_scope", True) and t.get("flutter", True)
-    raw_score = summary.get("score")
-    if not in_scope or raw_score is None:   # native / di luar cakupan → tak ada angka /100
-        score_display, score_cap = "—", "Di luar cakupan"
-    else:
-        score_display, score_cap = str(raw_score), "Skor Keamanan"
-    tools = ", ".join(scan.get("static_tools", []))
-    # platform_label/sdk_label: diisi bridge iOS supaya meta tak ketulis "SDK min/target" ala Android
-    platform = t.get("platform_label") or ("Flutter" if t.get("flutter") else "Native (non-Flutter)")
+def _footer(has_score):
+    return f'<footer class="foot">{FOOT_HEAD}{FOOT_SCORE if has_score else ""}{FOOT_CVSS}</footer>'
 
-    tool_list = scan.get("static_tools", [])
+
+def _notices(data, t, artifact, tool_list):
     ios = t.get("platform") == "ios"
-    artifact = "IPA" if ios else "APK"
     if ios:
-        notice = "" if t.get("flutter") else '<div class="notice">IPA native. Analisis terbatas pada paket dan konfigurasi.</div>'
+        notice = "" if t.get("flutter") else '<div class="notice"><b>IPA native.</b>Analisis terbatas pada paket dan konfigurasi.</div>'
     elif not t.get("flutter"):
-        notice = ('<div class="notice strong"><b>Aplikasi native — bukan Flutter.</b>'
-                  'Pindai ini hanya <b style="display:inline">permukaan</b> (manifest, resources, secret). '
-                  'Kode aplikasi (DEX/Kotlin) <b style="display:inline">tidak dibongkar/dianalisis</b> — '
+        notice = ('<div class="notice strong"><b>Aplikasi native, bukan Flutter.</b>'
+                  'Pindai ini hanya <b>permukaan</b> (manifest, resources, secret). '
+                  'Kode aplikasi (DEX/Kotlin) <b>tidak dibongkar/dianalisis</b>, '
                   'pemindai kode ini khusus Flutter. Skor &amp; temuan hanya mencakup yang diperiksa, bukan logika aplikasi.</div>')
     elif "libapp-strings" not in tool_list and t.get("libapp_too_large"):
         notice = ('<div class="notice"><b>Kode Dart tidak dianalisis.</b>'
@@ -275,279 +331,86 @@ def render(data):
     if gl.get("requested") and not gl.get("ran"):
         notice += ('<div class="notice strong"><b>Scan secret TIDAK dijalankan.</b>'
                    f'gitleaks diminta tapi tak jalan ({esc(gl.get("reason") or "alasan tak diketahui")}). '
-                   'Temuan secret kosong karena scanner tak jalan — <b style="display:inline">BUKAN</b> berarti tak ada secret.</div>')
+                   'Temuan secret kosong karena scanner tak jalan, <b>BUKAN</b> berarti tak ada secret.</div>')
 
     mc = data.get("must_check") or []
     if mc:   # aturan akses backend: tak terlihat dari APK, dampaknya seluruh data -> tampil paling atas
         notice += ('<div class="notice strong"><b>Wajib dicek: aturan akses backend.</b>'
                    f'Tidak bisa dilihat dari {artifact}, tapi kalau terbuka data bisa diakses orang luar.<ul>'
-                   + "".join(f'<li><b style="display:inline">{esc(m["title"])}</b> ({esc(m["id"])}): {esc(m["steps"])}'
-                             + (f' <b style="display:inline">Bila ternyata terbuka: CVSS {esc(m["cvss_if_open"])} (Critical).</b>'
+                   + "".join(f'<li><b>{esc(m["title"])}</b> ({esc(m["id"])}): {esc(m["steps"])}'
+                             + (f' <b>Bila ternyata terbuka: CVSS {esc(m["cvss_if_open"])} (Critical).</b>'
                                 if m.get("cvss_if_open") else "") + '</li>'
                              for m in mc) + '</ul></div>')
+    return notice
 
-    pills = "".join(
-        f'<button class="pill sev-{s}" data-f="{s}">'
-        f'<b>{counts.get(s,0)}</b> {SEV_LABEL[s]}</button>'
-        for s in ("critical", "high", "medium", "low", "info")
-    )
-    if goods:
-        pills += f'<button class="pill good" data-f="good"><b>{len(goods)}</b> Baik</button>'
-    cards = "\n".join(_card(f) for f in vulns)
-    if goods:
-        cards += ('\n<h2 class="sec good-sec" data-sev="good">✓ Postur baik — sudah benar</h2>\n'
-                  + "\n".join(_card(f) for f in goods))
-    app = esc(t.get("app_name") or t.get("package") or "APK")
+
+def render(data):
+    t = data.get("target", {})
+    scan = data.get("scan", {})
+    allf = data.get("findings", [])
+    vulns = sorted((f for f in allf if not f.get("positive")),
+                   key=lambda f: (SEV_ORDER.get(f.get("severity", "info"), 9), f.get("id", "")))
+    goods = [f for f in allf if f.get("positive")]
+    counts = data.get("summary", {}).get("counts") or _counts(vulns)
+    summary = data.get("summary", {})
+    in_scope = summary.get("in_scope", True) and t.get("flutter", True)
+    raw_score = summary.get("score")
+    if not in_scope or raw_score is None:   # native / di luar cakupan → tak ada angka /100
+        score_display, score_cap = "—", "Di luar cakupan"
+    else:
+        score_display, score_cap = str(raw_score), "Skor keamanan"
+    tool_list = scan.get("static_tools", [])
+    # platform_label/sdk_label: diisi bridge iOS supaya meta tak ketulis "SDK min/target" ala Android
+    platform = t.get("platform_label") or ("Flutter" if t.get("flutter") else "Native (non-Flutter)")
+    ios = t.get("platform") == "ios"
+    artifact = "IPA" if ios else "APK"
+    app = esc(t.get("app_name") or t.get("package") or artifact)
 
     has_posture = bool(data.get("context"))
     context = data.get("context") or {"level": "low", "signals": []}
     controls = data.get("controls") or []
-    execsum = _exec_summary(score_display, in_scope, counts, context, controls) if in_scope and has_posture else ""
-    sensitivity = _sensitivity_block(context) if in_scope and has_posture else ""
-    controls_html = _controls_block(controls, artifact) if in_scope and has_posture else ""
+    posture = in_scope and has_posture
+    execsum = _exec_summary(score_display, in_scope, counts, context, controls) if posture else ""
+    ctx = _context_section(_sensitivity_block(context) if posture else "",
+                           _controls_block(controls, artifact) if posture else "")
     endpoints_html = _endpoints_block(data) if in_scope else ""
 
-    return TEMPLATE.format(
-        app=app,
-        artifact=artifact,
-        platform_scope=IOS_SCOPE if ios else ANDROID_SCOPE,
-        execsum=execsum,
-        sensitivity=sensitivity,
-        controls=controls_html,
-        endpoints=endpoints_html,
-        pkg=esc(t.get("package", "")),
-        version=esc(t.get("version_name") or "—"),
-        dart=esc(platform),
-        sdk=esc(t.get("sdk_label") or f'min {t.get("min_sdk","?")} / target {t.get("target_sdk","?")}'),
-        tools=esc(tools or "—"),
-        ts=esc(scan.get("timestamp", "")),
-        score=esc(score_display),
-        score_unit=("<small>/100</small>" if in_scope and raw_score is not None else ""),
-        score_cap=score_cap,
-        high_flag=_high_flag(counts) if in_scope else "",
-        total=len(allf),
-        notice=notice,
-        pills=pills,
-        cards=cards,
-    )
-
-
-TEMPLATE = """<!doctype html>
-<html lang="id"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>flutterscan — {app}</title>
-<style>
-  :root{{
-    --navy:#1f4e79; --navy-dark:#0f2a4a; --navy-mid:#24425f; --accent:#2b6aa3; --accent-lt:#6fb1e8;
-    --bg:#eef1f5; --card:#fff; --ink:#1a1a1a; --muted:#6b7685; --muted2:#8a94a3;
-    --line:#c8d3e0; --line2:#e3e8ef; --pre:#f6f8fa; --preln:#e1e4e8;
-    --critical:#7b1630; --high:#c0392b; --medium:#c47a08; --low:#9a8400; --info:#2b6aa3; --good:#2e8b50;
-    --head:"Open Sans","Segoe UI",Roboto,"Noto Sans",system-ui,sans-serif;
-    --mono:"JetBrains Mono",ui-monospace,"SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;
-  }}
-  *{{box-sizing:border-box}}
-  body{{margin:0;background:var(--bg);color:var(--ink);
-    font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",sans-serif;
-    -webkit-print-color-adjust:exact;print-color-adjust:exact}}
-  .wrap{{max-width:920px;margin:0 auto;padding:26px 18px 80px}}
-  /* --- cover band (gaya dokumen serah terima) --- */
-  .cover{{position:relative;overflow:hidden;border-radius:14px;margin-bottom:20px;
-    background:linear-gradient(160deg,#0f2a4a 0%,#1f4e79 70%,#2b6aa3 100%);
-    color:#fff;padding:30px 30px 26px}}
-  .cover .eyebrow{{font-size:11px;letter-spacing:.24em;text-transform:uppercase;
-    color:#b9cde3;font-weight:600}}
-  .cover h1{{margin:12px 0 0;font-family:var(--head);font-size:31px;font-weight:700;
-    line-height:1.12;max-width:72%;overflow-wrap:anywhere}}
-  .cover .rule{{width:58px;height:3px;background:var(--accent-lt);border-radius:2px;margin:14px 0 10px}}
-  .cover .sub{{font-size:14px;font-weight:300;color:#e3edf7}}
-  .cover .scorebox{{position:absolute;top:26px;right:30px;text-align:right}}
-  .cover .scorebox .n{{font-family:var(--head);font-size:46px;font-weight:700;line-height:1}}
-  .cover .scorebox .n small{{font-size:16px;font-weight:400;color:#b9cde3}}
-  .cover .scorebox .cap{{font-size:9.5px;letter-spacing:.18em;text-transform:uppercase;
-    color:#b9cde3;margin-top:4px}}
-  .cover .scorebox .hichip{{display:inline-block;margin-top:7px;background:#e0564a;color:#fff;
-    font-size:11px;font-weight:700;padding:2px 9px;border-radius:999px;letter-spacing:.02em}}
-  /* --- strip meta --- */
-  .meta{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 40px;
-    margin:0 0 16px;background:var(--card);border:1px solid var(--line);border-radius:12px;
-    padding:6px 18px}}
-  .meta>div{{display:flex;justify-content:space-between;gap:14px;align-items:baseline;
-    padding:8px 0;border-bottom:1px solid var(--line2)}}
-  .meta>div:last-child, .meta>div:nth-last-child(2):nth-child(odd){{border-bottom:none}}
-  .mk{{color:var(--muted);font-size:12px;font-weight:600}}
-  .mv{{color:var(--ink);font-size:13px;text-align:right;word-break:break-word}}
-  .mv.mono{{font-family:var(--mono);font-size:12px}}
-  /* --- toolbar / pills --- */
-  .toolbar{{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 18px}}
-  .toolbar .lbl{{font-size:12px;color:var(--muted);margin-right:2px}}
-  .pill{{border:1px solid var(--line);background:#fff;border-radius:999px;
-    padding:5px 13px;font-size:13px;cursor:pointer;color:var(--navy)}}
-  .pill b{{font-size:14px}}
-  .pill[aria-pressed="true"]{{outline:2px solid currentColor;outline-offset:1px;font-weight:600}}
-  .sev-critical{{color:var(--critical)}} .sev-high{{color:var(--high)}} .sev-medium{{color:var(--medium)}}
-  .sev-low{{color:var(--low)}} .sev-info{{color:var(--info)}} .pill.good{{color:var(--good)}}
-  /* --- kartu temuan --- */
-  .finding{{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--muted);
-    border-radius:10px;padding:16px 18px;margin:12px 0}}
-  .finding[data-sev="critical"]{{border-left-color:var(--critical);border-left-width:6px}}
-  .finding[data-sev="high"]{{border-left-color:var(--high)}}
-  .finding[data-sev="medium"]{{border-left-color:var(--medium)}}
-  .finding[data-sev="low"]{{border-left-color:var(--low)}}
-  .finding[data-sev="info"]{{border-left-color:var(--info)}}
-  .finding[data-sev="good"]{{border-left-color:var(--good)}}
-  .fh{{display:flex;align-items:baseline;gap:10px}}
-  .fh h3{{margin:0;font-family:var(--head);font-size:16px;font-weight:700;color:var(--navy-mid)}}
-  .fid{{font-family:var(--mono);font-size:12px;color:var(--muted2)}}
-  .badges{{display:flex;flex-wrap:wrap;gap:6px;margin:9px 0 12px}}
-  .badge{{font-size:11.5px;padding:2px 9px;border-radius:5px;font-weight:600;
-    background:#eef2f7;color:#3a4a5c;border:1px solid var(--line)}}
-  .badge.sev-critical{{background:var(--critical);color:#fff;border-color:var(--critical)}}
-  .badge.sev-high{{background:#fdecea;color:var(--high);border-color:#f3c7c1}}
-  .badge.sev-medium{{background:#fbf1df;color:#9a5f06;border-color:#ecd9b2}}
-  .badge.sev-low{{background:#f9f6da;color:#7d6c00;border-color:#e6dda4}}
-  .badge.sev-info{{background:#e7eff8;color:var(--info);border-color:#c6d9ec}}
-  .badge.good{{background:#e6f4ea;color:#1e7a3c;border-color:#bfe3cb}}
-  .badge.src{{background:var(--navy-mid);color:#fff;border-color:var(--navy-mid)}}
-  a.badge.cat{{text-decoration:none;color:var(--navy)}}
-  a.badge.cat:hover{{background:#dbe5f1;border-color:#aec3da}}
-  .impact{{margin:0 0 9px;padding:9px 12px;border-left:3px solid var(--medium);
-    background:#fbf3e3;border-radius:0 6px 6px 0;font-size:13.5px;color:#4a3b1e}}
-  .impact b{{color:#8a5a00}}
-  .finding[data-sev="critical"] .impact{{border-left-color:var(--critical);background:#f9e9ed}}
-  .finding[data-sev="critical"] .impact b{{color:var(--critical)}}
-  .cvss{{margin:0 0 9px;padding:7px 12px;font-size:12.5px;color:#3a4a5c;background:#f3f5f9;border-radius:6px}}
-  .cvss code{{font-size:11.5px;color:var(--muted)}}
-  .cvss.warn{{background:#f9e9ed;color:#5c1024}} .cvss.warn b{{color:var(--critical)}}
-  .finding[data-sev="high"] .impact{{border-left-color:var(--high);background:#fdf0ee}}
-  .finding[data-sev="high"] .impact b{{color:var(--high)}}
-  .finding[data-sev="info"] .impact{{border-left-color:var(--info);background:#eaf1f8}}
-  .finding[data-sev="info"] .impact b{{color:var(--info)}}
-  .why{{margin:0 0 11px;padding:6px 11px 0;font-size:12.5px;color:var(--muted);font-style:italic}}
-  .benefit{{margin:0 0 9px;padding:9px 12px;border-left:3px solid var(--good);
-    background:#e9f5ee;border-radius:0 6px 6px 0;font-size:13.5px;color:#245c37}}
-  .benefit b{{color:#1e7a3c}}
-  h2.sec{{margin:32px 0 6px;font-family:var(--head);font-size:16px;font-weight:700;color:var(--good);
-    border-top:2px solid #cfe9d8;padding-top:16px}}
-  .row{{display:grid;grid-template-columns:120px 1fr;gap:4px 14px;padding:4px 0}}
-  .row .k{{color:var(--muted);font-size:13px}}
-  .v.mono{{font-family:var(--mono);font-size:12.5px;word-break:break-word}}
-  .v.evidence{{background:var(--pre);border:1px solid var(--preln);border-radius:6px;padding:6px 9px}}
-  details.detail{{margin-top:10px;border-top:1px dashed var(--line);padding-top:8px}}
-  details.detail summary{{cursor:pointer;font-size:12.5px;color:var(--muted);user-select:none}}
-  details.detail summary:hover{{color:var(--navy)}}
-  details.detail[open] summary{{margin-bottom:8px;color:var(--navy);font-weight:600}}
-  details.detail pre{{margin:0;background:var(--pre);color:#24292f;border:1px solid var(--preln);
-    border-radius:7px;padding:11px 13px;font-family:var(--mono);font-size:12px;line-height:1.5;
-    overflow-x:auto;white-space:pre-wrap;word-break:break-word}}
-  details.detail mark{{background:#ffe08a;color:#3a2e00;border-radius:3px;padding:0 2px;font-weight:600}}
-  .notice{{border-radius:10px;padding:12px 16px;margin:0 0 16px;font-size:13.5px;
-    border:1px solid #f0d8a8;border-left:4px solid var(--medium);background:#fdf4e3;color:#5a4414}}
-  .notice.strong{{border-color:#f0c2bb;border-left-color:var(--high);background:#fdeeec;color:#5f241c}}
-  .notice b{{display:block;margin-bottom:3px;font-size:13.5px}}
-  .scope{{margin-top:8px}}
-  .scope ul{{margin:4px 0 0;padding-left:20px;color:#3a4a5c;font-size:13px}}
-  .scope li{{margin:5px 0}}
-  .scope b{{color:var(--navy-mid)}}
-  footer{{margin-top:30px;padding-top:14px;border-top:1px solid var(--line);
-    color:var(--muted);font-size:11.5px;text-align:center}}
-  @media (max-width:600px){{
-    .meta{{grid-template-columns:1fr}} .row{{grid-template-columns:1fr}} .row .k{{font-weight:600}}
-    .cover h1{{max-width:100%;font-size:26px}}
-    .cover .scorebox{{position:static;text-align:left;margin-top:14px}}
-    .cover .scorebox .n{{font-size:38px}}
-  }}
-  /* --- ringkasan eksekutif --- */
-  .execsum{{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--accent);
-    border-radius:10px;padding:12px 18px;margin:0 0 16px}}
-  .execsum h2{{margin:0 0 4px;font-family:var(--head);font-size:13px;letter-spacing:.06em;
-    text-transform:uppercase;color:var(--accent)}}
-  .execsum p{{margin:0;font-size:14.5px;line-height:1.6;color:#2a3744}}
-  /* --- sensitivitas --- */
-  .sens{{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:0 0 14px}}
-  .sens-head{{display:flex;align-items:center;gap:10px;margin-bottom:8px}}
-  .sens-lbl{{font-size:12px;font-weight:600;color:var(--muted)}}
-  .sens-badge{{font-size:12px;font-weight:700;padding:2px 11px;border-radius:999px}}
-  .sens-b-high{{background:#fdecea;color:var(--high)}}
-  .sens-b-medium{{background:#fbf1df;color:#9a5f06}}
-  .sens-b-low{{background:#e6f4ea;color:#1e7a3c}}
-  .sens-low{{border-left:4px solid var(--good)}} .sens-medium{{border-left:4px solid var(--medium)}}
-  .sens-high{{border-left:4px solid var(--high)}}
-  .sigs{{display:flex;flex-wrap:wrap;gap:6px}}
-  .sigchip{{font-size:12px;padding:3px 10px;border-radius:6px;background:#eef2f7;color:#3a4a5c;border:1px solid var(--line)}}
-  .sigchip.muted{{color:var(--muted2);font-style:italic}}
-  .sens-note{{margin:9px 0 0;font-size:12.5px;color:var(--muted)}}
-  /* --- checklist kontrol --- */
-  .controls{{margin:0 0 16px}}
-  .controls h2{{margin:0 0 9px;font-family:var(--head);font-size:15px;font-weight:700;color:var(--navy-mid)}}
-  .ctl-grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}}
-  .ctl{{display:flex;align-items:baseline;gap:9px;background:var(--card);border:1px solid var(--line);
-    border-radius:8px;padding:9px 12px;font-size:13.5px;flex-wrap:wrap}}
-  .ctl-ic{{font-weight:700;width:14px;text-align:center}}
-  .ctl-ok .ctl-ic{{color:var(--good)}} .ctl-no .ctl-ic{{color:var(--muted2)}} .ctl-unk .ctl-ic{{color:var(--muted2)}}
-  .ctl-warn{{border-color:#f0c2bb;background:#fdeeec}} .ctl-warn .ctl-ic{{color:var(--high)}}
-  .ctl-lbl{{color:#2a3744;font-weight:500}}
-  .ctl-exp{{margin-left:7px;font-size:10.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;
-    color:#fff;background:var(--high);padding:1px 7px;border-radius:999px;vertical-align:middle}}
-  .ctl-note{{flex-basis:100%;font-size:11.5px;color:var(--muted);padding-left:23px}}
-  .ctl-legend{{margin:8px 0 0;font-size:11.5px;color:var(--muted)}}
-  @media (max-width:600px){{.ctl-grid{{grid-template-columns:1fr}}}}
-  @media print{{
-    .controls .ctl-legend{{display:none}}
-    body{{background:#fff}} .toolbar{{display:none}}
-    .finding, .meta, .cover{{break-inside:avoid;box-shadow:none}}
-    details.detail > pre{{display:block !important}}
-  }}
-</style></head><body><div class="wrap">
-<header class="cover">
-  <div class="scorebox"><div class="n">{score}{score_unit}</div><div class="cap">{score_cap}</div>{high_flag}</div>
-  <div class="eyebrow">Laporan Pindai Statis · flutterscan</div>
-  <h1>{app}</h1>
-  <div class="rule"></div>
-  <div class="sub">Analisis Keamanan Statis {artifact} — klasifikasi non-AI (OWASP MASVS/MSTG)</div>
-</header>
-<section class="meta">
-  <div><span class="mk">Paket</span><span class="mv mono">{pkg}</span></div>
-  <div><span class="mk">Versi</span><span class="mv">{version}</span></div>
-  <div><span class="mk">SDK</span><span class="mv">{sdk}</span></div>
-  <div><span class="mk">Platform</span><span class="mv">{dart}</span></div>
-  <div><span class="mk">Tools</span><span class="mv">{tools}</span></div>
-  <div><span class="mk">Tanggal</span><span class="mv">{ts}</span></div>
-</section>
-{execsum}
-{notice}
-{sensitivity}
-{controls}
-{endpoints}
-<div class="toolbar">
-  <span class="lbl">Saring:</span>
-  <button class="pill" data-f="all" aria-pressed="true"><b>{total}</b> Semua</button>
-  {pills}
-</div>
-{cards}
-<section class="scope">
-  <h2 class="sec" style="color:var(--navy);border-top-color:var(--line)">Cakupan &amp; batasan</h2>
+    score_unit = "<small>/100</small>" if in_scope and raw_score is not None else ""
+    right = (f'<div class="score"><span class="n">{esc(score_display)}{score_unit}</span>'
+             f'<span class="cap">{score_cap}</span>{_high_flag(counts) if in_scope else ""}</div>')
+    head = masthead(f"Laporan pindai keamanan statis {artifact} · flutterscan", app,
+                    esc(t.get("version_name") or ""), right)
+    n_vuln = len(vulns)
+    temuan = ", ".join(f"{counts.get(s, 0)} {SEV_LABEL[s].lower()}" for s in SEV_ORDER if counts.get(s, 0)) or "Tidak ada"
+    meta = meta_dl([
+        ("Paket", esc(t.get("package", "")), True),
+        ("Versi", esc(t.get("version_name") or "—"), False),
+        ("SDK", esc(t.get("sdk_label") or f'min {t.get("min_sdk", "?")} / target {t.get("target_sdk", "?")}'), False),
+        ("Platform", esc(platform), False),
+        ("Tools", esc(", ".join(tool_list) or "—"), False),
+        ("Tanggal", esc(tgl_jam(scan.get("timestamp", ""))), False),
+        ("Temuan", esc(temuan), False),
+        ("Skor", f"{esc(score_display)}{'/100' if score_unit else ''}", False),
+    ])
+    lede = (f"{n_vuln} temuan, diurutkan dari yang paling berat. Status menunjukkan keyakinan: terkonfirmasi, "
+            "dugaan, atau perlu uji dinamis. Temuan dugaan dan perlu uji dinamis harus dicek orang dulu sebelum jadi tiket.")
+    cards = "".join(_card(f) for f in vulns) if vulns else ""
+    findings = (f'<section class="findings-sec" aria-labelledby="h-findings"><h2 id="h-findings">Temuan</h2>'
+                f'<p class="lede">{lede if vulns else "Tidak ada temuan."}</p>{cards}</section>')
+    good_html = ('<section class="good-sec" aria-labelledby="h-good"><h2 id="h-good">Postur baik, sudah benar</h2>'
+                 '<p class="lede">Hal yang sudah dikerjakan dengan benar. Pertahankan di rilis berikutnya.</p>'
+                 + "".join(_card(f) for f in goods) + "</section>") if goods else ""
+    scope = f"""<section class="scope" aria-labelledby="h-scope"><h2 id="h-scope">Cakupan dan batasan</h2>
   <ul>
-    <li><b>Statis saja</b> — aplikasi tidak dijalankan; perilaku runtime &amp; sisi server tidak diuji.</li>
-    {platform_scope}
-    <li>Temuan <code>needs-dynamic</code>/<code>suspected</code> adalah indikasi, <b>perlu konfirmasi</b> manual atau pengujian dinamis.</li>
-    <li>Deteksi kripto/pinning/WebView berbasis pola pada string kode Dart — <b>keberadaan pola ≠ bukti pasti</b> implementasi aman/tidak.</li>
-  </ul>
-</section>
-<footer>flutterscan — laporan klasifikasi statis (non-AI). Kategori: OWASP MASVS/MSTG. Nilai kredensial diredaksi.
-Skor = 100 − Σ(penalti severity × faktor keyakinan); critical 25 / high 15 / medium 8 / low 3, dikali confirmed 1,0 · suspected 0,5 · needs-dynamic 0,35.
-Temuan positif &amp; info = 0. Ada critical: skor maks 60 (maks 50 bila confirmed/needs-dynamic); ada high: maks 85 (maks 70 bila confirmed/needs-dynamic).
-Severity aturan high/medium mengikuti pita skor CVSS v4.0 (FIRST): 9,0+ critical, 7,0+ high, 4,0+ medium, di bawahnya low. Skor adalah panduan, bukan vonis — baca temuannya. Cetak ke PDF via Ctrl-P.</footer>
-</div>
-<script>
-  const pills=[...document.querySelectorAll('.pill')];
-  const cards=[...document.querySelectorAll('.finding, .sec')];
-  pills.forEach(p=>p.onclick=()=>{{
-    const f=p.dataset.f;
-    pills.forEach(x=>x.setAttribute('aria-pressed', x===p));
-    cards.forEach(c=>c.style.display=(f==='all'||c.dataset.sev===f)?'':'none');
-  }});
-</script>
-</body></html>"""
+    <li><b>Statis saja</b>: aplikasi tidak dijalankan; perilaku runtime &amp; sisi server tidak diuji.</li>
+    {IOS_SCOPE if ios else ANDROID_SCOPE}
+    {DART_SCOPE if t.get("flutter") else ""}
+  </ul></section>"""
+    body = (f"{head}\n<main>\n{execsum}\n{_matrix(vulns, goods, counts)}\n{meta}\n"
+            f"{_notices(data, t, artifact, tool_list)}\n{ctx}\n{endpoints_html}\n{findings}\n{good_html}\n{scope}\n</main>\n"
+            f"{_footer(bool(score_unit))}")
+    foot = f"{t.get('app_name') or t.get('package') or artifact} {t.get('version_name') or ''}, laporan pindai statis {artifact}"
+    return page(f"flutterscan · {app}", foot, body)
 
 
 def _selfcheck():
@@ -582,10 +445,10 @@ def _selfcheck():
     out = render(data)
     assert "<!doctype html>" in out
     assert "&lt;b&gt;no mac&lt;/b&gt;" in out, "evidence not escaped"  # XSS guard
-    assert out.count('class="finding"') == 3
+    assert out.count('<article class="finding ') == 3
     assert "data-sev=\"high\"" in out and "data-sev=\"medium\"" in out
     assert "Postur baik" in out and 'data-sev="good"' in out, "positive section missing"
-    assert "✓ Baik" in out and '<p class="benefit">' in out, "positive card styling missing"
+    assert 'class="sev">Baik<' in out and '<p class="benefit">' in out, "positive card styling missing"
     assert out.index('data-sev="medium"') < out.index('Postur baik'), "positives not after vulns"
     assert "string libapp.so" in out, "source must be labelled honestly"
     assert "Server backend" in out and "api.x.y" in out and "2 jalur API" in out, "backend section missing"
@@ -597,22 +460,29 @@ def _selfcheck():
     assert '<p class="why">high karena tanpa MAC</p>' in out, "why line missing"
     assert "Kalau dibiarkan:" in out and "data bisa diubah diam-diam" in out, "impact line missing"
     assert 'href="https://mas.owasp.org/MASVS/06-MASVS-CRYPTO/"' in out, "MASVS link missing"
-    assert '<section class="execsum">' in out and "Ringkasan" in out, "exec summary missing"
+    assert '<section class="execsum"' in out and "Ringkasan" in out, "exec summary missing"
     assert "RASP/anti-tamper" in out and "frida" not in out.lower(), "RASP summary must not mention dynamic tooling"
     assert 'sens-b-high' in out and "Tinggi" in out, "sensitivity block missing"
     assert "punya endpoint login/auth/token" in out, "sensitivity signal missing"
     assert 'class="ctl ctl-no ctl-warn"' in out, "relevant+absent control must warn (pinning)"
     assert "diharapkan" in out, "expected-control tag missing"
     assert "aibox" not in out and "Lapisan AI" not in out and "uji dinamis</h2>" not in out, "AI/dynamic UI must be gone"
+    assert tgl_jam("2026-12-15T09:04:16+07:00") == "15 Des 2026, 09:04 WIB" and tgl_jam("now") == "now", "format tanggal"
     assert masvs_url("MSTG-ARCH-2") is None, "ARCH should not link"
-    assert "Platform</span><span class=\"mv\">Flutter<" in out, "platform meta wrong"
+    assert "<dt>Platform</dt><dd>Flutter<" in out, "platform meta wrong"
+    assert 'class="cell c-high" href="#f-f1"' in out and 'id="f-f1"' in out, "matrix cell must link to its card"
+    assert ">Kriptografi<" in out and ">Kode<" in out, "matrix rows per MASVS domain"
+    assert "39<small>/100</small>" in out, "score must stay on masthead"
     # notice: native → banner kuat; flutter rilis → tak ada banner; tanpa libapp.so → banner jujur
     nat = render({**data, "target": {**data["target"], "flutter": False},
                   "summary": {**data["summary"], "in_scope": False, "score": None}})
     assert '<div class="notice strong">' in nat, "native app must show surface-only banner"
     assert "Di luar cakupan" in nat and "/100" not in nat.split("</header>")[0], "native must hide /100 score"
+    assert "Ctrl-P" not in out and "needs-dynamic</code>" not in out, "kaki laporan: tanpa sisa yang tak relevan"
+    assert "Skor = 100" in out and "Skor = 100" not in nat, "rumus skor hanya bila ada skor"
+    assert "DEX/Kotlin tidak dibongkar" not in out, "catatan app native jangan muncul di app Flutter"
     assert "temuan HIGH" in out, "in-scope app with a high finding must flag HIGH on cover"
-    assert '<div class="hichip">' not in nat, "native (no score) must not show HIGH chip"
+    assert 'class="hichip"' not in nat, "native (no score) must not show HIGH chip"
     assert '<div class="notice' not in out, "flutter release scan should have no notice banner"
     dbg = render({**data, "scan": {**data["scan"], "static_tools": ["androguard"]}})
     assert "Kode Dart tidak terbaca" in dbg, "no libapp.so must show an honest banner"
