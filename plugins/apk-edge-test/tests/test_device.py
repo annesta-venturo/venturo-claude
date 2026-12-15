@@ -212,13 +212,34 @@ class CrashOtomatis(unittest.TestCase):
             logcat[0] += "12-15 08:00:10.000 E/ActivityManager( 1): ANR in a.b\n"
             self.assertIn("ANR in a.b", sesi.alive_note(dev))
 
-    def test_kill_disengaja_tidak_memicu(self):
+    def test_crash_setelah_kill_tetap_dilaporkan(self):
         with tempfile.TemporaryDirectory() as tmp:
             sesi, dev = sesi_crash(tmp, [LOG_CRASH])
-            self.assertEqual(sesi.alive_note(dev, abaikan_crash=True), "app hidup")
-            self.assertEqual(sesi.alive_note(dev), "app hidup")  # penanda sudah maju
-            self.assertFalse((sesi.dir / common.CRASH_FILE).exists())
-        self.assertEqual(destruct.SENGAJA_MATI, ("kill", "deny-permissions"))
+            self.assertIn("CRASH TERDETEKSI", sesi.alive_note(dev))  # mis. SecurityException saat relaunch
+        self.assertFalse(hasattr(destruct, "SENGAJA_MATI"))
+
+    def test_baris_milidetik_sama_dengan_penanda_tidak_hilang(self):
+        logcat = [LOG_CRASH]
+        with tempfile.TemporaryDirectory() as tmp:
+            sesi, dev = sesi_crash(tmp, logcat)
+            self.assertIn("CRASH TERDETEKSI", sesi.alive_note(dev))
+            logcat[0] += "12-15 08:00:01.000 E/ActivityManager( 1): ANR in a.b\n"  # ditulis belakangan, ms sama
+            self.assertIn("ANR in a.b", sesi.alive_note(dev))
+            self.assertEqual(sesi.alive_note(dev), "app hidup")  # tidak dilaporkan ulang
+            self.assertNotIn("FATAL", json.dumps(sesi.data))  # yang disimpan sidik, bukan isi baris
+
+    def test_native_crash_paket_panjang_dan_trace_berhenti(self):
+        native = "12-15 08:00:04.000 F/libc ( 9): Fatal signal 6 (SIGABRT), tid 12 (RenderThread), pid 9 (.venturo.njs.qc)\n"
+        self.assertEqual(len(common.filter_crash(native, "com.venturo.njs.qc")), 1)
+        self.assertEqual(common.filter_crash(native.replace(".venturo", ".lain.app"), "com.venturo.njs.qc"), [])
+        self.assertEqual(common.filter_crash(native, "id.venturo.njs.qc", {"50"}), [])  # nama ujung sama, PID lain
+        self.assertEqual(len(common.filter_crash(native, "com.venturo.njs.qc", {"9"})), 1)
+        log = (LOG_CRASH + "12-15 08:00:01.000 E/AndroidRuntime( 9): java.lang.IllegalStateException: boom\n"
+               "12-15 08:00:05.000 D/AndroidRuntime( 77): >>>>>> START com.android.internal.os.RuntimeInit <<<<<<\n"
+               "12-15 08:00:05.000 D/AndroidRuntime( 9): sisa\n")
+        lines = common.filter_crash(log, "a.b")
+        self.assertIn("IllegalStateException", lines[-1])
+        self.assertNotIn("RuntimeInit", "\n".join(lines))
 
     def test_stack_trace_anr_dan_native_crash(self):
         log = (LOG_CRASH + "12-15 08:00:01.000 E/AndroidRuntime( 9): java.lang.IllegalStateException: boom\n"
@@ -262,6 +283,11 @@ class CrashOtomatis(unittest.TestCase):
             self.assertNotIn(bocor, escaped)
         self.assertIn("Bearer ***", hasil)
         self.assertTrue(hasil.endswith("selesai"))
+        header = common.samarkan_rahasia('{"Authorization":"rawtoken"} Authorization: raw2\nCookie: session=c1; x=c2\n'
+                                         "set-cookie: sid=c3; Path=/\nsession_id=c4 ok")
+        for bocor in ("rawtoken", "raw2", "c1", "c2", "c3", "c4"):
+            self.assertNotIn(bocor, header)
+        self.assertTrue(header.endswith("ok"))
 
 
 def sesi_jeda(tmp, prog):
@@ -321,6 +347,30 @@ class HpTerputus(unittest.TestCase):
             with self.assertRaises(common.Gagal):  # mulai ulang kategori berjalan akan membuang waktu & jeda
                 record.cmd_mulai(sesi, mock.Mock(kategori="edge-siklus"))
 
+    def test_lanjut_setelah_esc_tidak_menghitung_jeda(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            now = time.time()
+            sesi = sesi_jeda(tmp, {"edge-siklus": {"mulai": now - 900}})
+            log = sesi.dir / "log.txt"
+            log.write_text("aksi terakhir\n")
+            os.utime(log, (now - 600, now - 600))  # Esc 10 menit lalu, tanpa HP terputus
+            sesi.device = mock.Mock()
+            out = io.StringIO()
+            with redirect_stdout(out):
+                record.cmd_lanjut(sesi, mock.Mock(kategori="edge-siklus"))
+            self.assertIn("sisa 10 menit", out.getvalue())
+            self.assertEqual(sesi.progress()["edge-siklus"]["jeda"], [10.0])
+
+    def test_setup_ulang_menjeda_sejak_aksi_terakhir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            now = time.time()
+            sesi = sesi_jeda(tmp, {"edge-siklus": {"mulai": now - 900}, "edge-input": {"mulai": 1, "selesai": 2}})
+            self.assertEqual(sesi.jeda(now - 600), ["edge-siklus"])
+            sesi.log("setup ulang")  # log baru tidak menggeser awal jeda
+            sesi.jeda(sesi.aktivitas_terakhir())
+            self.assertEqual(sesi.progress()["edge-siklus"]["jeda_mulai"], now - 600)
+            self.assertNotIn("jeda_mulai", sesi.progress()["edge-input"])
+
     def test_laporan_catat_jeda(self):
         notes = report.catatan_jeda({"edge-siklus": {"jeda": [2.0, 3.4]}, "edge-input": {}})
         self.assertEqual(notes, ["Kategori Siklus hidup app terjeda dua kali (5 menit) karena HP terputus; "
@@ -376,7 +426,7 @@ class KetikNonAscii(unittest.TestCase):
         self.assertIn(f"ADB_INPUT_B64 --es msg {b64}", cmd)
         self.assertLess(cmd.index("ime set com.android.adbkeyboard/.AdbIME"), cmd.index("am broadcast"))
         self.assertLess(cmd.index("mBoundToMethod=true"), cmd.index("am broadcast"))
-        self.assertNotIn("default_input_method", cmd)
+        self.assertLess(cmd.index("am broadcast"), cmd.index("default_input_method"))  # hanya untuk diagnosis
         self.assertTrue(cmd.endswith("ime set com.x/.Ime >/dev/null"))
         self.assertNotIn("; ime set com.x", device.ketik_ime_cmd("é", ""))
 
@@ -393,7 +443,10 @@ class KetikNonAscii(unittest.TestCase):
             device.ketik_ime(sesi, "ketik", "é")
         self.assertTrue(dev.shell.call_args_list[2][0][0].endswith("ime set com.x/.Ime >/dev/null"))
         dev.shell.side_effect = ["package:com.android.adbkeyboard", "com.x/.Ime", ""]  # IME diblokir: tidak terketik
-        with self.assertRaises(common.Gagal):
+        with self.assertRaisesRegex(common.Gagal, "diblokir"):
+            device.ketik_ime(sesi, "ketik", "é")
+        dev.shell.side_effect = ["package:com.android.adbkeyboard", "com.x/.Ime", device.IME_TANPA_FOKUS]
+        with self.assertRaisesRegex(common.Gagal, "tap field"):
             device.ketik_ime(sesi, "ketik", "é")
         for bad in ("é\n", "a\udcff"):
             with self.assertRaises(common.Gagal):

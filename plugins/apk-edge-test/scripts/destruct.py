@@ -136,7 +136,6 @@ def deny_permissions(sesi, dev, _):
     return f"izin dicabut: {names}; app dibuka lagi (app mati di sini bukan crash)"
 
 
-SENGAJA_MATI = ("kill", "deny-permissions")  # app mati di sini disengaja: bukan CRASH TERDETEKSI
 ACTIONS = {"network": network, "background": background, "kill": kill, "monkey": monkey,
            "rotate": rotate, "deny-permissions": deny_permissions}
 
@@ -150,7 +149,7 @@ def cli(argv):
     dev = sesi.device()
     result = ACTIONS[a.aksi](sesi, dev, a)
     sesi.log(f"{a.aksi} {a.arg or ''}: {result.splitlines()[0]}")
-    print(f"OK {result} | {sesi.alive_note(dev, abaikan_crash=a.aksi in SENGAJA_MATI)}")
+    print(f"OK {result} | {sesi.alive_note(dev)}")
 
 
 if __name__ == "__main__":

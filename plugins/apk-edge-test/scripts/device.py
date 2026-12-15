@@ -58,6 +58,7 @@ IME_POLL = 0.5  # detik antar cek keyboard sudah terikat ke field
 IME_POLL_MAKS = 20  # pemakaian pertama setelah install bisa >1 detik sampai layanan keyboard terikat
 KEYBOARD_INSTALL_TIMEOUT = 180  # detik
 IME_OK = "IME_OK"  # penanda dari HP: ADB Keyboard aktif dan teks terkirim
+IME_TANPA_FOKUS = "IME_TANPA_FOKUS"  # ADB Keyboard sudah jadi keyboard aktif tapi tidak terikat ke field teks
 DIRECTIONS = ("up", "down", "left", "right")
 RE_INSTALL_FAIL = re.compile(r"Failure \[[^\]]+\]|INSTALL_[A-Z_]+")
 NEED_UNINSTALL = ("INSTALL_FAILED_UPDATE_INCOMPATIBLE", "INSTALL_FAILED_VERSION_DOWNGRADE")
@@ -145,7 +146,7 @@ def tulis_sesi(a, apk, info, dev):
             raise Gagal(f"file akun uji tidak ada: {akun_file}")
         data["account_file"] = str(akun_file)
     if a.uji_ulang:  # Gagal sebelum session.json ditulis: sesi kosong tidak jadi "sesi sebelumnya"
-        prev, temuan = regresi.temuan_uji_ulang(info["package"], data["mulai"], folder)
+        prev, temuan = regresi.temuan_uji_ulang(info["package"], data["mulai"], folder, lingkungan=a.lingkungan)
         data.update(mode=regresi.UJI_ULANG, uji_ulang={"dari": prev.dir.name, "temuan": [f.get("kode") for f in temuan]})
     w, h = dev.screen_size()
     data.update(width=w, height=h)
@@ -161,7 +162,8 @@ def pasang_dan_buka(dev, sesi, apk, hapus_lama):
     dev.reset_state()
     install(dev, apk, sesi.pkg, hapus_lama)
     dev.run("logcat", "-c", check=False)
-    sesi.data.pop("crash_sampai", None)  # logcat baru dikosongkan: penanda cek crash mulai dari awal
+    for key in ("crash_sampai", "crash_sidik"):  # logcat baru dikosongkan: penanda cek crash mulai dari awal
+        sesi.data.pop(key, None)
     sesi.save()
     (sesi.dir / CRASH_FILE).unlink(missing_ok=True)
     dev.launch(sesi.pkg, sesi.data["activity"])
@@ -178,6 +180,7 @@ def cmd_setup(a):
     dev = Device(pick_device())
     sesi = tulis_sesi(a, apk, info, dev)
     data = sesi.data
+    sesi.jeda(sesi.aktivitas_terakhir())  # sesi dilanjutkan: kategori berjalan dijeda sejak aksi terakhir sebelum log ini
     sesi.log(f"setup {apk.name} ({a.lingkungan}) di {data['model']} ({dev.serial})")
     try:
         pasang_dan_buka(dev, sesi, apk, a.hapus_versi_lama)
@@ -203,7 +206,12 @@ def catatan_mode(sesi):
     """Mode uji ulang: daftar temuan lama + langkahnya; mode penuh: temuan sesi sebelumnya untuk diuji ulang dulu."""
     if sesi.data.get("mode") != regresi.UJI_ULANG:
         return regresi.catatan_setup(sesi)
-    return regresi.catatan_uji_ulang(*regresi.temuan_uji_ulang(sesi.pkg, sesi.data["mulai"], sesi.dir))
+    asal = SESI_DIR / sesi.data["uji_ulang"]["dari"]  # sesi asal yang dicatat saat setup, bukan sesi terbaru
+    if not (asal / "session.json").exists():
+        raise Gagal(f"MODE UJI ULANG: sesi asal temuan ({asal.name}) tidak ditemukan lagi")
+    prev = Sesi(asal)
+    kode = set(sesi.data["uji_ulang"]["temuan"])
+    return regresi.catatan_uji_ulang(prev, [f for f in prev.read_jsonl("findings.jsonl") if f.get("kode") in kode])
 
 
 # ---------- layar ----------
@@ -414,7 +422,9 @@ def ketik_ime_cmd(text, kembali):
     terikat = f'dumpsys input_method | grep "mCurId={ADB_IME} " | grep -q "mBoundToMethod=true"'
     return (f"ime enable {ADB_IME} >/dev/null; ime set {ADB_IME} >/dev/null; i=0; "
             f"until {terikat} || [ $i -ge {IME_POLL_MAKS} ]; do sleep {IME_POLL}; i=$((i+1)); done; "
-            f"if {terikat}; then am broadcast -a ADB_INPUT_B64 --es msg {b64} >/dev/null && echo {IME_OK}; fi{back}")
+            f"if {terikat}; then am broadcast -a ADB_INPUT_B64 --es msg {b64} >/dev/null && echo {IME_OK}; "
+            f"elif [ \"$(settings get secure default_input_method)\" = {shlex.quote(ADB_IME)} ]; then "
+            f"echo {IME_TANPA_FOKUS}; fi{back}")
 
 
 def bisa_utf8(text):
@@ -435,6 +445,9 @@ def ketik_ime(sesi, label, text):
                     "Tanpa itu catat case ini blocked")
     asli = dev.shell("settings get secure default_input_method")
     out = dev.shell(ketik_ime_cmd(text, "" if asli in ("null", ADB_IME) else asli))
+    if IME_TANPA_FOKUS in out.split():
+        raise Gagal("ADB Keyboard sudah aktif tapi tidak terikat ke field teks: belum ada field yang fokus (tap field "
+                    "dulu lalu ulangi ketik) atau format dumpsys HP ini berbeda. Bila tetap gagal, catat case ini blocked")
     if IME_OK not in out.split():
         raise Gagal("ADB Keyboard tidak bisa diaktifkan (diblokir HP/kebijakan?); teks tidak terketik. Catat case ini blocked")
     sesi.log(f"{label} (ADB Keyboard)")

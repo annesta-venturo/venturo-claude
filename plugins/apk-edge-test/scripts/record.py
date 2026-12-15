@@ -93,6 +93,7 @@ def cmd_lanjut(sesi, a):
     """Lanjutkan kategori yang berjalan setelah HP terputus/sesi Claude terhenti: jeda ditutup (waktu jeda tidak
     memotong batas), HP dinormalkan lagi, dan case yang sudah dicatat ditampilkan agar tidak diulang."""
     check_kategori(a.kategori, kategori_sesi(sesi))
+    sesi.jeda(sesi.aktivitas_terakhir())  # terhenti tanpa HP terputus (Esc, Claude mati): jeda sejak aksi terakhir
     prog = sesi.progress()
     p = prog.get(a.kategori, {})
     if not p.get("mulai") or p.get("selesai"):
@@ -194,8 +195,8 @@ def cmd_temuan(sesi, a):
         rec["logcat"] = potongan_logcat(sesi)
     rec["langkah"] = [sesi.mask(s) for s in rec["langkah"]]
     sesi.append_jsonl("findings.jsonl", {k: sesi.mask(v) if isinstance(v, str) else v for k, v in rec.items()})
-    if a.logcat:
-        (sesi.dir / CRASH_FILE).unlink(missing_ok=True)  # sekali pakai: crash berikutnya membawa potongannya sendiri
+    # sekali pakai, juga untuk temuan tanpa --logcat: potongan crash lama tidak menempel ke temuan lain
+    (sesi.dir / CRASH_FILE).unlink(missing_ok=True)
     sesi.log(f"temuan {rec['kode']} [{a.tingkat}] {a.judul}")
     print(f"OK temuan {rec['kode']} dicatat, screenshot {shot}")
 

@@ -117,8 +117,20 @@ class UjiUlang(unittest.TestCase):
             with self.assertRaises(common.Gagal):  # sesi sebelumnya tanpa temuan
                 regresi.temuan_uji_ulang("a.b", "2026-12-15T10:00:00+07:00", Path(tmp) / "x", Path(tmp))
             sesi_uji_ulang(tmp)
+            batal = buat_sesi(tmp, "batal", "a.b", "2026-12-14T10:00:00+07:00")  # sesi lebih baru tanpa temuan
+            batal.data["lingkungan"] = "production"
+            batal.save()
             prev, items = regresi.temuan_uji_ulang("a.b", "2026-12-15T10:00:00+07:00", Path(tmp) / "kini", Path(tmp))
             self.assertEqual((prev.dir.name, len(items)), ("penuh", 3))
+            batal.append_jsonl("findings.jsonl", temuan("T-01", "edge-input", "Login", "Prod"))
+            prev, _ = regresi.temuan_uji_ulang("a.b", "2026-12-15T10:00:00+07:00", Path(tmp) / "kini", Path(tmp))
+            self.assertEqual(prev.dir.name, "batal")  # terbaru yang punya temuan
+            lama = common.Sesi(Path(tmp) / "penuh")
+            lama.data["lingkungan"] = "staging"
+            lama.save()
+            prev, _ = regresi.temuan_uji_ulang("a.b", "2026-12-15T10:00:00+07:00", Path(tmp) / "kini", Path(tmp),
+                                               lingkungan="staging")
+            self.assertEqual(prev.dir.name, "penuh")  # lingkungan sama didahulukan
             teks = regresi.catatan_uji_ulang(prev, items)
             self.assertIn("MODE UJI ULANG: 3 temuan", teks)
             self.assertIn("  2. Isi spasi", teks)

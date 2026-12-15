@@ -37,10 +37,10 @@ def _mulai(data):
     return t if t.tzinfo else t.replace(tzinfo=WIB)
 
 
-def cari_sesi(pkg, sebelum, kecuali, root=SESI_DIR):
-    """Sesi penuh package pkg dengan waktu mulai paling akhir sebelum `sebelum` (folder `kecuali` dilewati), atau None.
-    Sesi uji ulang dilewati: isinya hanya temuan yang masih ada, jadi tidak bisa jadi pembanding lengkap."""
-    best = None
+def daftar_sesi(pkg, sebelum, kecuali, root=SESI_DIR):
+    """[(folder, data)] sesi penuh package pkg yang mulai sebelum `sebelum` (folder `kecuali` dilewati), terbaru
+    dulu. Sesi uji ulang dilewati: isinya hanya temuan yang masih ada, jadi tidak bisa jadi pembanding lengkap."""
+    calon = []
     for path in root.glob("*/session.json"):
         if path.parent.resolve() == Path(kecuali).resolve():
             continue
@@ -51,9 +51,16 @@ def cari_sesi(pkg, sebelum, kecuali, root=SESI_DIR):
         if not isinstance(data, dict) or data.get("mode") == UJI_ULANG:
             continue
         t = _mulai(data)
-        if data.get("package") == pkg and t and t < sebelum and (not best or t > best[0]):
-            best = (t, path.parent)
-    return Sesi(best[1]) if best else None
+        if data.get("package") == pkg and t and t < sebelum:
+            calon.append((t, path.parent, data))
+    calon.sort(key=lambda c: c[0], reverse=True)
+    return [(folder, data) for _, folder, data in calon]
+
+
+def cari_sesi(pkg, sebelum, kecuali, root=SESI_DIR):
+    """Sesi penuh package pkg dengan waktu mulai paling akhir sebelum `sebelum`, atau None."""
+    calon = daftar_sesi(pkg, sebelum, kecuali, root)
+    return Sesi(calon[0][0]) if calon else None
 
 
 def sesi_sebelumnya(sesi, root=SESI_DIR):
@@ -66,18 +73,23 @@ def sesi_sebelumnya(sesi, root=SESI_DIR):
     return cari_sesi(sesi.pkg, now, sesi.dir, root) if now else None
 
 
-def temuan_uji_ulang(pkg, mulai, folder, root=SESI_DIR):
-    """(sesi sebelumnya, temuan app lengkap dengan langkahnya) untuk setup --uji-ulang; Gagal bila tidak ada."""
-    prev = cari_sesi(pkg, _mulai({"mulai": mulai}), folder, root)
-    if not prev:
+def temuan_uji_ulang(pkg, mulai, folder, root=SESI_DIR, lingkungan=None):
+    """(sesi sebelumnya, temuan app lengkap dengan langkahnya) untuk setup --uji-ulang; Gagal bila tidak ada.
+    Sesi tanpa temuan (mis. dibatalkan) dilewati; sesi dengan lingkungan yang sama didahulukan."""
+    calon = daftar_sesi(pkg, _mulai({"mulai": mulai}), folder, root)
+    if not calon:
         raise Gagal("--uji-ulang: belum ada sesi sebelumnya untuk package ini. Jalankan mode penuh dulu (tanpa --uji-ulang).")
-    try:
-        temuan = prev.read_jsonl("findings.jsonl")
-    except ValueError:
-        raise Gagal(f"--uji-ulang: findings.jsonl sesi {prev.dir.name} rusak") from None
-    if not temuan:
-        raise Gagal(f"--uji-ulang: sesi {prev.dir.name} tidak punya temuan app untuk diuji ulang")
-    return prev, temuan
+    if lingkungan:  # stabil: dalam tiap kelompok tetap terbaru dulu
+        calon.sort(key=lambda c: c[1].get("lingkungan") != lingkungan)
+    for path, _ in calon:
+        prev = Sesi(path)
+        try:
+            temuan = prev.read_jsonl("findings.jsonl")
+        except ValueError:
+            raise Gagal(f"--uji-ulang: findings.jsonl sesi {prev.dir.name} rusak") from None
+        if temuan:
+            return prev, temuan
+    raise Gagal("--uji-ulang: tidak ada sesi sebelumnya yang punya temuan app untuk diuji ulang")
 
 
 def catatan_uji_ulang(prev, temuan):

@@ -4,6 +4,7 @@ Logika diambil dari apk-ai-tester-be (emulator/device.go, worker/apkinfo.go).
 Hanya Python stdlib agar jalan di Windows, macOS, dan Linux tanpa install.
 """
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -33,11 +34,17 @@ RE_LOGCAT_PID = re.compile(r"^\S+ \S+ \w/[^(]*\(\s*(\d+)\)")  # PID di baris `lo
 BULAN_LOMPAT = 6  # selisih bulan > 6: penanda dan baris logcat beda tahun (12-31 lalu 01-01)
 PEMISAH_PID = "--pid--"
 CRASH_MAKS_BARIS = 30
+SIDIK_PANJANG = 16
+COMM_MAKS = 15  # Bionic mencetak nama proses dari /proc/self/comm: 15 karakter terakhir nama paket
 CRASH_FILE = "crash-terakhir.txt"  # potongan logcat crash terakhir, dipakai `record.py temuan --logcat`
 RE_JWT = re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]+")
-RE_AUTH = re.compile(r"(?i)((?:bearer|basic)\s+|authorization:\s*\w+\s+)[\w.~+/=-]+")
+RE_AUTH = re.compile(r"(?i)((?:bearer|basic)\s+)[\w.~+/=-]+")
+# header Authorization (skema boleh tidak ada) dan Cookie/Set-Cookie: seluruh nilainya sampai kutip/akhir baris
+RE_HEADER_RAHASIA = re.compile(r"(?i)((?:authorization|cookie)(?:\\?[\"'])?\s*[:=]\s*(?:\\?[\"'])?"
+                               r"(?:(?:bearer|basic)\s+)?)[^\"'\\}\r\n]+")
 # kutip boleh ber-escape (JSON di dalam string log: {\"password\":\"x\"})
-RE_KUNCI_RAHASIA = re.compile(r"(?i)((?:password|passwd|pwd|token|secret|api[_-]?key|otp)(?:\\?[\"'])?\s*[:=]\s*"
+RE_KUNCI_RAHASIA = re.compile(r"(?i)((?:password|passwd|pwd|token|secret|api[_-]?key|otp|session(?:[_-]?id)?)"
+                              r"(?:\\?[\"'])?\s*[:=]\s*"
                               r"(?:\\?[\"'])?)[^\s\"',}&\\]+")
 
 
@@ -280,29 +287,51 @@ def filter_crash(logcat, pkg, pids=None):
     yang berjalan: error Flutter hanya diambil dari PID itu (kosong/None: app mati, semua error Flutter diambil)."""
     q = re.escape(pkg)
     proses = re.compile(rf"Process: {q}(?:[,:]|$)")
-    lain = re.compile(rf"ANR in {q}(?![\w.])|Fatal signal .*\({q}\)")
-    out, fatal, trace = [], "", False
+    lain = re.compile(rf"ANR in {q}(?![\w.])|Fatal signal .*?(?:pid (?P<pid>\d+) )?\({re.escape(pkg[-COMM_MAKS:])}\)")
+    out, fatal, trace = [], "", ""
     for line in logcat.splitlines():
         if "FATAL EXCEPTION" in line:
-            fatal, trace = line, False
+            fatal, trace = line, ""
         elif fatal and "Process: " in line:
-            trace = bool(proses.search(line))
+            trace = pid_baris(line) if proses.search(line) else ""
             if trace:
                 out += [fatal, line]
             fatal = ""
-        elif (trace and "AndroidRuntime" in line) or baris_error(line, lain, pids):
+        elif trace and "AndroidRuntime" in line:
+            trace, ambil = baris_trace(line, trace)
+            out += ambil
+        elif baris_error(line, lain, pids):
             out.append(line)
     return out
 
 
+def baris_trace(line, trace):
+    """(PID trace, [baris]) untuk baris AndroidRuntime setelah crash: PID lain (uiautomator, am, monkey) = stack
+    trace usai, baris itu dan sesudahnya tidak diambil."""
+    return (trace, [line]) if pid_baris(line) == trace else ("", [])
+
+
+def pid_baris(line):
+    """PID di baris `logcat -v time`, atau '-' bila tidak terbaca (stack trace tetap ikut)."""
+    pid = RE_LOGCAT_PID.match(line)
+    return pid.group(1) if pid else "-"
+
+
 def baris_error(line, lain, pids=None):
-    """ANR/native crash milik app (pola `lain`) atau error Flutter dari PID app."""
-    if lain.search(line):
-        return True
+    """ANR/native crash milik app (pola `lain`; native crash dari PID app bila tercetak, karena nama proses hanya
+    15 karakter terakhir paket) atau error Flutter dari PID app."""
+    milik = lain.search(line)
+    if milik:
+        return pid_cocok(milik.group("pid"), pids)
     if "flutter" not in line or not RE_FLUTTER_ERROR.search(line):
         return False
     pid = RE_LOGCAT_PID.match(line)
-    return not pids or not pid or pid.group(1) in pids
+    return pid_cocok(pid and pid.group(1), pids)
+
+
+def pid_cocok(pid, pids):
+    """PID tidak tercetak atau app mati (pids kosong): dianggap milik app."""
+    return not pids or not pid or pid in pids
 
 
 def lebih_baru(waktu, sampai):
@@ -312,12 +341,18 @@ def lebih_baru(waktu, sampai):
     selisih = int(waktu[:2]) - int(sampai[:2])
     if abs(selisih) > BULAN_LOMPAT:
         return selisih < 0  # 01-xx setelah penanda 12-xx = tahun baru
-    return waktu > sampai
+    return waktu >= sampai  # milidetik sama dengan penanda: baris yang sudah dilaporkan dibuang lewat sidik
+
+
+def sidik(line):
+    """Sidik baris logcat di session.json (isi baris bisa memuat rahasia: tidak disimpan apa adanya)."""
+    return hashlib.sha256(line.encode("utf-8", "replace")).hexdigest()[:SIDIK_PANJANG]
 
 
 def samarkan_rahasia(text):
     """Token JWT/Bearer dan nilai password/token/secret di potongan logcat diganti ***."""
     text = RE_JWT.sub("***", text)
+    text = RE_HEADER_RAHASIA.sub(r"\1***", text)
     text = RE_AUTH.sub(r"\1***", text)
     return RE_KUNCI_RAHASIA.sub(r"\1***", text)
 
@@ -524,15 +559,21 @@ class Sesi:
         prog = self.progress() if prog is None else prog
         return {k: p for k, p in prog.items() if p.get("mulai") and not p.get("selesai")}
 
-    def jeda(self):
-        """Tandai jeda kategori yang berjalan (HP terputus); kembalikan nama kategori yang sedang dijeda."""
+    def jeda(self, sejak=None):
+        """Tandai jeda kategori yang berjalan (HP terputus: sejak sekarang; sesi terhenti karena Esc/Claude mati:
+        sejak aksi terakhir); kembalikan nama kategori yang sedang dijeda."""
         prog = self.progress()
         names = list(self.berjalan(prog))
         for k in names:
-            prog[k].setdefault("jeda_mulai", time.time())
+            prog[k].setdefault("jeda_mulai", max(sejak or time.time(), prog[k]["mulai"]))
         if names:
             self.save_progress(prog)
         return names
+
+    def aktivitas_terakhir(self):
+        """Waktu aksi terakhir (mtime log.txt), atau None. Dipakai sebelum aksi pertama setelah sesi terhenti."""
+        log = self.dir / "log.txt"
+        return log.stat().st_mtime if log.exists() else None
 
     def over_limit(self):
         for name, p in self.berjalan().items():
@@ -557,25 +598,30 @@ class Sesi:
             return []
         return [json.loads(l) for l in path.read_text("utf-8").splitlines() if l.strip()]
 
-    def crash_baru(self, dev, abaikan=False):
-        """Potongan logcat crash/ANR/Unhandled Exception sejak cek terakhir (penanda waktu di session.json), atau ''.
-        abaikan=True (app sengaja dimatikan: kill, deny-permissions): penanda maju tanpa peringatan."""
+    def crash_baru(self, dev):
+        """Potongan logcat crash/ANR/Unhandled Exception sejak cek terakhir (penanda waktu + sidik baris pada waktu
+        penanda di session.json), atau ''. kill/deny-permissions tidak menulis FATAL: crash setelah relaunch tetap
+        dilaporkan."""
         sampai = self.data.get("crash_sampai", "")
-        baru = [l for l in dev.crash_lines(self.pkg) if RE_LOGCAT_WAKTU.match(l) and lebih_baru(l[LOGCAT_WAKTU], sampai)]
+        sudah = set(self.data.get("crash_sidik", []))
+        baru = [l for l in dev.crash_lines(self.pkg) if RE_LOGCAT_WAKTU.match(l)
+                and lebih_baru(l[LOGCAT_WAKTU], sampai) and sidik(l) not in sudah]
         if not baru:
             return ""
-        self.data["crash_sampai"] = baru[-1][LOGCAT_WAKTU]  # logcat urut waktu: baris terakhir = paling baru
+        akhir = baru[-1][LOGCAT_WAKTU]  # logcat urut waktu: baris terakhir = paling baru
+        lama = sudah if akhir == sampai else set()
+        self.data.update(crash_sampai=akhir, crash_sidik=sorted(lama | {sidik(l) for l in baru if l.startswith(akhir)}))
         self.save()
-        if abaikan or not any(RE_CRASH_BERAT.search(l) for l in baru):
+        if not any(RE_CRASH_BERAT.search(l) for l in baru):
             return ""
         teks = self.mask(samarkan_rahasia("\n".join(baru[:CRASH_MAKS_BARIS])))  # awal: jenis exception + frame teratas
         (self.dir / CRASH_FILE).write_text(teks, "utf-8")
         return teks
 
-    def alive_note(self, dev, abaikan_crash=False):
+    def alive_note(self, dev):
         """Status app setelah aksi + peringatan crash baru di logcat (tanpa perintah `crash` terpisah)."""
         note = "app hidup" if dev.is_running(self.pkg) else "APP TIDAK BERJALAN"
-        crash = self.crash_baru(dev, abaikan_crash)
+        crash = self.crash_baru(dev)
         if crash:
             note += f"\nCRASH TERDETEKSI (catat temuan high dengan --logcat):\n{crash}"
         return note
