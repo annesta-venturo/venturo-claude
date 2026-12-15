@@ -154,37 +154,49 @@ def html_block(diff: dict | None) -> str:
     if diff["new"]:
         parts.append(f"<br>Baru:<ul>{items(diff['new'])}</ul>")
     if diff["fixed"]:
-        parts.append(f"Beres:<ul>{items(diff['fixed'])}</ul>")
+        parts.append(f"<br>Beres:<ul>{items(diff['fixed'])}</ul>")
     return "".join(parts) + "</div>"
 
 
-def _selfcheck() -> None:
-    import tempfile
-    with tempfile.TemporaryDirectory() as tmp:
-        os.environ["FLUTTERSCAN_HISTORY_DIR"] = tmp
-        try:
-            assert stable_id("F", "C", "L", "minSdk 24") == stable_id("F", "C", "L", "minSdk 26"), "angka judul diabaikan"
-            assert stable_id("F", "C", "L", "a") != stable_id("F", "C", "L2", "a"), "lokasi beda -> ID beda"
-            taken: set[str] = set()
-            assert [unique_id("F-x", taken) for _ in range(3)] == ["F-x", "F-x-2", "F-x-3"]
-            assert status_lines("testbed") == ["testbed: belum di-scan"], "belum pernah scan != aman"
-            a = {"id": "F-a", "severity": "high", "title": "A"}
-            b = {"id": "F-b", "severity": "low", "title": "B"}
-            c = {"id": "F-c", "severity": "critical", "title": "C"}
-            first = record(entry("apk", "com.x.testbed", "Testbed", 70, [a, b], "/r.html"))
-            assert first["previous"] is None
-            second = record(entry("apk", "com.x.testbed", "Testbed", 50, [b, c], "/r.html"))
-            assert ([f["id"] for f in second["new"]], second["still"], [f["id"] for f in second["fixed"]]) == (
-                ["F-c"], ["F-b"], ["F-a"]), second
-            assert "1 baru" in html_block(second) and html_block(first) == "", "blok hanya bila ada scan sebelumnya"
-            row = status_lines("testbed")[0]
-            assert row.startswith("Testbed [APK] 50 | 1 critical, 1 low | hari ini | 1 baru, 1 beres"), row
-            later = _now() + timedelta(days=STALE_DAYS + 1)
-            assert "scan ulang" in status_lines("TESTBED", later)[0], "hasil lama ditandai"
-            assert len(status_lines()) == 2 and status_lines("lain") == ["lain: belum di-scan"]
-            assert _folder("com.x/../y") == "com.x_.._y" and _folder("待办") == "待办", "aman untuk nama folder"
-        finally:
+class temp_history_dir:
+    """Riwayat di folder sementara (tes), env lama dikembalikan setelahnya."""
+    def __enter__(self) -> str:
+        import tempfile
+        self._tmp = tempfile.TemporaryDirectory()
+        self._old = os.environ.get("FLUTTERSCAN_HISTORY_DIR")
+        os.environ["FLUTTERSCAN_HISTORY_DIR"] = self._tmp.name
+        return self._tmp.name
+
+    def __exit__(self, *exc) -> None:
+        if self._old is None:
             del os.environ["FLUTTERSCAN_HISTORY_DIR"]
+        else:
+            os.environ["FLUTTERSCAN_HISTORY_DIR"] = self._old
+        self._tmp.cleanup()
+
+
+def _selfcheck() -> None:
+    with temp_history_dir():
+        assert stable_id("F", "C", "L", "minSdk 24") == stable_id("F", "C", "L", "minSdk 26"), "angka judul diabaikan"
+        assert stable_id("F", "C", "L", "a") != stable_id("F", "C", "L2", "a"), "lokasi beda -> ID beda"
+        taken: set[str] = set()
+        assert [unique_id("F-x", taken) for _ in range(3)] == ["F-x", "F-x-2", "F-x-3"]
+        assert status_lines("testbed") == ["testbed: belum di-scan"], "belum pernah scan != aman"
+        a = {"id": "F-a", "severity": "high", "title": "A"}
+        b = {"id": "F-b", "severity": "low", "title": "B"}
+        c = {"id": "F-c", "severity": "critical", "title": "C"}
+        first = record(entry("apk", "com.x.testbed", "Testbed", 70, [a, b], "/r.html"))
+        assert first["previous"] is None
+        second = record(entry("apk", "com.x.testbed", "Testbed", 50, [b, c], "/r.html"))
+        assert ([f["id"] for f in second["new"]], second["still"], [f["id"] for f in second["fixed"]]) == (
+            ["F-c"], ["F-b"], ["F-a"]), second
+        assert "1 baru" in html_block(second) and html_block(first) == "", "blok hanya bila ada scan sebelumnya"
+        row = status_lines("testbed")[0]
+        assert row.startswith("Testbed [APK] 50 | 1 critical, 1 low | hari ini | 1 baru, 1 beres"), row
+        later = _now() + timedelta(days=STALE_DAYS + 1)
+        assert "scan ulang" in status_lines("TESTBED", later)[0], "hasil lama ditandai"
+        assert len(status_lines()) == 2 and status_lines("lain") == ["lain: belum di-scan"]
+        assert _folder("com.x/../y") == "com.x_.._y" and _folder("待办") == "待办", "aman untuk nama folder"
     print("history selfcheck OK")
 
 

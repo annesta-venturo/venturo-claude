@@ -369,7 +369,8 @@ def _notices(data, t, artifact, tool_list):
                              + (f' <b>Bila ternyata terbuka: CVSS {esc(m["cvss_if_open"])} (Critical).</b>'
                                 if m.get("cvss_if_open") else "") + '</li>'
                              for m in mc) + '</ul></div>')
-    return notice
+    from history import html_block
+    return notice + html_block(data.get("previous_scan"))   # perbandingan dengan scan sebelumnya (riwayat lokal)
 
 
 def render(data):

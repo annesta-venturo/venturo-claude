@@ -112,8 +112,40 @@ def run_scan(apk: Path, use_gitleaks: bool, quiet: bool) -> dict:
     return report
 
 
+def _base(apk: Path) -> str:
+    return apk.stem.replace(" ", "_")
+
+
+def report_path(apk: Path, out_dir: Path, fmt: str) -> Path:
+    """File laporan yang dicatat di riwayat: HTML bila ditulis, selain itu JSON."""
+    return out_dir / (f"findings-{_base(apk)}.json" if fmt == "json" else f"report-{_base(apk)}.html")
+
+
+def remember(kind: str, report: dict, items: list[dict], app: str | None, name: str | None,
+             where: Path | str) -> dict:
+    """Catat scan di riwayat lokal (~/.venturo, bukan repo) + pasang perbandingannya di report["history"]."""
+    import history
+    report["previous_scan"] = history.record(history.entry(
+        kind, app or name or "app", name, (report.get("summary") or {}).get("score"), items, str(where)))
+    return report["previous_scan"]
+
+
+def remember_app(kind: str, report: dict, artifact: Path, where: Path | str) -> dict:
+    """APK/IPA: temuan non-positif; app = paket/bundle ID, cadangan nama app lalu nama file."""
+    t = report.get("target") or {}
+    return remember(kind, report, [x for x in report["findings"] if not x.get("positive")],
+                    t.get("package") or t.get("app_name") or artifact.stem, t.get("app_name"), where)
+
+
+def history_line(diff: dict | None) -> str | None:
+    if not diff or not diff.get("previous"):
+        return None
+    return (f"dibanding scan {diff['previous'][:16].replace('T', ' ')}: {len(diff['new'])} baru, "
+            f"{len(diff['fixed'])} beres, {len(diff['still'])} masih ada")
+
+
 def write_outputs(report: dict, apk: Path, out_dir: Path, fmt: str) -> dict:
-    base = apk.stem.replace(" ", "_")
+    base = _base(apk)
     out_dir.mkdir(parents=True, exist_ok=True)
     paths = {}
     if fmt in ("json", "both"):
@@ -136,6 +168,8 @@ def print_summary(report: dict, paths: dict) -> None:
           f"  |  baik {s.get('good', 0)}")
     for m in report.get("must_check") or []:
         print(f"  WAJIB CEK {m['id']}: {m['title']}")
+    if history_line(report.get("previous_scan")):
+        print(f"  {history_line(report['previous_scan'])}")
     for k, p in paths.items():
         print(f"  {k:8}: {p}")
     if "html" in paths:
@@ -270,6 +304,7 @@ def wizard() -> int:
     out_dir = Path(ask("Folder output", str(apk.parent))).expanduser()
     print("\nMemindai…")
     report = run_scan(apk, use_gl, quiet=False)
+    remember_app("apk", report, apk, report_path(apk, out_dir, "both"))
     paths = write_outputs(report, apk, out_dir, "both")
     print_summary(report, paths)
     if ask("Buka laporan di browser?", "n").lower().startswith("y"):
@@ -361,6 +396,10 @@ def run_combined(apk_report: dict, apk: Path, repo: Path, a: argparse.Namespace)
     comb["version"] = source_scan.version_check(repo, (apk_report.get("target") or {}).get("version_name"))
     fmt = a.format or SOURCE_DEFAULT_FORMAT
     out_dir = Path(a.out_dir).expanduser() if a.out_dir else apk.parent
+    remember("gabungan", comb, [{**x, "id": x["mid"]} for x in comb["merged"]],
+             comb["package"] or comb["application_id"], (apk_report.get("target") or {}).get("app_name"),
+             "(stdout)" if a.stdout else out_dir / (f"laporan-{_slug(comb)}-gabungan.html" if fmt in ("html", "both")
+                                                    else f"combined-{apk.stem}.json"))
     if a.stdout:
         sys.stdout.write(render_source.render_combined(comb) if fmt == "html"
                          else json.dumps(comb, indent=1, ensure_ascii=False) + "\n")
@@ -377,6 +416,8 @@ def run_combined(apk_report: dict, apk: Path, repo: Path, a: argparse.Namespace)
         status(f"  skor APK {s['score']}  |  " + "  ".join(f"{k} {v}" for k, v in s["counts"].items())
                + f"  |  keduanya {s['by_origin']['keduanya']}, APK saja {s['by_origin']['apk']}, "
                f"source saja {s['by_origin']['source']}")
+        if history_line(comb.get("previous_scan")):
+            status(f"  {history_line(comb['previous_scan'])}")
         if comb["package_match"] is False:
             status(f"  PERINGATAN: paket APK {comb['package']} beda dengan repo {comb['application_id']}")
     return fail_under_gate(comb["summary"]["score"], a.fail_under, apk.name)
@@ -407,10 +448,16 @@ def run_source(repo: Path, a: argparse.Namespace) -> int:
     if rep is None:
         return 2
     fmt = a.format or SOURCE_DEFAULT_FORMAT
+    import merge
     import render_source
-    html = render_source.render_source(rep) if fmt in ("html", "both") else None
     out_dir = Path(a.out_dir).expanduser() if a.out_dir else Path.cwd()
-    write_report(rep, html, out_dir / f"source-{Path(rep['repo']).name}", fmt, a.stdout)
+    stem = out_dir / f"source-{Path(rep['repo']).name}"
+    cfg = rep.get("config") or {}
+    remember("source", rep, merge.secret_items(rep) + (cfg.get("findings") or []) + merge.library_items(rep.get("libraries") or {}),
+             cfg.get("application_id") or Path(rep["repo"]).name, cfg.get("app_label"),
+             "(stdout)" if a.stdout else stem.with_suffix(".html" if fmt in ("html", "both") else ".json"))
+    html = render_source.render_source(rep) if fmt in ("html", "both") else None
+    write_report(rep, html, stem, fmt, a.stdout)
     if not a.quiet:
         gl = rep["gitleaks"]
         if gl["ran"]:
@@ -427,6 +474,8 @@ def run_source(repo: Path, a: argparse.Namespace) -> int:
         status(f"  library: {len(lib['findings'])} celah dikenal dari {lib['checked']} paket"
                + (f"  PERINGATAN: {lib['warning']}" if lib.get("warning") else "")
                if lib["ran"] else f"  library TIDAK dicek: {lib['reason']}")
+        if history_line(rep.get("previous_scan")):
+            status(f"  {history_line(rep['previous_scan'])}")
     return 0
 
 
@@ -451,12 +500,13 @@ def run_ios(ipa: Path, a: argparse.Namespace) -> int:
         print(f"IPA tak bisa dipindai: {ipa} ({e}). Pastikan file .ipa utuh dan hasil export Xcode.",
               file=sys.stderr)
         return 2
+    out_dir = Path(a.out_dir).expanduser() if a.out_dir else ipa.parent
+    remember_app("ipa", report, ipa, "(stdout)" if a.stdout else report_path(ipa, out_dir, a.format or "both"))
     if a.stdout:
         fmt = a.format if a.format in ("json", "html") else "json"
         out = rnd.render(report) if fmt == "html" else json.dumps(report, indent=1, ensure_ascii=False)
         sys.stdout.write(out + ("\n" if not out.endswith("\n") else ""))
     else:
-        out_dir = Path(a.out_dir).expanduser() if a.out_dir else ipa.parent
         paths = write_outputs(report, ipa, out_dir, a.format or "both")
         if not a.quiet:
             print_summary(report, paths)
@@ -621,6 +671,18 @@ def _check_stable_ids() -> None:
     assert len({x["id"] for x in F.items}) == 2, "temuan kembar tetap dapat ID unik"
 
 
+def _check_remember() -> None:
+    """Riwayat tak boleh menimpa data laporan: laporan source memakai key `history` untuk secret riwayat git."""
+    import history
+    with history.temp_history_dir():
+        rep = {"history": [{"RuleID": "x"}], "summary": {"score": None}}
+        item = {"id": "S-1", "severity": "high", "title": "t"}
+        remember("source", rep, [item], "com.x", "X", "/r.json")
+        diff = remember("source", rep, [], "com.x", "X", "/r.json")
+        assert rep["history"] == [{"RuleID": "x"}], "secret riwayat git tertimpa"
+        assert [f["id"] for f in diff["fixed"]] == ["S-1"] and history_line(diff).endswith("0 baru, 1 beres, 0 masih ada")
+
+
 # ---------- entrypoint ----------
 
 def main() -> int:
@@ -672,6 +734,9 @@ def main() -> int:
         import merge
         merge._selfcheck()
         _check_stable_ids()
+        import history
+        history._selfcheck()
+        _check_remember()
         import merge as _mg
         rs = report_set(_mg.merge(*_mg._fixture()))
         assert sorted(rs) == ["apk", "gabungan", "source"] and all("<html" in h for h in rs.values()), "3 laporan"
@@ -735,7 +800,8 @@ def main() -> int:
     if mode == "combined":   # APK + repo tersedia -> satu laporan gabungan
         return run_combined(report, apk, Path(a.source).expanduser(), a)
 
-
+    out_dir = Path(a.out_dir).expanduser() if a.out_dir else apk.parent
+    remember_app("apk", report, apk, "(stdout)" if a.stdout else report_path(apk, out_dir, a.format or "both"))
     if a.stdout:  # pipeline: hasil ke stdout, ringkasan ke stderr
         fmt = a.format if a.format in ("json", "html") else "json"
         out = (json.dumps(report, indent=1, ensure_ascii=False) if fmt == "json"
@@ -746,7 +812,6 @@ def main() -> int:
             sc = f"skor {s['score']}/100" if s.get("score") is not None else "di luar cakupan (native)"
             print(f"[flutterscan] {report['target'].get('package','?')} {sc}", file=sys.stderr)
     else:
-        out_dir = Path(a.out_dir).expanduser() if a.out_dir else apk.parent
         paths = write_outputs(report, apk, out_dir, a.format or "both")
         if not a.quiet:
             print_summary(report, paths)

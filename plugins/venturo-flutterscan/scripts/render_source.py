@@ -6,6 +6,7 @@ commit), nilai secret tidak pernah ada.
 """
 from __future__ import annotations
 
+from history import html_block
 from merge import library_items, secret_items
 from render import SEV_LABEL, SEV_ORDER, _card, esc, masthead, meta_dl, page
 
@@ -63,7 +64,7 @@ def render_source(rep: dict) -> str:
 <p class="verdict">{verdict} Tidak ada skor: skor hanya untuk APK yang dirilis.</p>
 <p class="lede" style="margin-top:12px">Secret di file dan riwayat git, konfigurasi Android, library dengan celah dikenal (non-AI).</p>
 {meta}
-{_notices(rep)}
+{html_block(rep.get("previous_scan"))}{_notices(rep)}
 {_section("Secret di repo", secrets, "Tidak ada secret yang terdeteksi gitleaks.")}
 <section><h2>File kredensial ter-commit</h2>{cred_html}</section>
 {_section("Konfigurasi Android", configs, "Tidak ada temuan konfigurasi.")}
@@ -109,6 +110,7 @@ def render_combined(comb: dict) -> str:
                        + (f' Bila ternyata terbuka: CVSS {esc(m["cvss_if_open"])} (Critical).' if m.get("cvss_if_open") else "")
                        + "</div>")
     notices.append(_notices(src, comb["uncertain"]))
+    notices.insert(0, html_block(comb.get("previous_scan")))   # perbandingan dengan scan sebelumnya
     good = comb.get("good") or []
     good_html = ("\n".join(_card(g) for g in good)) if good else ""
     name = esc(t.get("app_name") or t.get("package") or "app")
