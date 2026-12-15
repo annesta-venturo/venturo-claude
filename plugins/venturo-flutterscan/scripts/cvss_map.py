@@ -37,6 +37,16 @@ RULES: dict[str, tuple[str, str]] = {
                      "Skor ini berlaku HANYA bila aturan akses di server ternyata terbuka (AT:P): siapa pun bisa "
                      "membaca dan mengubah seluruh data lewat internet tanpa login."),
     "CLEARTEXT": _ON_PATH_CLEARTEXT,
+    "IOS_TLS_BYPASS": (_ON_PATH_CLEARTEXT[0],
+                       "Jika jalur ini menonaktifkan validasi TLS, pihak di jalur jaringan yang sama (AV:A, AT:P) "
+                       "dapat membaca atau mengubah data sesi (VC:H/VI:H). "
+                       "Bukan critical karena perlu posisi di jalur trafik. Bukan medium karena data sesi dapat "
+                       "terpapar dan respons dapat diubah. Bukti simbol dinilai terpisah lewat confidence."),
+    "IOS_PACKAGED_ENV": ("AV:N/AC:L/AT:P/PR:N/UI:N/VC:L/VI:L/VA:N",
+                         "File dapat dibaca dari IPA yang didistribusikan. Dampak pada layanan berlaku jika file "
+                         "memuat kredensial aktif (AT:P). Bukan high karena hak akses luas belum terbukti. "
+                         "Bukan low karena kredensial yang aktif dapat dipakai untuk membaca atau mengubah "
+                         "data dalam cakupan izinnya."),
     "IOS_DEBUGGABLE": ("AV:P/AC:L/AT:P/PR:N/UI:P/VC:H/VI:H/VA:N",
                        "Akses fisik dan perangkat yang mengizinkan debugging diperlukan. "
                        "Debugger dapat membaca dan mengubah memori proses."),

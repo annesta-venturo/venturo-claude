@@ -513,7 +513,7 @@ def audit_macho_binary(
             title=f"Atribut Keychain Terlalu Longgar (kSecAttrAccessibleAlways) ({display_name})",
             severity="MEDIUM",
             masvs="MASVS-STORAGE",
-            description="Item Keychain memakai kSecAttrAccessibleAlways sehingga tetap dapat dibaca saat perangkat terkunci.",
+            description="Referensi kSecAttrAccessibleAlways terdeteksi. Jika dipakai, item Keychain dapat diakses saat perangkat terkunci.",
             evidence=", ".join(kc_hits[:4]),
             recommendation="Gunakan kSecAttrAccessibleWhenUnlockedThisDeviceOnly atau kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly.",
             snippet="\n".join(f"Keychain Const: {s}" for s in kc_hits[:4]),

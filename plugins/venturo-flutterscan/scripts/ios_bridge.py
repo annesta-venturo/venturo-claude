@@ -25,7 +25,7 @@ from ios.ios_scanner import scan_ipa  # noqa: E402
 CONFIRMED_IOS_RULES = frozenset({
     "IOS-GET-TASK-ALLOW", "IOS-MINOS-OLD", "IOS-ATS-ARBITRARY-LOADS",
     "IOS-ATS-WEB-ARBITRARY-LOADS", "IOS-ATS-EXCEPTIONS", "IOS-FILE-SHARING-ENABLED",
-    "IOS-URL-SCHEMES", "FLUTTER-ENV-FILE",
+    "IOS-URL-SCHEMES", "FLUTTER-ENV-FILE", "IOS-NO-PIE",
 })
 
 
@@ -83,6 +83,8 @@ IOS_CVSS = {
     "IOS-FILE-SHARING-ENABLED": "IOS_FILE_SHARING",
     "IOS-ATS-ARBITRARY-LOADS": "CLEARTEXT",
     "IOS-ATS-WEB-ARBITRARY-LOADS": "CLEARTEXT",
+    "IOS-NATIVE-SSL-BYPASS": "IOS_TLS_BYPASS",
+    "FLUTTER-ENV-FILE": "IOS_PACKAGED_ENV",
 }
 IOS_WHY = {
     "IOS_DEBUGGABLE": ("Severity medium: debugger dapat membaca dan mengubah memori aplikasi. "
@@ -95,6 +97,27 @@ IOS_WHY = {
     "ACCESS_RULES": ("Severity medium: aturan akses Firebase harus ditinjau. "
                      "Bukan high karena IPA tidak membuktikan aturan akses terbuka. "
                      "Bukan low karena aturan terbuka bisa membocorkan atau mengubah data backend."),
+    "IOS_TLS_BYPASS": ("Severity high: jika selector dipakai untuk menonaktifkan validasi, pihak di jalur jaringan "
+                       "dapat membaca data sesi dan mengubah respons. Bukan critical karena perlu posisi di jalur "
+                       "trafik. Bukan medium karena dampaknya mencakup kerahasiaan dan integritas sesi. "
+                       "Tetap dugaan sampai pemakaian selector dikonfirmasi."),
+    "IOS_PACKAGED_ENV": ("Severity medium: file konfigurasi ikut terdistribusi dan dapat dibaca dari paket. "
+                         "Bukan high karena tidak ada bukti kredensial berhak akses luas. Bukan low karena "
+                         "kredensial aktif di dalam file bisa memberi akses ke data atau layanan. "
+                         "Yang terkonfirmasi adalah keberadaan file."),
+}
+
+IOS_LOW_WHY = {
+    "IOS-MINOS-OLD": "Dukungan OS lama menambah risiko paparan pada perangkat yang belum menerima perbaikan keamanan.",
+    "IOS-NATIVE-WEAK-CRYPTO": "Simbol kriptografi lama terlihat. Pemakaian untuk melindungi data sensitif belum terbukti.",
+    "IOS-NATIVE-INSECURE-RANDOM": "Impor PRNG terlihat. Penggunaan untuk token atau kunci belum terbukti.",
+    "IOS-NATIVE-KEYCHAIN-ACCESSIBLE": "Referensi atribut akses longgar terlihat. Konfigurasi item Keychain belum terbukti.",
+    "IOS-NATIVE-UIWEBVIEW": "Komponen lama terdeteksi. Konten tak tepercaya atau bridge JavaScript belum terbukti.",
+    "IOS-NATIVE-BANNED-API": "Impor API C berisiko terlihat. Alur dari input tak tepercaya belum terbukti.",
+    "IOS-NO-PIE": "Flag PIE tidak aktif, sehingga hardening alamat memori berkurang.",
+    "IOS-NO-STACK-CANARY": "Simbol stack canary tidak terlihat. Kondisi fungsi yang diproteksi masih perlu ditinjau.",
+    "NET-CLEARTEXT-URL": "Konfigurasi ATS tidak menunjukkan izin HTTP yang berlaku untuk host ini. "
+                         "Pemakaian aktual dan API jaringan yang dipakai masih perlu dikonfirmasi.",
 }
 
 
@@ -110,12 +133,20 @@ def _safe_text(value: str) -> str:
                    _scrub(value or ""))
 
 
-def _insecure_ats_domains(ats: dict) -> dict:
+def _ats_exception_domains(ats: dict) -> dict:
     domains = ats.get("NSExceptionDomains")
-    return {host.lower(): cfg for host, cfg in domains.items() if isinstance(cfg, dict) and (
-        cfg.get("NSExceptionAllowsInsecureHTTPLoads") is True
-        or cfg.get("NSTemporaryExceptionAllowsInsecureHTTPLoads") is True
-    )} if isinstance(domains, dict) else {}
+    if not isinstance(domains, dict):
+        return {}
+    return {host.lower(): cfg for host, cfg in domains.items() if isinstance(cfg, dict)}
+
+
+def _allows_insecure_http(cfg: dict) -> bool:
+    return (cfg.get("NSExceptionAllowsInsecureHTTPLoads") is True
+            or cfg.get("NSTemporaryExceptionAllowsInsecureHTTPLoads") is True)
+
+
+def _has_insecure_ats_domains(ats: dict) -> bool:
+    return any(_allows_insecure_http(cfg) for cfg in _ats_exception_domains(ats).values())
 
 
 def _cleartext_hosts(findings: list[Finding]) -> list[str]:
@@ -124,30 +155,34 @@ def _cleartext_hosts(findings: list[Finding]) -> list[str]:
     return sorted(h for h in hosts if h and not any(h == d or h.endswith("." + d) for d in ignored))
 
 
-def _ats_finding_for_hosts(findings: list[Finding], ats: dict, hosts: list[str]) -> Finding | None:
-    if not hosts:
-        return None
-    exceptions = _insecure_ats_domains(ats)
-    explicit = ats.get("NSExceptionDomains")
-    explicit = explicit if isinstance(explicit, dict) else {}
-    for f in findings:
-        if (f.rule_id == "IOS-ATS-ARBITRARY-LOADS" and not ats_global_loads_ignored(ats)
-                and any(h not in explicit for h in hosts)):
-            return f
-        if f.rule_id == "IOS-ATS-EXCEPTIONS" and any(
-            h == domain or (cfg.get("NSIncludesSubdomains") is True and h.endswith("." + domain))
-            for h in hosts for domain, cfg in exceptions.items()
-        ):
-            return f
+def _ats_cleartext_rule(ats: dict, domains: dict, host: str) -> str | None:
+    # Domain entries replace global ATS settings, including inherited entries for subdomains.
+    matches = (domain for domain, cfg in domains.items()
+               if host == domain or (cfg.get("NSIncludesSubdomains") is True and host.endswith("." + domain)))
+    domain = max(matches, key=len, default=None)
+    if domain is not None:
+        return "IOS-ATS-EXCEPTIONS" if _allows_insecure_http(domains[domain]) else None
+    if ats.get("NSAllowsArbitraryLoads") is True and not ats_global_loads_ignored(ats):
+        return "IOS-ATS-ARBITRARY-LOADS"
+    if ats.get("NSAllowsArbitraryLoadsInWebContent") is True:
+        return "IOS-ATS-WEB-ARBITRARY-LOADS"
     return None
 
 
 def _reportable_findings(summary: ScanSummary):
     seen = set()
     firebase_ids = {*FIREBASE_CHECKS, "SEC-FIREBASE-APIKEY"}
-    hosts = _cleartext_hosts(summary.findings)
     ats = summary.metadata.get("ats", {})
-    combined = _ats_finding_for_hosts(summary.findings, ats, hosts)
+    domains = _ats_exception_domains(ats)
+    rule_ids = {f.rule_id for f in summary.findings}
+    allowed_hosts: dict[str, list[str]] = {}
+    other_hosts = []
+    for host in _cleartext_hosts(summary.findings):
+        rule = _ats_cleartext_rule(ats, domains, host)
+        if rule is not None and rule in rule_ids:
+            allowed_hosts.setdefault(rule, []).append(host)
+        else:
+            other_hosts.append(host)
     for f in summary.findings:
         if f.rule_id in {"CRYPTO-WEAK-AES-CBC", "NET-CLEARTEXT-URL"}:
             continue
@@ -160,16 +195,17 @@ def _reportable_findings(summary: ScanSummary):
                 evidence = sorted({_safe_text(entry.evidence) for entry in matches})
                 locations = sorted({_safe_text(entry.location) for entry in matches})
                 f = _replace(f, evidence=", ".join(evidence), location=", ".join(locations), code_snippet="")
-        if f is combined:
+        hosts = allowed_hosts.get(f.rule_id)
+        if hosts:
             f = _replace(f, evidence=f.evidence + ". Host HTTP dari paket: " + ", ".join(hosts),
                          description=f.description + " Referensi host berasal dari string paket. "
                          "Penggunaan jaringan belum terverifikasi.")
         yield f
-    if hosts and combined is None:
-        yield Finding("NET-CLEARTEXT-URL", "Referensi HTTP dalam paket", "INFO", "MASVS-NETWORK",
+    if other_hosts:
+        yield Finding("NET-CLEARTEXT-URL", "Referensi HTTP dalam paket", "LOW", "MASVS-NETWORK",
                       "Paket IPA", "String HTTP terdeteksi. Penggunaan jaringan belum terverifikasi. "
                       "ATS hanya berlaku pada API jaringan yang menerapkannya.",
-                      evidence=", ".join(hosts),
+                      evidence=", ".join(other_hosts),
                       recommendation="Tinjau pemakaian host tersebut dan gunakan HTTPS.")
 
 
@@ -183,11 +219,13 @@ def _rated_finding(f: Finding, ats: dict) -> tuple[str, str | None, str]:
         return "info", None, "Severity info: iOS 10 ke atas mengabaikan flag global saat ada kunci ATS yang lebih spesifik."
     if f.rule_id in FIREBASE_CHECKS:
         cid = "ACCESS_RULES"
-    elif f.rule_id == "IOS-ATS-EXCEPTIONS" and _insecure_ats_domains(ats):
+    elif f.rule_id == "IOS-ATS-EXCEPTIONS" and _has_insecure_ats_domains(ats):
         cid = "CLEARTEXT"
     if cid:
         rating = rate(cid)
         return ("medium" if rating["conditional"] else rating["band"]), cid, IOS_WHY[cid]
+    if f.rule_id in IOS_LOW_WHY:
+        return "low", None, "Severity low: " + IOS_LOW_WHY[f.rule_id]
     # Indikasi tanpa bukti dampak tidak diberi skor CVSS.
     return "info", None, "Severity info: " + f.description
 
@@ -198,7 +236,7 @@ def _to_findings(summary: ScanSummary) -> Findings:
     for f in _reportable_findings(summary):
         sev, cid, why = _rated_finding(f, ats)
         confidence = "confirmed" if f.rule_id in CONFIRMED_IOS_RULES else "suspected"
-        if f.rule_id in FIREBASE_CHECKS:
+        if f.rule_id in FIREBASE_CHECKS or f.rule_id == "NET-CLEARTEXT-URL":
             confidence = "needs-dynamic"
         F.add(
             source="ios-static", severity=sev, confidence=confidence, category=f.masvs,
@@ -207,7 +245,8 @@ def _to_findings(summary: ScanSummary) -> Findings:
             impact=_safe_text(f.description), why=_safe_text(why),
             detail=_safe_text(f.code_snippet) or None, rule_id=f.rule_id, cvss=cid,
             **({"must_check": FIREBASE_CHECKS[f.rule_id]} if f.rule_id in FIREBASE_CHECKS else {}),
-            **({"cvss_note": "CVSS tidak diterapkan pada catatan informasional."} if cid is None else {}),
+            **({"cvss_note": "CVSS tidak diterapkan pada catatan informasional."
+                if sev == "info" else "Aturan low ini tidak memakai vektor CVSS."} if cid is None else {}),
         )
     return F
 
@@ -220,7 +259,7 @@ def _controls(meta: dict) -> list[dict]:
         scoped = ats_global_loads_ignored(ats)
         active_keys = [key for key in ATS_SCOPED_KEYS if ats.get(key) is True]
         relaxed = ((not scoped and ats.get("NSAllowsArbitraryLoads") is True)
-                   or bool(active_keys or _insecure_ats_domains(ats)))
+                   or bool(active_keys) or _has_insecure_ats_domains(ats))
         if active_keys:
             ats_note += " Pengecualian aktif: " + ", ".join(active_keys) + "."
     return [
@@ -331,7 +370,8 @@ def _selfcheck_ios_posture() -> None:
     s.findings += [firebase, firebase]
     rep = _report(s)
     http, = [f for f in rep["findings"] if f["rule_id"] == "NET-CLEARTEXT-URL"]
-    assert http["severity"] == "info" and http["evidence"] == "api.contoh.id"
+    assert http["severity"] == "low" and http["confidence"] == "needs-dynamic"
+    assert http["evidence"] == "api.contoh.id"
     assert http["detail"] is None and "test-path" not in str(rep)
     assert len(rep["must_check"]) == 1 and rep["must_check"][0]["cvss_if_open"] == 9.1
     page = render.render(rep)
@@ -344,6 +384,37 @@ def _selfcheck_ios_posture() -> None:
     assert not any(f["rule_id"] == "NET-CLEARTEXT-URL" for f in rep["findings"])
     ats = rep["findings"][-1]
     assert ats["severity"] == "high" and "api.contoh.id" in ats["evidence"]
+
+    s.metadata["ats"]["NSExceptionDomains"] = {
+        "contoh.id": {"NSIncludesSubdomains": True, "NSExceptionAllowsInsecureHTTPLoads": True},
+        "api.contoh.id": {},
+    }
+    s.findings += [
+        Finding("IOS-ATS-EXCEPTIONS", "Pengecualian ATS", "MEDIUM", "MASVS-NETWORK", "Info.plist", "",
+                evidence="contoh.id"),
+        Finding("NET-CLEARTEXT-URL", "HTTP", "MEDIUM", "MASVS-NETWORK", "App", "",
+                evidence="http://staging.contoh.id/test-path"),
+        Finding("NET-CLEARTEXT-URL", "HTTP", "MEDIUM", "MASVS-NETWORK", "App", "",
+                evidence="http://api.lain.id/test-path"),
+    ]
+    by_rule = {f["rule_id"]: f for f in _report(s)["findings"]}
+    assert by_rule["IOS-ATS-EXCEPTIONS"]["severity"] == "high"
+    assert by_rule["IOS-ATS-EXCEPTIONS"]["evidence"].endswith("staging.contoh.id")
+    assert by_rule["IOS-ATS-ARBITRARY-LOADS"]["evidence"].endswith("api.lain.id")
+    assert by_rule["NET-CLEARTEXT-URL"]["evidence"] == "api.contoh.id"
+
+    s.metadata["ats"] = {
+        "NSAllowsArbitraryLoads": True,
+        "NSAllowsArbitraryLoadsInWebContent": True,
+    }
+    s.findings = [f for f in s.findings if f.rule_id != "IOS-ATS-EXCEPTIONS"]
+    s.findings.append(Finding("IOS-ATS-WEB-ARBITRARY-LOADS", "ATS WebView", "MEDIUM",
+                              "MASVS-NETWORK", "Info.plist", "", evidence="ATS WebView"))
+    by_rule = {f["rule_id"]: f for f in _report(s)["findings"]}
+    assert by_rule["IOS-ATS-ARBITRARY-LOADS"]["severity"] == "info"
+    assert by_rule["IOS-ATS-WEB-ARBITRARY-LOADS"]["severity"] == "high"
+    assert "api.contoh.id" in by_rule["IOS-ATS-WEB-ARBITRARY-LOADS"]["evidence"]
+    assert "NET-CLEARTEXT-URL" not in by_rule
 
 
 def _selfcheck() -> None:
@@ -368,19 +439,23 @@ def _selfcheck() -> None:
                 recommendation="Naikkan ke iOS 13+."),
         Finding("IOS-URL-SCHEMES", "Custom URL scheme", "INFO", "MASVS-PLATFORM", "Info.plist",
                 "Scheme bisa dibajak app lain.", evidence="myapp", recommendation="Pakai Universal Links."),
+        Finding("FLUTTER-ENV-FILE", "File konfigurasi terbundel", "MEDIUM", "MASVS-STORAGE",
+                "flutter_assets/.env", "File ikut terdistribusi."),
     ]
     import json as _json
     rep = _report(s)
 
     # pemetaan severity + keyakinan
     sev = {x["rule_id"]: x["severity"] for x in rep["findings"]}
-    assert sev == {"IOS-ATS-ARBITRARY-LOADS": "high", "IOS-NATIVE-SSL-BYPASS": "info",
-                   "IOS-MINOS-OLD": "info", "IOS-URL-SCHEMES": "info"}, sev
+    assert sev == {"IOS-ATS-ARBITRARY-LOADS": "high", "IOS-NATIVE-SSL-BYPASS": "high",
+                   "IOS-MINOS-OLD": "low", "IOS-URL-SCHEMES": "info", "FLUTTER-ENV-FILE": "medium"}, sev
     conf = {x["rule_id"]: x["confidence"] for x in rep["findings"]}
     assert conf["IOS-ATS-ARBITRARY-LOADS"] == "confirmed", "fakta Info.plist = confirmed"
     assert conf["IOS-NATIVE-SSL-BYPASS"] == "suspected", "temuan simbol Mach-O = suspected"
     assert all(x["source"] == "ios-static" for x in rep["findings"]), "sumber iOS harus jujur"
     assert rep["findings"][0]["cvss"]["id"] == "CLEARTEXT"
+    assert rep["findings"][1]["cvss"]["score"] == rate("CLEARTEXT")["score"]
+    assert rep["findings"][-1]["cvss"]["band"] == "medium" and conf["FLUTTER-ENV-FILE"] == "confirmed"
 
     # secret iOS: severity dari CVSS yang sama dgn Android, bukan angka tetap mesin iOS
     def _sec(rid):
@@ -404,7 +479,7 @@ def _selfcheck() -> None:
     # skor: ada HIGH confirmed → floor <= 70; in_scope; counts konsisten
     assert rep["summary"]["in_scope"] is True
     assert rep["summary"]["score"] is not None and rep["summary"]["score"] <= 70, rep["summary"]
-    assert rep["summary"]["counts"]["high"] == 1 and rep["summary"]["counts"]["info"] == 3, rep["summary"]["counts"]
+    assert rep["summary"]["counts"] == {"critical": 0, "high": 2, "medium": 1, "low": 1, "info": 1}
 
     # render: satu format, meta jujur iOS, tanpa jejak Android
     page = rnd.render(rep)
