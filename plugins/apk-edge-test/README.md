@@ -123,6 +123,18 @@ Data kerja Claude (log aksi, temuan mentah `findings.jsonl`/`cases.jsonl`/`audit
 
 `charters/`: edge-input, edge-interaksi, edge-jaringan, edge-navigasi, edge-siklus, edge-destruktif, edge-keamanan. Tambah kategori: buat `charters/edge-<nama>.md` dan daftarkan namanya di `KATEGORI` pada `scripts/record.py`.
 
+## Test case yang butuh scan QR
+
+Alur inti banyak app (QC NJS, sparepart, HSO) diawali scan QR. Bila user memberi isi QR uji (mis. kode QR staging), Claude menjalankan `scripts/qr.py "<isi>"`: gambar QR dibuat (stdlib, tanpa install) lalu dibuka di layar laptop, dan user cukup mengarahkan kamera belakang HP ke layar saat diminta. Tanpa isi QR uji, langkah yang butuh scan tetap dicatat "Tidak bisa diuji".
+
+Opsi lain yang sudah diriset (2026-12-15):
+
+| Opsi | Hasil |
+|---|---|
+| QR di layar laptop, kamera HP diarahkan user (dipakai) | Jalan di HP fisik mana pun, tanpa ubah app. Semi-otomatis: user memegang HP sebentar per scan. |
+| Kamera virtual emulator (virtual scene berisi gambar QR) | Tanpa campur tangan user, tapi hanya di emulator Android (bukan HP fisik yang dipakai skill ini); QR harus kecil di kanvas besar agar terbaca, dan emulator berat bersama Gradle. Kandidat bila nanti ada mode emulator. |
+| Push gambar QR ke galeri HP (`adb push` + media scan), app memilih dari galeri | Paling otomatis di HP fisik, tapi hanya untuk app yang punya tombol "pilih dari galeri". App Qtrust (NJS QC: `mobile_scanner` kamera saja) tidak punya, jadi tidak dipakai. |
+
 ## Audit keamanan
 
 `scripts/security_audit.py` (bisa tanpa HP: `--statis app.apk`):

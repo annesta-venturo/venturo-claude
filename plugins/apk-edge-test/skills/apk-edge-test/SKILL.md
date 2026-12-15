@@ -78,6 +78,7 @@ Pakai bila user bilang APK ini build perbaikan / minta cek apakah temuan lama su
 | `record.py status` | kategori selesai/berjalan/dijeda/belum (menit aktif) |
 | `record.py lanjut <kategori>` | lanjutkan kategori yang berjalan/dijeda tanpa mengulang case |
 | `record.py case ... --temuan T-xx` | tautkan case ke temuan yang sudah dicatat (boleh berulang) |
+| `qr.py "<isi>" [--nama x] [--tanpa-buka]` | gambar QR uji (shots/qr-<nama>.png) dibuka di laptop untuk discan kamera HP |
 | `record.py kesimpulan "<teks>" [--alasan ..] [--catatan ..]` | kalimat pembuka + catatan kaki laporan |
 
 Nama tool di charter → skrip: network → `destruct.py network`, background_app → `background`, kill_app → `kill`, monkey → `monkey`, rotate → `rotate`, deny_permissions → `deny-permissions`, observe → `device.py layar`.
@@ -90,6 +91,6 @@ HP terputus di tengah kategori (pesan `HP TERPUTUS`): waktu kategori otomatis di
 
 ## Catatan
 
-- HP tanpa scan QR fisik: langkah yang butuh scan dicatat `blocked`, bukan bug.
+- Scan QR: sebelum kategori pertama, bila app punya alur scan QR (lihat layar/menu), tanya user sekali (AskUserQuestion: "Punya isi QR uji" / "Tanpa QR"; isi diketik lewat Other, mis. kode QR staging). Ada → di layar scan, `S/qr.py "<isi>" [--nama palet-1]` membuka gambar QR di layar laptop; minta user mengarahkan kamera belakang HP ke layar (AskUserQuestion: "Sudah terbaca" / "Tidak terbaca"), lalu `device.py layar`. Tidak terbaca setelah 2 kali coba atau tanpa QR → langkah yang butuh scan dicatat `blocked` ("butuh QR fisik"), bukan bug. Isi QR bukan rahasia akun, tapi jangan tulis isinya di judul temuan.
 - Layar tanpa elemen terbaca (Flutter tanpa Semantics): baca screenshot, tap koordinat.
 - Teks ASCII di `ketik` diketik lewat `adb input text` (karakter shell sudah di-escape). Emoji/non-ASCII/zero-width dan `%s` otomatis lewat ADB Keyboard; bila skrip menjawab `GAGAL: ... butuh ADB Keyboard`, tanya user (AskUserQuestion) apakah boleh memasang ADB Keyboard di HP. Ya → user memberi path ADBKeyboard.apk → `S/device.py pasang-keyboard <apk>` lalu ulangi `ketik`; tidak → case `blocked`. Baris baru/tab tidak bisa diketik: `blocked`.
