@@ -24,7 +24,8 @@ dipakai user.
 2. **Nilai secret tidak pernah kamu lihat.** Untuk temuan secret: sebutkan jenis, file,
    baris, commit, lalu langkah perbaikan. **User yang mengedit baris itu sendiri.** Jangan
    `Read` file yang berisi secret, jangan `cat`/`grep` nilainya, jangan menjalankan gitleaks
-   sendiri (selalu lewat `cli.py`). Secret yang sudah ter-commit wajib **dirotasi** di layanannya, bukan
+   sendiri (selalu lewat `cli.py`), dan jangan membuka folder riwayat `~/.venturo/flutterscan-history`
+   (isinya dibaca lewat `history.py`; file `secret-salt` di sana tak boleh dibaca). Secret yang sudah ter-commit wajib **dirotasi** di layanannya, bukan
    cuma dihapus dari kode, karena riwayat git tetap menyimpannya.
 3. **Scan APK yang benar-benar dirilis.** Tanyakan APK mana. Kalau user minta cek repo
    sebelum build atau tidak punya APK, lewati Langkah 1 dan jangan mem-build sendiri. Kalau kamu yang mem-build,

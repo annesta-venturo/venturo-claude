@@ -94,7 +94,10 @@ def gitleaks_status(requested: bool, binary_exists: bool) -> dict:
 
 
 def run_scan(apk: Path, use_gitleaks: bool, quiet: bool) -> dict:
-    facts = fscan.apk_facts(str(apk))
+    try:
+        facts = fscan.apk_facts(str(apk))
+    except Exception as e:   # pesan androguard bisa memuat potongan isi manifest: cukup jenis errornya
+        raise RuntimeError(f"APK tak bisa dibaca androguard ({type(e).__name__})") from None
     re_facts = fscan.mine_strings(str(apk))   # {} bila tak ada libapp.so (build debug / native)
     secrets = []
     gl_status = gitleaks_status(bool(use_gitleaks), GITLEAKS.is_file())

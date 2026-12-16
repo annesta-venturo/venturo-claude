@@ -29,6 +29,7 @@ from unittest.mock import patch
 
 WINDOW = 8   # potongan sepanjang ini dari nilai palsu tak boleh muncul di mana pun
 PIN = "".join(secrets.choice("123456789") for _ in range(7))   # password angka pendek: dicek utuh
+WORD = "qz" + "".join(secrets.choice(string.ascii_lowercase) for _ in range(8))   # password kata pendek: dicek utuh
 
 
 def _rand(n: int, alphabet: str = string.ascii_letters + string.digits) -> str:
@@ -58,7 +59,7 @@ def _apk(path: Path, c: dict[str, str]) -> None:
         c["aws"], c["ghp"], c["jwt"], c["sb"], c["aiza"], f"http://u:{c['pw']}@api.leak.id/x?token={c['pw']}",
         f"getPositionStream {c['pw']}", f"CertificatePinning {c['pw']}",
         f'SharedPreferences "refresh_{c["low"]}" "session_token" {{"password":"secret{c["low"]}"}}',
-        f"http://john.doe:{PIN}@api.leakhost.id/login"])
+        f"http://john.doe:{PIN}@api.leakhost.id/login", f"RSA_ECB_{WORD}"])
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("lib/arm64-v8a/libapp.so", dart.encode())
         z.writestr("lib/arm64-v8a/libflutter.so", b"flutter")
@@ -133,7 +134,11 @@ def _repo(root: Path, c: dict[str, str]) -> None:
         f'const jwt = "{c["jwt"]}";\n')
     (root / "android" / "app" / "build.gradle").write_text(
         f'android {{ signingConfigs {{ release {{ storePassword "{c["pw"]}" }} }}\n  minSdk = {c["aws"]}\n'
-        f'  targetSdk = 34 // {c["cm"]}\n}}\n')
+        f'  targetSdk = 34 // {c["cm"]}\n  compileSdk = 34\n}}\n'
+        f'// minSdk = flutter.minSdkVersion\n')
+    (root / "android" / "app" / "build.gradle").write_text(
+        (root / "android" / "app" / "build.gradle").read_text().replace(
+            f"minSdk = {c['aws']}", f"minSdk = flutter.minSdkVersion // keystore pw {WORD}"))
     res = root / "android" / "app" / "src" / "main" / "res"
     (res / "xml").mkdir(parents=True)
     (res / "xml" / "network_security_config.xml").write_text(_nsc(c))
@@ -200,6 +205,7 @@ def run(cli) -> None:
                 piece = core[i:i + WINDOW]
                 assert piece not in everything, f"NILAI SECRET BOCOR '{piece}' di {_where(piece, texts)}"
         assert PIN not in everything, f"PASSWORD ANGKA BOCOR di {_where(PIN, texts)}"
+        assert WORD not in everything, f"PASSWORD KATA BOCOR di {_where(WORD, texts)}"
         # tes tak kosong: scan memang menemukan secret-nya (bukan lolos karena tak memindai apa-apa)
         reports = [json.loads(p.read_text()) for p in out.glob("*.json")]
         blob = json.dumps(reports)

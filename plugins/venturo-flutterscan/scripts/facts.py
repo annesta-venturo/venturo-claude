@@ -446,7 +446,7 @@ def _facts_from_text(txt: str) -> dict:
         "webview": bool(re.search(r"webview_flutter|InAppWebView|WebViewController|android\.webkit\.WebView", txt)),
         "webview_js": bool(re.search(r"JavascriptMode\.unrestricted|setJavaScriptEnabled|addJavascriptChannel|javaScriptEnabled", txt)),
         # baris mentah string libapp.so (bukti yang bisa ditelusuri)
-        "raw_crypto": _grep(txt, r"AES_(?:GCM|CBC)|RSA_ECB_\w+|Hmac|HMAC|PKCS7"),
+        "raw_crypto": _grep(txt, r"AES_(?:GCM|CBC)|RSA_ECB_(?:PKCS1Padding|OAEPPadding|OAEPwithSHA_\d+andMGF1Padding)|Hmac|HMAC|PKCS7"),
         "raw_sentry": _grep(txt, r"setUser|beforeSend|Sentry"),
         "raw_loc": _grep(txt, r"getPositionStream|Timer\.periodic|WorkManager|getCurrentPosition"),
         "raw_pinning": _grep(txt, r"CertificatePinning|certificate_pinning|ssl_pinning|SslPinning|setTrustedCertificates|pinned[A-Za-z]*[Cc]ert"),

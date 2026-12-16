@@ -66,12 +66,12 @@ def _gradle_sdk(app: Path) -> dict:
     out = {"gradle": gradle.relative_to(app).as_posix() if gradle else None}
     for name, flutter_key in (("min", "minSdkVersion"), ("target", "targetSdkVersion")):
         m = re.search(rf"^\s*{name}Sdk(?:Version)?\s*=?\s*(.+?)\s*$", text, re.M)
-        raw = m.group(1) if m else None
+        raw = re.sub(r"\s*(//|/\*).*$", "", m.group(1)) if m else None   # komentar gradle bisa berisi apa saja
         if raw and raw.isdigit():
             out[name], out[name + "_source"] = int(raw), f"{out['gradle']}: {raw}"
         elif raw and raw.startswith("flutter."):
             out[name] = _sdk_from_flutter(sdk_dir, flutter_key)
-            out[name + "_source"] = f"{raw} -> {out[name] or '?'} ({sdk_label})"
+            out[name + "_source"] = f"{_shown(raw)} -> {out[name] or '?'} ({sdk_label})"
         else:
             out[name], out[name + "_source"] = None, f"tidak terbaca ({_shown(raw) if raw else 'tidak ada'})"
     return out
