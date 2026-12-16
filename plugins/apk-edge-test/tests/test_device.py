@@ -477,7 +477,7 @@ class LayarDanReset(unittest.TestCase):
         dev.shell.side_effect = [common.Gagal("perintah terlalu lama"), ""]
         self.assertIsNone(device.dump_ui(dev))
         self.assertEqual(dev.shell.call_args_list[0][1]["timeout"], device.DUMP_TIMEOUT)
-        self.assertIn("pkill -f uiautomator", dev.shell.call_args_list[1][0][0])  # tidak bertabrakan dengan dump berikutnya
+        self.assertIn("pkill -f '[u]iautomator dump'", dev.shell.call_args_list[1][0][0])  # tidak bertabrakan dengan dump berikutnya
 
     def test_dump_ui_layar_biasa_dan_hp_terputus(self):
         dev = mock.Mock()
@@ -500,6 +500,13 @@ class LayarDanReset(unittest.TestCase):
                 device.cmd_layar(mock.Mock(nama="scan"))
             self.assertIn("daftar elemen tidak tersedia", out.getvalue())
             self.assertEqual(json.loads((Path(tmp) / "ui-terakhir.json").read_text()), [])
+
+    def test_folder_sesi_ios_terpisah_dari_android(self):
+        info = {"package": "com.njs.qc", "versi": "1.0"}
+        android = device.sesi_folder(info, "staging")
+        ios_ = device.sesi_folder({**info, "platform": common.PLATFORM_IOS}, "staging")
+        self.assertNotEqual(android, ios_)  # bundle id iOS = package Android: sesi tidak saling menimpa
+        self.assertIn("-ios-staging-", ios_.name)
 
     def test_reset_menutup_app_tanpa_uninstall(self):
         sesi = mock.Mock(pkg="com.njs.qc")

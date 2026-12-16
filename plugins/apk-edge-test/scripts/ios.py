@@ -30,8 +30,8 @@ from pathlib import Path
 import destruct
 import device
 import security_audit as audit
-from common import (CRASH_MAKS_BARIS, PLATFORM_IOS, PNG_MAGIC, RE_NAMA_APP, SESI_DIR, Gagal, Sesi, Terputus, main, now_wib,
-                    run, slug)
+from common import (CRASH_FILE, CRASH_MAKS_BARIS, PLATFORM_IOS, PNG_MAGIC, RE_NAMA_APP, SESI_DIR, Gagal, Sesi, Terputus,
+                    TimeoutGagal, main, now_wib, run, slug)
 
 SIMCTL = ("xcrun", "simctl")
 ENV_UDID = "IOS_UDID"
@@ -117,9 +117,12 @@ class IosDevice:
         self.serial = udid
 
     def simctl(self, *args, timeout=120, check=True):
-        """check=False: error biasa jadi output kosong, tapi Simulator mati tetap Terputus (timer kategori dijeda)."""
+        """check=False: exit code bukan 0 jadi output kosong; Simulator mati tetap Terputus (timer kategori dijeda)
+        dan simctl macet (timeout) tetap GAGAL, bukan dibaca sebagai 'app tidak berjalan/tidak terpasang'."""
         try:
             return run([*SIMCTL, *map(str, args)], timeout=timeout).decode("utf-8", "replace")
+        except TimeoutGagal:
+            raise
         except Gagal as e:
             if RE_TERPUTUS_IOS.search(str(e)):
                 raise Terputus(PESAN_TERPUTUS_IOS) from None
@@ -324,16 +327,22 @@ def siapkan_app(path):
 
 
 def ekstrak(path, dst):
-    """Ekstrak .zip/.ipa; extractall membuang path absolut dan '..', bit executable dikembalikan dari external_attr."""
-    with zipfile.ZipFile(path) as z:
-        infos = z.infolist()
-        if sum(i.file_size for i in infos) > APP_MAKS:
-            raise Gagal(f"isi {path.name} lebih dari {APP_MAKS >> 30} GB setelah diekstrak; bukan build app biasa")
-        z.extractall(dst)
-    for i in infos:
-        target = dst / i.filename
-        if (i.external_attr >> MODE_SHIFT) & BIT_EXEC and target.is_file():
-            target.chmod(target.stat().st_mode | BIT_EXEC)
+    """Ekstrak .zip/.ipa; extractall membuang path absolut dan '..', bit executable dikembalikan dari external_attr
+    hanya untuk file di dalam dst. Zip rusak/terenkripsi/disk penuh = GAGAL dan folder setengah jadi dihapus."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            infos = z.infolist()
+            if sum(i.file_size for i in infos) > APP_MAKS:
+                raise Gagal(f"isi {path.name} lebih dari {APP_MAKS >> 30} GB setelah diekstrak; bukan build app biasa")
+            z.extractall(dst)
+        root = dst.resolve()
+        for i in infos:
+            target = (dst / i.filename).resolve()
+            if (i.external_attr >> MODE_SHIFT) & BIT_EXEC and root in target.parents and target.is_file():
+                target.chmod(target.stat().st_mode | BIT_EXEC)
+    except audit.ZIP_ERRORS as e:
+        shutil.rmtree(dst, ignore_errors=True)
+        raise Gagal(f"{path.name} tidak bisa diekstrak: {e}") from None
 
 
 def baca_plist(app):
@@ -377,8 +386,10 @@ def cmd_setup(a):
     dev = IosDevice(pilih_simulator()[0])
     sesi = device.tulis_sesi(a, app, info, dev)
     sesi.data["crash_sampai"] = stempel(datetime.datetime.now())  # laporan crash lama app ini tidak ikut
-    sesi.data.pop("crash_sidik", None)
+    for key in ("crash_sidik", "layar_wh"):  # sesi lanjutan: Simulator bisa beda ukuran, crash lama tidak dipakai
+        sesi.data.pop(key, None)
     sesi.save()
+    (sesi.dir / CRASH_FILE).unlink(missing_ok=True)
     sesi.jeda(sesi.aktivitas_terakhir())  # sesi dilanjutkan: kategori berjalan dijeda sejak aksi terakhir
     sesi.log(f"setup {app.name} ({a.lingkungan}) di {sesi.data['model']} ({dev.serial})")
     dev.simctl("install", dev.serial, str(app), timeout=TIMEOUT_INSTALL)
@@ -494,6 +505,8 @@ def cmd_reset(_):
 
 
 def cmd_cek(_):
+    if not shutil.which("xcrun"):
+        raise Gagal("xcrun tidak ditemukan: butuh macOS dengan Xcode (xcode-select --install)")
     udid, nama, versi = pilih_simulator()
     print(f"xcrun: {shutil.which('xcrun')}\nSimulator: {nama} iOS {versi} ({udid})\nUI: {ui_tool()}")
 

@@ -60,6 +60,10 @@ class Gagal(Exception):
     """Error yang pesannya ditampilkan ke user apa adanya (tanpa traceback)."""
 
 
+class TimeoutGagal(Gagal):
+    """Perintah melewati batas waktu (bukan exit code bukan 0): tetap dilempar walau check=False."""
+
+
 class Terputus(Gagal):
     """adb kehilangan HP (kabel dicabut, HP terkunci/offline): waktu kategori yang berjalan dijeda."""
 
@@ -163,7 +167,9 @@ def run(cmd, timeout=120, check=True):
     try:
         p = subprocess.run(cmd, capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        raise Gagal(f"perintah terlalu lama (> {timeout} dtk): {' '.join(cmd[:4])}")
+        raise TimeoutGagal(f"perintah terlalu lama (> {timeout} dtk): {' '.join(cmd[:4])}") from None
+    except OSError as e:  # tool tidak ada/tidak bisa dieksekusi: GAGAL dengan pesan, bukan traceback
+        raise Gagal(f"{Path(cmd[0]).name} tidak bisa dijalankan: {e.strerror or e}") from None
     if p.returncode == 0:
         return p.stdout
     msg = (p.stderr or p.stdout).decode("utf-8", "replace").strip()

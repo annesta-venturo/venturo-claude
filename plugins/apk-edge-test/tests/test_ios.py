@@ -154,6 +154,38 @@ class AppIos(unittest.TestCase):
                     self.assertRaises(common.Gagal):
                 ios.siapkan_app(zpath)  # zip bomb ditolak sebelum diekstrak
 
+    def test_zip_rusak_dan_chmod_di_luar_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            zpath = Path(tmp) / "rusak.zip"
+            zpath.write_bytes(b"PK\x03\x04" + b"x" * 40)
+            dst = Path(tmp) / "out"
+            with mock.patch.object(ios.zipfile, "ZipFile", side_effect=zipfile.BadZipFile("rusak")), \
+                    self.assertRaisesRegex(common.Gagal, "tidak bisa diekstrak"):
+                ios.ekstrak(zpath, dst)
+            self.assertFalse(dst.exists())  # folder setengah jadi dihapus
+            luar = Path(tmp) / "luar.sh"
+            luar.write_text("x")
+            zpath = Path(tmp) / "slip.zip"
+            with zipfile.ZipFile(zpath, "w") as z:
+                info = zipfile.ZipInfo("../luar.sh")
+                info.external_attr = 0o755 << ios.MODE_SHIFT
+                z.writestr(info, "y")
+            with mock.patch.object(Path, "chmod") as chmod:
+                ios.ekstrak(zpath, dst)
+            chmod.assert_not_called()  # entri '..' tidak mengubah izin file di luar folder ekstrak
+
+    def test_simctl_macet_tidak_dibaca_app_mati(self):
+        dev = ios.IosDevice("U1")
+        with mock.patch.object(ios, "run", side_effect=common.TimeoutGagal("perintah terlalu lama")), \
+                self.assertRaises(common.TimeoutGagal):
+            dev.is_running("com.x")
+        with mock.patch.object(ios, "run", side_effect=common.Gagal("exit 1")):
+            self.assertFalse(dev.is_running("com.x"))  # exit code bukan 0 tetap dibaca kosong
+
+    def test_tool_tidak_ada_jadi_gagal(self):
+        with self.assertRaisesRegex(common.Gagal, "tidak bisa dijalankan"):
+            common.run(["tool-yang-tidak-ada-apk-edge"])
+
     def test_plist_xml_rusak_jadi_gagal(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = Path(tmp) / "X.app"

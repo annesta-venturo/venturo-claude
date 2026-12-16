@@ -33,9 +33,9 @@ from pathlib import Path
 
 from akun import samar
 import regresi
-from common import (CRASH_FILE, CRASH_MAKS_BARIS, HASIL_DIR, PNG_MAGIC, SESI_DIR, Device, Gagal, Sesi, Terputus, aapt_path,
-                    has_control, hp_asli_path, main, now_wib, parse_badging, pick_device, pointer_path, run,
-                    samarkan_rahasia, slug, to_int, untypeable)
+from common import (CRASH_FILE, CRASH_MAKS_BARIS, HASIL_DIR, PLATFORM_IOS, PNG_MAGIC, SESI_DIR, Device, Gagal, Sesi,
+                    Terputus, aapt_path, has_control, hp_asli_path, main, now_wib, parse_badging, pick_device,
+                    pointer_path, run, samarkan_rahasia, slug, to_int, untypeable)
 
 LAUNCH_WAIT = 5  # detik tunggu app selesai membuka layar pertama
 CLEAR_KEYS = 500  # jumlah DEL pengosong field di Android < 13 (tanpa `input keycombination`)
@@ -64,8 +64,8 @@ RE_INSTALL_FAIL = re.compile(r"Failure \[[^\]]+\]|INSTALL_[A-Z_]+")
 NEED_UNINSTALL = ("INSTALL_FAILED_UPDATE_INCOMPATIBLE", "INSTALL_FAILED_VERSION_DOWNGRADE")
 DUMP_HP = "/sdcard/window_dump.xml"
 DUMP_TIMEOUT = 8  # detik; uiautomator menunggu UI diam, layar kamera/animasi terus bergerak (bisa ±45 detik)
-TANPA_ELEMEN = ("(daftar elemen tidak tersedia: layar terus bergerak, mis. preview kamera/scan QR. "
-                "Pakai screenshot + koordinat `tap x y`)")
+TANPA_ELEMEN = (f"(daftar elemen tidak tersedia: dump UI lewat {DUMP_TIMEOUT} detik karena layar terus bergerak, mis. "
+                "preview kamera/scan QR, atau layar sangat berat. Pakai screenshot + koordinat `tap x y`)")
 
 
 # ---------- setup ----------
@@ -91,11 +91,12 @@ def install(dev, apk, pkg, hapus_lama):
 
 
 def sesi_folder(info, lingkungan, uji_ulang=False):
-    """Satu folder per package + versi + lingkungan + tanggal (+ mode uji ulang): APK berlabel sama,
-    staging/production, atau uji penuh/uji ulang di hari yang sama tidak bercampur."""
+    """Satu folder per package + versi (+ iOS) + lingkungan + tanggal (+ mode uji ulang): APK berlabel sama,
+    Android/iOS, staging/production, atau uji penuh/uji ulang di hari yang sama tidak bercampur."""
     versi = f"-v{slug(info['versi'])}" if info["versi"] else ""
     mode = f"-{regresi.UJI_ULANG}" if uji_ulang else ""
-    return SESI_DIR / f"{slug(info['package'])}{versi}-{lingkungan}-{now_wib():%Y-%m-%d}{mode}"
+    plat = f"-{PLATFORM_IOS}" if info.get("platform") == PLATFORM_IOS else ""  # app Flutter: bundle id iOS = package Android
+    return SESI_DIR / f"{slug(info['package'])}{versi}{plat}-{lingkungan}-{now_wib():%Y-%m-%d}{mode}"
 
 
 def baca_hp_asli(path):
@@ -280,7 +281,8 @@ def dump_ui(dev):
     except Terputus:
         raise
     except Gagal:  # check=False: hanya timeout
-        dev.shell(f"pkill -f uiautomator; rm -f {DUMP_HP}", check=False)
+        # [u]: pola tidak cocok dengan cmdline shell ini sendiri, jadi pkill -f tidak ikut membunuhnya
+        dev.shell(f"pkill -f '[u]iautomator dump'; rm -f {DUMP_HP}", timeout=DUMP_TIMEOUT, check=False)
         return None
     if "dumped" not in out:
         return ""
@@ -562,8 +564,9 @@ def cmd_reset(_):
         dev.reset_state()
         if path.exists():
             print("Peringatan: snapshot setelan asli HP rusak; hanya rotasi/WiFi/data/mode pesawat yang dinormalkan.")
-    path.unlink(missing_ok=True)
+    # sebelum snapshot dihapus: HP putus di sini = reset bisa diulang dengan snapshot yang sama
     dev.shell(f"am force-stop {shlex.quote(sesi.pkg)}", check=False)  # kamera/flash app tidak menyala terus; tidak di-uninstall
+    path.unlink(missing_ok=True)
     sesi.log("reset HP (setelan awal dikembalikan, app ditutup)")
     print(f"OK HP direset: setelan sebelum sesi dikembalikan, {perms} izin app diberikan lagi, app {sesi.pkg} ditutup")
 

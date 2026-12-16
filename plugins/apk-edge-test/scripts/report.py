@@ -64,7 +64,7 @@ LEDE_REGRESI = ("Temuan dicocokkan otomatis per kategori dari judul dan layar, t
                 "Sudah diperbaiki berarti kategorinya diuji ulang dan kasus serupa kini aman.")
 LEDE_UJI_ULANG = ("Tiap temuan sesi sebelumnya diuji ulang dengan langkah yang sama. Tidak bisa diuji ulang berarti "
                   "langkahnya tidak bisa dijalankan atau belum dicoba. Temuan audit dicocokkan dari judulnya.")
-FOOT = "Temuan edge case dicatat agen AI saat memakai aplikasi di HP uji. Temuan keamanan terdeteksi otomatis dari APK dan HP uji."
+FOOT = "Temuan edge case dicatat agen AI saat memakai aplikasi di HP uji. Temuan keamanan terdeteksi otomatis dari file app (APK/app iOS) dan perangkat uji."
 
 
 def waktu_wib(iso):
@@ -183,13 +183,13 @@ def masthead(s):
             f"<h1>{e(s['app'])}{versi}</h1>{badge}</header>")
 
 
-def kalimat_audit(audit):
+def kalimat_audit(audit, s):
     if not audit:
         return ""
     high = [i["title"] for i in audit if i["severity"] == "high"]
     if not high:
-        return "Audit APK tidak menemukan masalah tinggi."
-    return f"Audit APK menemukan {angka(len(high))} masalah tinggi: {e('; '.join(high))}."
+        return f"Audit {wadah(s)} tidak menemukan masalah tinggi."
+    return f"Audit {wadah(s)} menemukan {angka(len(high))} masalah tinggi: {e('; '.join(high))}."
 
 
 def verdict(s, cases, audit):
@@ -198,13 +198,13 @@ def verdict(s, cases, audit):
     by = hitung(cases)
     alasan = f" karena {e(s['alasan_blocked'])}" if s.get("alasan_blocked") else ""
     tail = f", dan {by['blocked']} lagi tidak bisa diuji{alasan}" if by["blocked"] else ""
-    extra = e(s.get("kesimpulan")) or kalimat_audit(audit)
+    extra = e(s.get("kesimpulan")) or kalimat_audit(audit, s)
     return f'<p class="verdict"><b>{by["fail"]} dari {len(cases)} test case bermasalah</b>{tail}. {extra}</p>'
 
 
 def verdict_uji_ulang(s, reg, audit):
     """Kalimat pembuka laporan uji ulang: status temuan app sesi sebelumnya."""
-    extra = e(s.get("kesimpulan")) or kalimat_audit(audit)
+    extra = e(s.get("kesimpulan")) or kalimat_audit(audit, s)
     if not reg:
         return f'<p class="verdict"><b>Data sesi sebelumnya tidak terbaca</b>, status temuan lama tidak bisa ditentukan. {extra}</p>'
     rows = [r for r in reg[1] if r["lama"] and r["lama"]["kategori"] != regresi.AUDIT]
