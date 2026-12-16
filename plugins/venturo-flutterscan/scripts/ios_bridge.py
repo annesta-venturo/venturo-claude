@@ -282,25 +282,31 @@ def _controls(meta: dict) -> list[dict]:
 
 def _scan_coverage(summary: ScanSummary, *, use_gitleaks: bool) -> dict:
     meta = summary.metadata
-    dart_read = bool(meta.get("dart_strings_read"))
-    dart_reason = "String Dart tidak terbaca dari App.framework/App."
-    if not meta.get("has_App_framework"):
+    dart_reason = None
+    if meta.get("dart_encrypted"):
+        dart_reason = "Biner App.framework/App terenkripsi (FairPlay)."
+    elif not meta.get("has_App_framework"):
         dart_reason = "Biner App.framework/App tidak ditemukan."
+    elif not meta.get("dart_macho_parsed"):
+        dart_reason = "Mach-O App.framework/App tidak terbaca oleh parser."
+        if meta.get("dart_strings_read"):
+            dart_reason += " Hanya string mentah yang diperiksa."
+    elif not meta.get("dart_strings_read"):
+        dart_reason = "String Dart tidak terbaca dari App.framework/App."
     parser = meta.get("main_macho_parser")
     macho_reason = None if parser else "Parser tidak dapat membaca Mach-O utama."
-    if meta.get("dart_encrypted"):
-        dart_read = False
-        dart_reason = "Biner App.framework/App terenkripsi (FairPlay)."
     if meta.get("macho_encrypted"):
         macho_reason = "Biner Mach-O utama terenkripsi (FairPlay)."
     entitlements_read = bool(meta.get("entitlements_read"))
+    encrypted = meta.get("encrypted_binaries")
     return {
-        "dart": {"ran": dart_read, "reason": None if dart_read else dart_reason},
+        "code_limited": bool(encrypted or (summary.is_flutter and (dart_reason or macho_reason))),
+        "dart": {"ran": dart_reason is None, "reason": dart_reason},
         "macho": {"ran": macho_reason is None, "source": parser, "reason": macho_reason},
         "entitlements": {"ran": entitlements_read, "source": meta.get("entitlements_source"),
                          "reason": None if entitlements_read else "Entitlements dari signature tidak terbaca."},
         "gitleaks": _gitleaks_status(summary, use_gitleaks=use_gitleaks),
-        **({"encrypted_binaries": meta["encrypted_binaries"]} if meta.get("encrypted_binaries") else {}),
+        **({"encrypted_binaries": encrypted} if encrypted else {}),
     }
 
 

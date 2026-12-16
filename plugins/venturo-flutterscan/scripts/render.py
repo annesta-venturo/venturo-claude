@@ -391,7 +391,8 @@ def render(data):
     # platform_label/sdk_label: diisi bridge iOS supaya meta tak ketulis "SDK min/target" ala Android
     platform = t.get("platform_label") or ("Flutter" if t.get("flutter") else "Native (non-Flutter)")
     ios = t.get("platform") == "ios"
-    code_limited = ios and (data.get("scan_meta") or {}).get("encrypted_binaries")
+    coverage = data.get("scan_meta") or {}
+    code_limited = ios and coverage.get("code_limited", bool(coverage.get("encrypted_binaries")))
     if code_limited and in_scope and raw_score is not None:
         score_cap = "Skor cakupan terbatas"
     artifact = "IPA" if ios else "APK"

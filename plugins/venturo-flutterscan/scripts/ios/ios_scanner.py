@@ -478,6 +478,7 @@ def scan_ipa(
             if has_app_framework:
                 app_bytes = app_framework_bin.read_bytes()
                 app_macho = analyze_macho_binary(app_framework_bin, raw_bytes=app_bytes)
+                summary.metadata["dart_macho_parsed"] = app_macho is not None
                 if app_macho and app_macho.crypt_id:
                     summary.metadata["dart_encrypted"] = True
                     summary.metadata.setdefault("encrypted_binaries", []).append("Frameworks/App.framework/App")

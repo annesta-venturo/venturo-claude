@@ -462,6 +462,10 @@ def run_ios(ipa: Path, a: argparse.Namespace) -> int:
             print_summary(report, paths)
         if a.open:
             open_in_browser(paths.get("html"))
+    if a.fail_under is not None and report["summary"]["in_scope"] and report["scan_meta"]["code_limited"]:
+        print(f"GAGAL: cakupan analisis kode iOS terbatas untuk {ipa.name}. Periksa scan_meta di laporan.",
+              file=sys.stderr)
+        return 2
     return fail_under_gate(report["summary"]["score"], a.fail_under, ipa.name)
 
 
@@ -528,10 +532,13 @@ def _selfcheck_ios_cli() -> None:
             assert code == 0, err
             report = json.loads(out)
             coverage = report["scan_meta"]
-            assert coverage["dart"]["ran"] and coverage["macho"]["ran"] is False
+            assert coverage["code_limited"] and not coverage["dart"]["ran"]
+            assert "Hanya string mentah yang diperiksa." in coverage["dart"]["reason"]
+            assert not coverage["macho"]["ran"]
             assert report["endpoints"]["hosts"] == ["api.fixture.dev"]
             assert coverage["gitleaks"] == {"requested": True, "ran": False, "reason": "gitleaks timeout"}
-            assert "gitleaks timeout" in rnd.render(report)
+            html = rnd.render(report)
+            assert "gitleaks timeout" in html and "Skor cakupan terbatas" in html
 
         entitlements = plistlib.dumps({"get-task-allow": True})
         signature = struct.pack(">7I", 0xFADE0CC0, 28 + len(entitlements), 1, 5, 20,
@@ -541,7 +548,7 @@ def _selfcheck_ios_cli() -> None:
                                  0x2C, 24, 72, len(payload), 1, 0, 0x1D, 16, 72 + len(payload), len(signature))
                      + payload + signature)
         clear_main = struct.pack("<8I", 0xFEEDFACF, 0x0100000C, 0, 2, 0, 0, 0x200000, 0)
-        clear_dart = b"https://api.fixture.dev"
+        clear_dart = clear_main + b"\0https://api.fixture.dev"
         for executable, dart, paths in (
             (encrypted, encrypted, ["Fixture", "Frameworks/App.framework/App"]),
             (clear_main, encrypted, ["Frameworks/App.framework/App"]),
@@ -551,9 +558,12 @@ def _selfcheck_ios_cli() -> None:
                           main_bytes=executable, dart_bytes=dart)
             with patch("ios.macho_analyzer._analyze_with_lief", return_value=None):
                 code, out, err = invoke(ipa, "--no-gitleaks")
+                gate_code, gate_out, gate_err = invoke(ipa, "--no-gitleaks", "--fail-under", "0")
             assert code == 0, err
+            assert gate_code == 2 and "cakupan analisis kode iOS terbatas" in gate_err
             report = json.loads(out)
             coverage = report["scan_meta"]
+            assert coverage["code_limited"] and json.loads(gate_out)["scan_meta"] == coverage
             assert coverage["encrypted_binaries"] == paths
             assert coverage["macho"]["ran"] == (executable == clear_main)
             if executable == encrypted:
@@ -569,6 +579,13 @@ def _selfcheck_ios_cli() -> None:
             assert rules == expected, (paths, rules)
             html = rnd.render(report)
             assert "Analisis kode terbatas karena enkripsi FairPlay" in html and "Skor cakupan terbatas" in html
+
+        for dart, expected_code in ((None, 2), (b"https://api.fixture.dev", 2), (clear_dart, 0)):
+            write_fixture(plistlib.dumps(info), main_bytes=clear_main, dart_bytes=dart)
+            with patch("ios.macho_analyzer._analyze_with_lief", return_value=None):
+                code, out, err = invoke(ipa, "--no-gitleaks", "--fail-under", "0")
+            assert code == expected_code, err
+            assert json.loads(out)["scan_meta"]["code_limited"] == (expected_code == 2)
 
         code, out, err = invoke(ipa, "--source", tmp)
         assert code == 2 and not out and "--source" in err, (code, err)
@@ -620,7 +637,8 @@ def main() -> int:
                     help="output yang ditulis (default: both untuk APK, json untuk --source; HTML source hanya bila diminta)")
     ap.add_argument("--stdout", action="store_true",
                     help="cetak hasil ke stdout (bukan file) untuk pipeline; --format json|html (default json)")
-    ap.add_argument("--fail-under", type=int, metavar="N", help="exit 1 bila skor < N (gate CI/CD)")
+    ap.add_argument("--fail-under", type=int, metavar="N",
+                    help="exit 1 bila skor < N, exit 2 bila cakupan kode Flutter iOS terbatas (gate CI/CD)")
     ap.add_argument("-q", "--quiet", action="store_true", help="output minimal (ringkasan ke stderr)")
     ap.add_argument("--open", action="store_true", help="buka laporan HTML di browser setelah selesai")
     ap.add_argument("--source", metavar="REPO",
