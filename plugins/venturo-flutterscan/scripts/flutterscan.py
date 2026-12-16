@@ -283,14 +283,20 @@ def _selfcheck() -> None:
         return next(x["evidence"] for x in Fg.items if x.get("positive") and x["category"] == "MSTG-NETWORK-2")
     assert "minSdk>=24" not in _https_ev(min_sdk=21) and "minSdk=21" in _https_ev(min_sdk=21), _https_ev(min_sdk=21)
     assert "minSdk=26" in _https_ev(min_sdk=26), _https_ev(min_sdk=26)
-    # review PR #27: secret APK pakai path di dalam APK (dev/.env != prod/.env); kembar di satu file dibedakan baris
-    def _gl(path, line):
-        return {"RuleID": "generic-api-key", "File": path, "StartLine": line}
-    Fg2 = Findings()
-    apply_rules({}, {}, [_gl("assets/prod/.env", 4), _gl("assets/dev/.env", 1), _gl("assets/prod/.env", 1)], Fg2)
-    got = [(x["location"], x["id"]) for x in Fg2.items if x["source"] == "gitleaks"]
-    assert [loc for loc, _ in got] == ["assets/dev/.env", "assets/prod/.env:1", "assets/prod/.env:4"], got
-    assert len({i for _, i in got}) == 3 and not any(i.endswith(("-2", "-3")) for _, i in got), got
+    # review PR #27: secret APK pakai path di dalam APK (dev/.env != prod/.env); ID mengikuti NILAI secret
+    # (hash dari gitleaks_run), bukan baris: baris bergeser tak memindahkan tanda, nilai dirotasi = ID baru
+    def _gl(path, line, h=None):
+        return {"RuleID": "generic-api-key", "File": path, "StartLine": line, **({"SecretHash": h} if h else {})}
+    def _ids(secrets):
+        Fg2 = Findings(); apply_rules({}, {}, secrets, Fg2)
+        return [(x["location"], x["id"], None) for x in Fg2.items if x["source"] == "gitleaks"]
+    got = _ids([_gl("assets/prod/.env", 4, "b" * 12), _gl("assets/dev/.env", 1, "a" * 12), _gl("assets/prod/.env", 1, "a" * 12)])
+    assert [loc for loc, _, _ in got] == ["assets/dev/.env", "assets/prod/.env", "assets/prod/.env"], got
+    assert len({i for _, i, _ in got}) == 3 and not any(i.endswith("-2") or nm for _, i, nm in got), got
+    shifted = _ids([_gl("assets/prod/.env", 2, "a" * 12), _gl("assets/prod/.env", 9, "b" * 12)])
+    assert {i for _, i, _ in shifted} == {i for loc, i, _ in got if "prod" in loc}, "baris geser: ID tetap"
+    rotated = _ids([_gl("assets/prod/.env", 1, "c" * 12)])
+    assert rotated[0][1] not in {i for _, i, _ in got}, "nilai dirotasi: ID baru, tanda lama tak ikut"
     # plugin Android dari registrant DEX: WebView desktop-only tak boleh jadi temuan Android
     reg = b"Error registering plugin webview_flutter_android, io.flutter.plugins.webviewflutter.X"
     assert android_plugins([reg, b"junk"]) == ["webview_flutter_android"], "plugin registrant parse"

@@ -33,6 +33,7 @@ class Finding:
     evidence: str = ""
     recommendation: str = ""
     code_snippet: str = ""
+    secret_hash: str = ""   # hash bergaram nilai secret (gitleaks_run), hanya untuk ID temuan
 
     def to_dict(self) -> dict:
         return asdict(self)

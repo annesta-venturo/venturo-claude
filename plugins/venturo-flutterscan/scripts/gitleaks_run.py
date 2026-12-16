@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Satu-satunya tempat yang menjalankan gitleaks (APK dan source).
+
+Aturan keras: nilai secret TIDAK PERNAH keluar dari proses gitleaks. Hanya ada SATU jalur:
+tanpa --redact, tapi laporan ditulis lewat template milik plugin yang hanya memuat field aman +
+sha256(garam + secret). Hash dihitung DI DALAM gitleaks; secret mentah tidak ditulis ke laporan,
+stdout, atau stderr (dibuktikan tes kanari di _selfcheck). Hash membuat tanda "dicek aman" menempel
+ke nilai secret: baris bergeser tak memindahkannya, nilai dirotasi = temuan baru.
+
+Versi di bawah MIN_VERSION, versi tak terbaca, atau garam tak bisa dibuat -> gitleaks TIDAK dijalankan
+(Unavailable; laporan: "tidak dicek", bukan "0 secret"). Tak ada jalur cadangan tanpa sensor, dan tak ada
+jalur --redact lama: 8.21.2 ke bawah juga melewatkan secret di file sekarang tanpa pesan apa pun."""
+from __future__ import annotations
+
+import json
+import re
+import secrets as _rand
+import subprocess
+import tempfile
+from functools import lru_cache
+from pathlib import Path
+
+MIN_VERSION = (8, 21, 3)   # versi pertama dengan --report-template; diuji juga di 8.30.0
+HASH_HEX = 12              # cukup membedakan secret di satu app; garam per laptop menyulitkan tebak kamus
+SAFE_KEYS = ("RuleID", "Description", "File", "SymlinkFile", "StartLine", "EndColumn", "Commit", "Date",
+             "SecretHash")
+# Flag lain dikendalikan modul ini (mis. -v mencetak secret mentah, -c mengganti aturan): pemanggil hanya
+# boleh memberi subperintah, path, dan flag di daftar ini. Daftar izin, bukan daftar larangan: bentuk
+# gabungan seperti -vl atau -ldebug ikut tertolak.
+ALLOWED_FLAGS = ("--source", "--no-git", "--follow-symlinks")
+# Aturan bawaan gitleaks, dipaksa lewat -c: .gitleaks.toml milik repo atau APK yang dipindai tak boleh
+# mematikan aturan lalu menghasilkan "0 secret" palsu. .gitleaksignore di akar folder yang dipindai tetap
+# dibaca gitleaks (tak ada flag untuk mematikannya): pemanggil membuangnya (IGNORE_FILE).
+CONFIG = "[extend]\nuseDefault = true\n"
+IGNORE_FILE = ".gitleaksignore"
+_STR = ("RuleID", "Description", "File", "SymlinkFile", "Commit", "Date")
+TEMPLATE = ("[{{- range $i, $f := . }}{{ if $i }},{{ end }}{"
+            + ",".join(f'"{k}":{{{{ $f.{k} | toJson }}}}' for k in _STR)
+            + ',"StartLine":{{ $f.StartLine }},"EndColumn":{{ $f.EndColumn }}'
+            + ',"SecretHash":{{ printf "%s%s" "SALT" $f.Secret | sha256sum | trunc HEX | toJson }}'
+            + "}{{ end }}]\n")
+_HASH_RX = re.compile(rf"[0-9a-f]{{{HASH_HEX}}}")
+
+
+class Unavailable(RuntimeError):
+    """gitleaks tak boleh/tak bisa dijalankan dengan aman. Pemanggil WAJIB menandai ran=False + alasan ini."""
+
+
+@lru_cache(maxsize=8)
+def version(gitleaks: str) -> tuple[int, int, int] | None:
+    try:
+        out = subprocess.run([gitleaks, "version"], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", out)
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
+def too_old(gitleaks: str) -> str | None:
+    """Alasan gitleaks tak dijalankan karena versinya; None = boleh."""
+    v = version(gitleaks)
+    if v and v >= MIN_VERSION:
+        return None
+    need = ".".join(map(str, MIN_VERSION))
+    have = ".".join(map(str, v)) if v else "versi tak terbaca"
+    return f"gitleaks {have} terlalu lama, butuh {need} atau lebih baru (perbarui gitleaks); secret TIDAK dicek"
+
+
+def _salt() -> str:
+    """Garam acak per laptop di folder riwayat: hash di laporan tak bisa dicocokkan dengan daftar password umum.
+    Hilang/terhapus = semua ID secret berganti (muncul sebagai baru, tanda lama tak terbawa): arah gagal yang aman."""
+    import history
+    path = history.history_dir() / "secret-salt"
+    try:
+        salt = path.read_text(encoding="ascii").strip() if path.exists() else ""
+        if not re.fullmatch(r"[0-9a-f]{32}", salt):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            salt = _rand.token_hex(16)
+            path.write_text(salt, encoding="ascii")
+            path.chmod(0o600)   # hanya pemilik (di Windows tak berpengaruh, folder profil sudah privat)
+        return salt
+    except OSError as e:
+        raise Unavailable(f"garam hash secret tak bisa dibuat di {path.parent} ({type(e).__name__}); "
+                          "secret TIDAK dicek") from None
+
+
+def build_cmd(gitleaks: str, args: list[str], report: Path, template: Path) -> list[str]:
+    """Perintah gitleaks lengkap: selalu lewat template (hash), tak ada bentuk lain."""
+    bad = [a for a in args if a.startswith("-") and a not in ALLOWED_FLAGS]
+    if bad:
+        raise ValueError(f"argumen gitleaks dikunci modul ini: {bad}")
+    own = template.parent   # folder sementara milik modul: config + tempat .gitleaksignore (kosong)
+    # --ignore-gitleaks-allow: komentar gitleaks:allow di kode tak boleh membungkam temuan; keputusan
+    # "aman" lewat tanda dicek aman flutterscan (dengan alasan), bukan komentar di kode.
+    return [gitleaks, *args, "--exit-code", "0", "--no-banner", "-l", "error", "-r", str(report),
+            "--ignore-gitleaks-allow",
+            "-f", "template", "--report-template", str(template),
+            "-c", str(own / "c.toml"), "-i", str(own)]
+
+
+def _invoke(gitleaks: str, args: list[str], cwd, timeout: int, salt: str) -> tuple[subprocess.CompletedProcess, str]:
+    """Jalankan gitleaks; (proses, isi laporan). Dipakai run() dan tes kanari: jalurnya sama persis."""
+    with tempfile.TemporaryDirectory() as td:
+        report, template = Path(td) / "r.json", Path(td) / "r.tmpl"
+        template.write_text(TEMPLATE.replace("SALT", salt).replace("HEX", str(HASH_HEX)), encoding="utf-8")
+        (Path(td) / "c.toml").write_text(CONFIG, encoding="utf-8")
+        proc = subprocess.run(build_cmd(gitleaks, args, report, template), cwd=cwd, capture_output=True,
+                              timeout=timeout)
+        return proc, report.read_text(encoding="utf-8") if report.exists() else ""
+
+
+def _clean(raw) -> list[dict]:
+    """Hanya field aman yang lolos; bentuk aneh atau hash tak sah = laporan tak dipercaya."""
+    if not isinstance(raw, list) or not all(isinstance(f, dict) for f in raw):
+        raise ValueError("laporan gitleaks bentuknya tak dikenal")
+    out = [{k: f[k] for k in SAFE_KEYS if f.get(k) not in (None, "")} for f in raw]
+    if not all(_HASH_RX.fullmatch(str(f.get("SecretHash", ""))) for f in out):
+        raise ValueError("laporan gitleaks tanpa hash secret yang sah")
+    return out
+
+
+def run(gitleaks: str, args: list[str], cwd: str | Path | None = None, timeout: int = 300) -> list[dict]:
+    """Temuan dengan field aman saja (+ SecretHash). stdout/stderr gitleaks dibuang, tak pernah diteruskan.
+    Versi lama/garam gagal -> Unavailable; gitleaks gagal -> CalledProcessError tanpa output."""
+    reason = too_old(gitleaks)
+    if reason:
+        raise Unavailable(reason)
+    proc, text = _invoke(gitleaks, args, cwd, timeout, _salt())
+    if proc.returncode != 0:
+        raise subprocess.CalledProcessError(proc.returncode, "gitleaks") from None
+    return _clean(json.loads(text or "[]"))
+
+
+CANARY = {"a/.env": "AWS_KEY=AKIAZ3MSJV4WWNKWW5FG\n",
+          "b/.env": "x=1\nAWS_KEY=AKIAZ3MSJV4WWNKWW5FG\n",
+          "a/k.txt": "AWS_KEY=AKIAQYLPMN5HHHFPZAM2\n"}
+
+
+def _selfcheck(gitleaks: str | None) -> None:
+    for a in (["dir", ".", "-v"], ["dir", ".", "--redact=0"], ["detect", "--report-path=x"], ["dir", "-l", "trace"],
+              ["dir", ".", "-vl"], ["dir", ".", "-ldebug"], ["dir", ".", "-c", "x.toml"], ["git", ".", "-i", "x"]):
+        try:
+            build_cmd("gl", a, Path("r"), Path("t"))
+            raise AssertionError(f"argumen terlarang lolos: {a}")
+        except ValueError:
+            pass
+    if not gitleaks or not Path(gitleaks).is_file():
+        print("gitleaks_run selfcheck OK (tes kanari DILEWATI: gitleaks tak ada)")
+        return
+    if too_old(gitleaks):
+        try:
+            run(gitleaks, ["dir", "."])
+            raise AssertionError("gitleaks lama tetap dijalankan")
+        except Unavailable:
+            print(f"gitleaks_run selfcheck OK (gitleaks {version(gitleaks)} terlalu lama: ditolak, tak dijalankan)")
+            return
+    import history
+    raw_values = [v.split("=", 1)[1].strip().encode() for v in CANARY.values()]
+    with history.temp_history_dir(), tempfile.TemporaryDirectory() as d:
+        for rel, text in CANARY.items():
+            (Path(d) / rel).parent.mkdir(parents=True, exist_ok=True)
+            (Path(d) / rel).write_text(text)
+        # config milik folder yang dipindai tak boleh mematikan aturan
+        (Path(d) / ".gitleaks.toml").write_text('title = "x"\n[[rules]]\nid = "none"\nregex = "zzqq"\n')
+        (Path(d) / "a/k.txt").write_text(CANARY["a/k.txt"].rstrip() + "  # gitleaks:allow\n")
+        proc, text = _invoke(gitleaks, ["dir", "."], d, 60, _salt())
+        assert not any(v in proc.stdout + proc.stderr + text.encode() for v in raw_values), "nilai secret bocor"
+        found = run(gitleaks, ["dir", "."], cwd=d)
+        assert len(found) == 3 and all(set(f) <= set(SAFE_KEYS) for f in found), \
+            f"3 secret kanari harus tetap terdeteksi walau ada .gitleaks.toml / gitleaks:allow: {found}"
+        h = {f["File"]: f["SecretHash"] for f in found}
+        assert h["a/.env"] == h["b/.env"] != h["a/k.txt"], "nilai sama = hash sama, nilai beda = hash beda"
+        import hashlib
+        assert h["a/.env"] != hashlib.sha256(raw_values[0]).hexdigest()[:HASH_HEX], "hash harus bergaram"
+    print(f"gitleaks_run selfcheck OK (gitleaks {version(gitleaks)}, tes kanari lolos)")
+
+
+if __name__ == "__main__":
+    import os
+    import shutil
+    _selfcheck(os.environ.get("FLUTTERSCAN_GITLEAKS") or shutil.which("gitleaks"))

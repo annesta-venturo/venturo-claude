@@ -55,8 +55,12 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/history.py" --cek <ID> --app <nama app> "
 ```
 
 Nama atau paket yang persis sama didahulukan (`com.acme.todo` tidak ikut memilih `com.acme.todo.staging`).
+Kalau `--app` disebut tapi app itu tidak punya ID tersebut, perintah menolak (tidak pindah ke app lain).
 ID berakhiran `-2`, `-3` adalah temuan kembar yang hanya dibedakan urutan, jadi tandanya bisa pindah ke
 temuan lain; perintah menolak menandainya. Sampaikan ke user bahwa temuan itu harus dibereskan, bukan diterima.
+Tanda pada secret menempel ke nilai secret-nya: kalau secret itu dirotasi atau diganti, yang baru muncul
+sebagai temuan baru dan perlu dicek ulang.
+Alasan yang diawali `-` (mis. `-n/a`) ditulis setelah `--`: `--cek <ID> --app <nama app> -- "-n/a"`.
 
 Tanda ini disimpan di laptop ini saja (`dicek.json` di folder riwayat app), tidak di repo.
 

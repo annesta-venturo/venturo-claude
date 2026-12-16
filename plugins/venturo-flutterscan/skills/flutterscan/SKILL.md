@@ -23,8 +23,8 @@ dipakai user.
    **usulan** di tinjauan repo (Langkah 2b), selalu berlabel "usulan Claude".
 2. **Nilai secret tidak pernah kamu lihat.** Untuk temuan secret: sebutkan jenis, file,
    baris, commit, lalu langkah perbaikan. **User yang mengedit baris itu sendiri.** Jangan
-   `Read` file yang berisi secret, jangan `cat`/`grep` nilainya, jangan pakai gitleaks
-   tanpa `--redact`. Secret yang sudah ter-commit wajib **dirotasi** di layanannya, bukan
+   `Read` file yang berisi secret, jangan `cat`/`grep` nilainya, jangan menjalankan gitleaks
+   sendiri (selalu lewat `cli.py`). Secret yang sudah ter-commit wajib **dirotasi** di layanannya, bukan
    cuma dihapus dari kode, karena riwayat git tetap menyimpannya.
 3. **Scan APK yang benar-benar dirilis.** Tanyakan APK mana. Kalau user minta cek repo
    sebelum build atau tidak punya APK, lewati Langkah 1 dan jangan mem-build sendiri. Kalau kamu yang mem-build,
@@ -171,8 +171,11 @@ secret bocor yang terlewat. Beri tahu user bahwa scan sedang berjalan dan bisa m
 ```
 
 Pakai perintah ini, **jangan** merakit sendiri perintah gitleaks / `git ls-files` / `cat`.
-Script ini yang menjamin nilai secret tidak pernah keluar: gitleaks selalu `--redact`, dari
-hasilnya cuma diambil jenis, file, baris, commit, tanggal; file kredensial cuma didaftar
+Script ini yang menjamin nilai secret tidak pernah keluar: gitleaks dijalankan dengan template
+laporan milik plugin yang hanya menulis jenis, file, baris, commit, tanggal, dan hash bergaram nilai
+secret (dihitung di dalam gitleaks; nilai aslinya tidak pernah ditulis). Butuh gitleaks 8.21.3 atau
+lebih baru; versi lebih lama tidak dijalankan sama sekali (`gitleaks.ran=false`, alasannya "terlalu
+lama"), jadi sampaikan ke user untuk memperbarui gitleaks, bukan "tidak ada secret". File kredensial cuma didaftar
 **namanya**. File yang di-ignore git (`build/`, `.dart_tool/`) tidak ikut dipindai.
 Monorepo (app di subfolder) didukung: tunjuk folder app-nya.
 
@@ -192,6 +195,8 @@ Isi `source-<repo>.json`:
   ikut APK = critical; yang hanya di repo/riwayat = high (terbaca pemegang akses repo); jenis
   generik = medium. Sebut severity ini apa adanya.
 - `gitleaks.ran=false` = tidak dicek, **bukan** bersih.
+- `gitleaks.repo_ignore_file` ada = repo punya `.gitleaksignore`; secret yang tercantum di situ tidak
+  dilaporkan dari riwayat git. Sebutkan ini ke user (file sekarang tetap dipindai tanpa file itu).
 - `config`: konfigurasi Android dari source (manifest, network_security_config, gradle),
   dinilai dengan aturan + CVSS yang **sama** dengan scan APK. `findings[].location` = file
   yang diperbaiki. `uncertain` = nilai yang baru ditentukan saat build (placeholder `${...}`)
@@ -303,7 +308,11 @@ setelah ringkasan: berapa temuan baru (`new`), sudah beres (`fixed`), masih ada 
 judul temuan baru yang high/critical. ID temuan tetap antar scan, jadi pakai ID itu saat merujuk.
 Di laporan gabungan (`combined-*.json`), `id` tiap temuan `merged` adalah ID gabungan `M-...`; itu yang
 dicatat riwayat `[APK+source]` dan yang dipakai untuk `--cek`. ID asal APK/source ada di `origin_id`.
-ID berakhiran `-2`, `-3` = temuan kembar yang hanya dibedakan urutan; tidak bisa ditandai dicek aman.
+ID temuan secret mengikuti nilai secret-nya (lewat hash), bukan nomor baris: baris bergeser tidak mengubah
+ID, tapi secret yang dirotasi atau diganti (mis. key dev jadi key prod dengan nama sama) muncul sebagai
+temuan baru dan tanda dicek aman lama tidak ikut. ID berakhiran `-2`, `-3` = temuan kembar yang hanya
+dibedakan urutan (mis. di APK, nilai secret sama persis dua kali di satu file); tidak bisa ditandai dicek
+aman. Di scan source, nilai sama di satu file (dan di commit mana pun) digabung jadi satu temuan.
 `previous` kosong = scan pertama untuk app ini di laptop ini; jangan menyebutnya "tidak berubah".
 Kalau user bilang sebuah temuan sudah dicek dan aman (mis. izin kamera memang dibutuhkan), tandai dengan
 `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/history.py" --cek <ID> --app <app yang dibahas> "<alasan dari user>"`. Hanya atas kata user,

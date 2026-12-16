@@ -12,6 +12,8 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+import gitleaks_run
+
 try:  # androguard 4.x membanjiri log via loguru — bungkam
     from loguru import logger
     logger.remove()
@@ -508,12 +510,13 @@ def run_gitleaks(apk_path: str, gitleaks_bin: str) -> list[dict]:
             with zipfile.ZipFile(apk_path) as z:
                 _check_unpack_size(z)
                 z.extractall(d)
-            out = Path(d) / "gl.json"
-            subprocess.run([gitleaks_bin, "detect", "--source", d, "--no-git",
-                            "-f", "json", "-r", str(out), "--redact", "--exit-code", "0"],
-                           capture_output=True, timeout=180)
-            try:
-                found = json.loads(out.read_text())
+            Path(d, gitleaks_run.IGNORE_FILE).unlink(missing_ok=True)   # isi APK tak boleh membungkam gitleaks
+            try:   # gitleaks_run: nilai secret tak pernah keluar dari proses gitleaks (hash di dalam gitleaks)
+                found = gitleaks_run.run(gitleaks_bin, ["detect", "--source", d, "--no-git"], timeout=180)
+            except gitleaks_run.Unavailable as e:
+                raise GitleaksSkipped(str(e)) from None
+            except subprocess.CalledProcessError as e:
+                raise GitleaksSkipped(f"gitleaks gagal (exit {e.returncode})") from None
             except (OSError, ValueError) as e:
                 raise GitleaksSkipped(f"laporan gitleaks tak terbaca ({type(e).__name__})") from e
             # path di dalam APK (assets/flutter_assets/.env), bukan folder sementara acak:

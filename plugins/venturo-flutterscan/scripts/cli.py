@@ -25,6 +25,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import flutterscan as fscan  # noqa: E402  (classifier)
+import gitleaks_run  # noqa: E402
 import render as rnd         # noqa: E402  (renderer)
 
 VERSION = "0.3"
@@ -224,13 +225,16 @@ def doctor() -> int:
     """Seperti `flutter doctor`: cek tool, tampilkan kemampuan yang terbuka. Exit 1 hanya
     kalau yang WAJIB kurang; tool opsional yang absen cuma menutup kemampuan terkait."""
     gl_ok = GITLEAKS.is_file()
+    gl_old = gitleaks_run.too_old(str(GITLEAKS)) if gl_ok else None
+    need = ".".join(map(str, gitleaks_run.MIN_VERSION))
     checks = [
         ("wajib", "scan APK statik", _check_python()),
         ("opsional", "secret di APK + scan kebocoran source/riwayat git",
-         (gl_ok and bool(shutil.which("git")),
-          f"gitleaks {_tool_version([str(GITLEAKS), 'version'])}, git" if gl_ok
-          else "gitleaks tidak ditemukan", "" if gl_ok else
-          "pasang gitleaks (brew/paket distro/rilis GitHub); dicari di PATH atau FLUTTERSCAN_GITLEAKS")),
+         (gl_ok and not gl_old and bool(shutil.which("git")),
+          gl_old or (f"gitleaks {_tool_version([str(GITLEAKS), 'version'])}, git" if gl_ok
+                     else "gitleaks tidak ditemukan"), "" if gl_ok and not gl_old else
+          f"pasang gitleaks {need} atau lebih baru (brew/paket distro/rilis GitHub); dicari di PATH atau "
+          "FLUTTERSCAN_GITLEAKS")),
         ("opsional", "scan IPA iOS statik (Info.plist, entitlements, Mach-O, string Dart)", _ios_ready()),
     ]
     print("\nflutterscan doctor")
@@ -336,7 +340,7 @@ def scan_source(repo: Path) -> dict | None:
         return None
     try:
         rep = source_scan.scan(repo, GITLEAKS)
-    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+    except (OSError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
         print(f"scan source gagal: {e}", file=sys.stderr)
         return None
     rep["config"] = source_config.scan(repo)   # manifest/NSC/gradle: aturan + CVSS sama dengan scan APK
@@ -708,7 +712,7 @@ def main() -> int:
     ap.add_argument("-q", "--quiet", action="store_true", help="output minimal (ringkasan ke stderr)")
     ap.add_argument("--open", action="store_true", help="buka laporan HTML di browser setelah selesai")
     ap.add_argument("--source", metavar="REPO",
-                    help="scan kebocoran dari repo Flutter (gitleaks --redact riwayat+file, file kredensial ter-commit)")
+                    help="scan kebocoran dari repo Flutter (gitleaks riwayat+file tanpa membaca nilai secret, file kredensial ter-commit)")
     ap.add_argument("--update-osv", action="store_true",
                     help="unduh database celah library Dart (OSV, ~25 KB) ke ~/.venturo; hanya bila user setuju")
     ap.add_argument("--selfcheck", action="store_true", help="tes aturan classifier + renderer, tanpa APK")
@@ -727,6 +731,7 @@ def main() -> int:
         assert gitleaks_status(False, True)["ran"] is False, "--no-gitleaks harus ran=False"
         import source_scan
         source_scan._selfcheck(GITLEAKS)
+        gitleaks_run._selfcheck(str(GITLEAKS) if GITLEAKS.is_file() else None)
         import source_config
         source_config._selfcheck()
         import osv

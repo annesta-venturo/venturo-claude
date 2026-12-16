@@ -2,7 +2,8 @@
 """Scan kebocoran dari repo Flutter: riwayat git + file sekarang + file kredensial ter-commit.
 
 Aturan keras: nilai secret TIDAK PERNAH keluar dari modul ini.
-- gitleaks selalu dengan --redact, dan dari hasilnya cuma field di SAFE_FIELDS yang diambil.
+- gitleaks hanya lewat gitleaks_run: nilai secret tak pernah keluar dari proses gitleaks (yang keluar
+  hanya hash bergaram), dan dari hasilnya cuma field di SAFE_FIELDS yang diambil.
 - File kredensial hanya didaftar NAMANYA (git ls-files), isinya tidak pernah dibuka.
 - "Ikut ke APK" diputuskan dari path + daftar assets di pubspec.yaml, bukan dari isi file.
 """
@@ -13,9 +14,12 @@ import re
 import shutil
 import subprocess
 import tempfile
+from collections import Counter
 from pathlib import Path
 
-SAFE_FIELDS = ("RuleID", "File", "StartLine", "Commit", "Date")  # + "Name" (lihat _var_name)
+import gitleaks_run
+
+SAFE_FIELDS = ("RuleID", "File", "StartLine", "Commit", "Date", "SecretHash")  # + "Name" (lihat _var_name)
 CRED_FILE_RX = re.compile(
     r"\.(jks|keystore|p12|pem|key)$|(^|/)key\.properties$|(^|/)google-services\.json$"
     r"|(^|/)GoogleService-Info\.plist$|(^|/)\.env(\.[^/]*)?$", re.I)
@@ -158,18 +162,14 @@ def _safe(finding: dict) -> dict:
 
 
 def _gitleaks(gitleaks: Path, mode: str, target: Path) -> list[dict]:
-    with tempfile.TemporaryDirectory() as td:
-        rep = Path(td) / "r.json"
-        cmd = [str(gitleaks), mode, ".", "--redact", "-f", "json", "-r", str(rep),
-               "--exit-code", "0", "--no-banner", "-l", "error"]
-        if mode == "dir":
-            cmd.append("--follow-symlinks")
-        subprocess.run(cmd, cwd=target, capture_output=True, text=True, check=True, timeout=GITLEAKS_TIMEOUT)
-        raw = json.loads(rep.read_text() or "[]")
+    args = [mode, "."] + (["--follow-symlinks"] if mode == "dir" else [])
+    raw = gitleaks_run.run(str(gitleaks), args, cwd=target, timeout=GITLEAKS_TIMEOUT)
+    # baris dengan >1 secret: secret lain bisa berada di posisi nama (AKIA..=AKIA..) -> jangan keluarkan nama
+    per_line = Counter((f["File"], f.get("StartLine")) for f in raw)
     out = []
     for f in raw:
         safe = _safe({**f, "File": f.get("SymlinkFile") or f["File"]})
-        if mode == "dir":  # mode dir lewat symlink: File = path asli absolut (bisa dibaca script)
+        if mode == "dir" and per_line[(f["File"], f.get("StartLine"))] == 1:  # File = path asli absolut
             name = _var_name(Path(f["File"]), f.get("StartLine", 0), f.get("EndColumn", 0))
             if name:
                 safe["Name"] = name
@@ -177,6 +177,8 @@ def _gitleaks(gitleaks: Path, mode: str, target: Path) -> list[dict]:
     return out
 
 
+NAME_WORD_RX = re.compile(
+    r"key|token|secret|pass|pwd|auth|api|anon|cred|private|access|bearer|jwt|dsn|client|session|sign|salt|header", re.I)
 NAME_RX = re.compile(
     r"""^\s*(?:(?:static|const|final|late|var|val|let|export|private|public)\s+)*"""
     r"""(?:[\w<>?,\[\]]+\s+)?["']?([A-Za-z_][\w.-]{0,63})["']?\s*[:=]""")
@@ -198,8 +200,11 @@ def _var_name(path: Path, line: int, end_col: int) -> str | None:
     if not m or not end_col or end_col <= m.end():
         return None
     name = m.group(1)
-    # jaga-jaga: nama yang mirip nilai acak (panjang / banyak angka) tak dikeluarkan
-    return None if len(name) > 40 or sum(c.isdigit() for c in name) >= 4 else name
+    # jaga-jaga: nama keluar HANYA bila memuat kata yang lazim untuk nama kredensial. Token acak di posisi
+    # nama (yang tak dikenali gitleaks) tak bisa dibedakan dari nama biasa lewat bentuknya saja.
+    if len(name) > 40 or sum(c.isdigit() for c in name) >= 4 or not NAME_WORD_RX.search(name):
+        return None
+    return name
 
 
 def _scan_tree(gitleaks: Path, root: Path) -> list[dict]:
@@ -213,6 +218,9 @@ def _scan_tree(gitleaks: Path, root: Path) -> list[dict]:
             src, dst = root / f, Path(farm) / f
             # gitleaks dijalankan --follow-symlinks: symlink di repo yang menunjuk ke LUAR repo
             # (mis. ~/.ssh) jangan ikut dipindai. Hanya file yang hasil resolve-nya di dalam repo.
+            # .gitleaksignore repo tak ikut: daftar pengecualian milik repo tak boleh membungkam scan file sekarang
+            if f == gitleaks_run.IGNORE_FILE:
+                continue
             if src.is_file() and src.resolve().is_relative_to(real_root):
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 dst.symlink_to(src)
@@ -252,9 +260,16 @@ def scan(repo: Path, gitleaks: Path | None) -> dict:
         report["gitleaks"] = {"ran": False, "reason": f"biner gitleaks tak ditemukan ({gitleaks}); "
                                                       "pasang gitleaks atau set FLUTTERSCAN_GITLEAKS"}
         return report
-    report["gitleaks"] = {"ran": True, "reason": None, "redacted": True}
-    report["history"] = tag(_gitleaks(gitleaks, "git", root))
-    report["working_tree"] = tag(_scan_tree(gitleaks, root))
+    try:
+        history, tree = _gitleaks(gitleaks, "git", root), _scan_tree(gitleaks, root)
+    except gitleaks_run.Unavailable as e:   # versi lama / garam gagal: tidak dicek, BUKAN 0 secret
+        report["gitleaks"] = {"ran": False, "reason": str(e)}
+        return report
+    report["gitleaks"] = {"ran": True, "reason": None, "values_read": False}
+    if (root / gitleaks_run.IGNORE_FILE).is_file():   # riwayat git tetap mematuhinya (tak bisa dimatikan)
+        report["gitleaks"]["repo_ignore_file"] = gitleaks_run.IGNORE_FILE
+    report["history"] = tag(history)
+    report["working_tree"] = tag(tree)
     return report
 
 
@@ -304,6 +319,13 @@ def _selfcheck(gitleaks: Path | None) -> None:
         # secret di POSISI nama (kunci YAML): nama = secret itu sendiri -> wajib tak keluar
         (repo / "k.yaml").write_text(f"{fake}: true\n")
         (repo / ".env").write_text(f"AWS_KEY={fake}\n")
+        # audit: dua secret satu baris, yang satu di posisi nama -> nama tak boleh keluar (itu secret)
+        fake2 = "AKIA" + "MXQ7PLRTWZKBNHJD"   # <4 angka: lolos filter angka, harus ditahan aturan lain
+        (repo / "lib" / "two.dart").write_text(f'final {fake2} = "{fake}";\n')
+        (repo / "two.env").write_text(f"{fake2}={fake}\n")
+        # audit ulang: token acak (tak dikenali gitleaks) di posisi nama juga tak boleh keluar
+        rnd = "tok" + "QwErTyUiOpAsDfGhJkLzXcVbNm"
+        (repo / "lib" / "rnd.dart").write_text(f'final {rnd} = "{fake}";\n')
         # Review atasan #5: symlink ke file di LUAR repo tak boleh ikut dipindai
         outside = Path(tempfile.mkdtemp())
         (outside / "s.env").write_text("AWS_KEY=" + "AKIA" + "Q8W2ERTY5UIOPLKJ" + "\n")
@@ -312,8 +334,15 @@ def _selfcheck(gitleaks: Path | None) -> None:
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
         subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
         subprocess.run(["git", "-C", str(repo), *g, "commit", "-qm", "x"], check=True)
-        rep = scan(repo, gitleaks)
+        import history
+        with history.temp_history_dir():   # garam hash ditulis ke riwayat sementara, bukan ~/.venturo
+            rep = scan(repo, gitleaks)
         shutil.rmtree(outside)
+        if gitleaks_run.too_old(str(gitleaks)):
+            assert rep["gitleaks"]["ran"] is False and "terlalu lama" in rep["gitleaks"]["reason"], rep["gitleaks"]
+            assert "working_tree" not in rep and "history" not in rep, "versi lama: tidak dicek, bukan 0 secret"
+            print("source_scan selfcheck OK (gitleaks terlalu lama: secret ditandai tidak dicek)")
+            return
         (repo / "pubspec.yaml").write_text((repo / "pubspec.yaml").read_text() + "version: 1.2.0+5\n")
         assert version_check(repo, "1.2.0")["status"] == "sama" and version_check(repo, "1.3.0")["status"] == "versi_beda"
         assert version_check(Path(tempfile.mkdtemp()), "1.2.0")["status"] == "tidak_diketahui", "bukan repo git -> tak crash"
@@ -326,6 +355,8 @@ def _selfcheck(gitleaks: Path | None) -> None:
         assert not any(f["File"] == "link.env" for f in rep["working_tree"]), "symlink ke luar repo ikut dipindai"
         dumped = json.dumps(rep)
         assert fake not in dumped and fake[4:] not in dumped, "NILAI SECRET BOCOR ke output"
+        assert fake2 not in dumped and fake2[4:] not in dumped, "secret di posisi nama BOCOR lewat Name"
+        assert rnd not in dumped, "token acak di posisi nama BOCOR lewat Name"
         assert any(f["File"] == "lib/k.dart" and f["ships_in_apk"] and f["severity"] == "critical"
                    for f in rep["history"]), rep
         assert all(f["severity"] == "high" for f in rep["working_tree"] if f["File"] == "k.yaml"), "repo saja = high"
@@ -335,6 +366,8 @@ def _selfcheck(gitleaks: Path | None) -> None:
         as_key = [f for f in rep["working_tree"] if f["File"] == "k.yaml"]
         assert as_key and all("Name" not in f for f in as_key), rep
         assert {"path": ".env", "template": False, "ships_in_apk": True} in rep["credential_files"], rep
+        hashes = {f["File"]: f["SecretHash"] for f in rep["working_tree"]}
+        assert hashes["lib/k.dart"] == hashes[".env"], "nilai sama di dua file = hash sama (tanda ikut nilai)"
     print("source_scan selfcheck OK (termasuk tes anti-bocor)")
 
 

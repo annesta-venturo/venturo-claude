@@ -26,11 +26,11 @@ class Findings:
         self._ids: set[str] = set()
 
     def add(self, source, severity, confidence, category, title, location, evidence,
-            remediation, cwe=None, tags=None, cvss=None, keep_line=False, **extra) -> None:
+            remediation, cwe=None, tags=None, cvss=None, content=None, **extra) -> None:
         f = {
             # ID tetap antar scan (aturan + lokasi), bukan nomor urut: hasil scan bisa dibandingkan.
-            # keep_line: pemanggil tahu temuan ini kembar di file yang sama, bedakan dengan nomor baris
-            "id": unique_id(stable_id("F", category, location, title, keep_line=keep_line), self._ids),
+            # content: hash nilai secret (dari gitleaks_run), supaya tanda dicek aman menempel ke nilainya
+            "id": unique_id(stable_id("F", category, location, title, content), self._ids),
             "source": source, "severity": severity, "confidence": confidence,
             "category": category, "title": title, "location": location,
             "evidence": evidence, "remediation": remediation,

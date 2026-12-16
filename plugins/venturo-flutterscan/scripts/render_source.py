@@ -21,6 +21,9 @@ def _notices(rep: dict, resolved: list[dict] | None = None) -> str:
     if not gl.get("ran"):
         out.append(f'<div class="notice strong"><b>Scan secret TIDAK dijalankan.</b>{esc(gl.get("reason"))}. '
                    'Daftar secret kosong karena scanner tak jalan, BUKAN berarti tak ada secret.</div>')
+    elif gl.get("repo_ignore_file"):
+        out.append(f'<div class="notice"><b>Repo punya {esc(gl["repo_ignore_file"])}.</b>Secret yang tercantum di '
+                   'file itu tidak dilaporkan dari riwayat git (file sekarang tetap dipindai tanpa file itu).</div>')
     if not lib.get("ran"):
         out.append(f'<div class="notice"><b>Library tidak dicek.</b>{esc(lib.get("reason"))}</div>')
     elif lib.get("warning"):
@@ -71,7 +74,7 @@ def render_source(rep: dict) -> str:
 {_section("Library dengan celah dikenal", libs, "Tidak ada celah dikenal di database OSV untuk versi yang dipakai.")}
 </main>
 <footer class="foot"><p>flutterscan: laporan pindai source statis (non-AI). Nilai secret tidak pernah dibaca: hanya jenis, file, baris,
-dan commit dari gitleaks --redact. Severity mengikuti pita CVSS v4.0 (FIRST).</p></footer>"""
+dan commit dari gitleaks. Severity mengikuti pita CVSS v4.0 (FIRST).</p></footer>"""
     return page(f"Scan source {name}", f"{name}, laporan pindai source", body)
 
 

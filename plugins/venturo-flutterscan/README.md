@@ -23,7 +23,7 @@ di laporan, bukan error.
 | Tingkat | Status | Butuh |
 |---|---|---|
 | Scan APK statik | wajib | Python 3.9+ dengan `androguard==4.1.4`, `lxml`, `loguru`, `cvss==3.6` |
-| Secret di APK + scan source | opsional | `gitleaks` (biner) + `git` |
+| Secret di APK + scan source | opsional | `gitleaks` 8.21.3+ (biner) + `git`. Versi lebih lama tidak dijalankan |
 | Scan IPA iOS statik | opsional | Python 3.9+ dengan `cvss==3.6` (venv yang sama dengan scan APK; parser Mach-O bawaan). `lief>=0.15.0` opsional untuk parsing lebih teliti |
 
 Cek kondisi mesinmu, mirip `flutter doctor`:
@@ -84,7 +84,7 @@ Di Claude Code: `/flutterscan` atau minta "cek keamanan APK ini". Skill akan:
 1. cek prasyarat (`--selfcheck`),
 2. scan APK yang kamu tunjuk, baca JSON-nya,
 3. kalau repo Flutter-nya ada, scan kebocoran secret di file dan riwayat git
-   (`gitleaks --redact`, nilai secret tidak pernah dibaca Claude),
+   (nilai secret tidak pernah dibaca Claude: gitleaks hanya mengeluarkan hash bergaram, bukan nilainya),
 4. melaporkan temuan, memetakan ke file source, dan menyusun draft tiket untuk temuan
    yang menjadi urusan backend.
 
@@ -98,6 +98,8 @@ sudah diperiksa orang dan dinyatakan aman, dengan alasannya), `[x] beres` (hilan
 walau di-scan ulang). Minta Claude menandai temuan yang sudah kamu cek, atau langsung:
 `python3 scripts/history.py --cek F-3a9c1e "izin kamera hanya untuk scan QR"` (`--batal-cek` untuk membatalkan).
 Tanda berlaku untuk satu app; kalau ID yang sama ada di beberapa app, tambahkan `--app <nama app>`.
+Tanda pada secret menempel ke nilai secret-nya (hash), bukan ke nomor baris: secret yang dirotasi atau
+diganti muncul lagi sebagai temuan baru.
 Tanda ini hanya mengubah checklist, bukan skor atau laporan.
 `belum di-scan` berarti tidak ada data, bukan aman; hasil lebih dari 7 hari ditandai sudah lama.
 

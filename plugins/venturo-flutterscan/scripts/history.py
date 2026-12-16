@@ -13,20 +13,22 @@ Override dengan env FLUTTERSCAN_HISTORY_DIR (dipakai tes). Hanya stdlib: status 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import html
+import io
 import json
 import os
 import re
+import shutil
 import sys
-from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 
 SEV = ("critical", "high", "medium", "low", "info")
 STALE_DAYS = 7
 ID_HEX = 6           # panjang hash ID temuan (F-xxxxxx)
-TWIN_SUFFIX = re.compile(r"-\d+$")   # F-xxxxxx-2: kembar yang hanya dibedakan urutan
+TWIN_SUFFIX = re.compile(rf"^[A-Z]-[0-9a-f]{{{ID_HEX}}}-\d+$")   # F-xxxxxx-2: kembar yang hanya dibedakan urutan
 KIND_LABEL = {"apk": "APK", "ipa": "IPA", "source": "source", "gabungan": "APK+source"}
 # nama perangkat yang tak boleh jadi nama file/folder di Windows (juga dengan ekstensi, mis. "nul.app")
 WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
@@ -47,26 +49,23 @@ def history_dir() -> Path:
 # ---------- ID temuan tetap ----------
 
 def stable_id(prefix: str, category: str | None, location: str | None, title: str | None,
-              keep_line: bool = False) -> str:
+              content: str | None = None) -> str:
     """ID dari aturan + lokasi (kunci yang sama dengan merge.py), bukan dari urutan.
     Angka di judul dibuang: "minSdk 24" lalu "minSdk 26" tetap temuan yang sama. Nomor baris di
     lokasi juga dibuang: baris yang bergeser bukan berarti temuan lama beres dan ada temuan baru.
-    keep_line=True untuk temuan kembar (lihat assign_ids)."""
-    place = location or "" if keep_line else re.sub(r":\d+(-\d+)?$", "", location or "")
-    key = "|".join((category or "", place, re.sub(r"\d+", "#", title or "")))
+    content = hash nilai secret (gitleaks_run): secret lain/dirotasi = ID lain, jadi tanda dicek aman
+    tak pernah pindah ke secret yang belum dicek."""
+    place = re.sub(r":\d+(-\d+)?$", "", location or "")
+    key = "|".join((category or "", place, re.sub(r"\d+", "#", title or ""), *([content] if content else [])))
     return f"{prefix}-{hashlib.sha1(key.encode()).hexdigest()[:ID_HEX]}"
 
 
 def assign_ids(items: list[dict], prefix: str, key, field: str = "id") -> None:
-    """ID tetap untuk sekumpulan temuan; key(x) -> (kategori, lokasi, judul).
-    Kembar (kunci sama tanpa nomor baris, mis. dua secret aturan sama di satu file) dibedakan nomor
-    barisnya: lebih baik tampil "baru, belum dicek" daripada mewarisi tanda dicek aman milik temuan lain.
+    """ID tetap untuk sekumpulan temuan; key(x) -> (kategori, lokasi, judul[, hash secret]).
     Yang tetap kembar diberi -2, -3 (bergantung urutan) dan tidak bisa ditandai dicek aman (lihat mark)."""
-    keys = [key(x) for x in items]
-    count = Counter(stable_id(prefix, *k) for k in keys)
     taken: set[str] = set()
-    for x, k in zip(items, keys):
-        x[field] = unique_id(stable_id(prefix, *k, keep_line=count[stable_id(prefix, *k)] > 1), taken)
+    for x in items:
+        x[field] = unique_id(stable_id(prefix, *key(x)), taken)
 
 
 def unique_id(base: str, taken: set[str]) -> str:
@@ -114,8 +113,11 @@ def _valid_entry(d) -> bool:
         datetime.fromisoformat(d["time"])
     except ValueError:
         return False
-    found = d["findings"] + [{"id": k, **v} for k, v in (d.get("seen") or {}).items() if isinstance(v, dict)]
-    return isinstance(d.get("seen") or {}, dict) and all(
+    seen = d.get("seen") or {}
+    if not isinstance(seen, dict) or not all(isinstance(v, dict) for v in seen.values()):
+        return False
+    found = d["findings"] + [{"id": k, **v} for k, v in seen.items()]
+    return all(
         isinstance(f, dict) and all(isinstance(f.get(k), str) for k in ("id", "severity", "title")) for f in found)
 
 
@@ -176,8 +178,8 @@ def record(e: dict) -> dict:
         d.mkdir(parents=True, exist_ok=True)
         tmp = d / "last.json.tmp"   # tulis dulu, baru tukar: proses mati di tengah tak menghapus last.json
         tmp.write_text(json.dumps(e, indent=1, ensure_ascii=False), encoding="utf-8")
-        if prev:
-            os.replace(last, d / "prev.json")
+        if prev:   # salin, bukan pindah: gagal di tengah tak meninggalkan app tanpa last.json
+            shutil.copyfile(last, d / "prev.json")
         os.replace(tmp, last)
     except OSError as err:
         print(f"  (riwayat scan tak tersimpan di {d}: {err}; perbandingan dilewati)", file=sys.stderr)
@@ -280,10 +282,14 @@ def _checked(path: Path) -> dict | None:
 
 
 def _one_app(finding_id: str, app: str | None) -> Path:
-    """Folder riwayat satu-satunya app yang memuat ID itu (disaring `app` bila diberikan)."""
-    found = [(p.parent.parent, e) for p in history_dir().glob("*/*/last.json")
-             if (e := _entry(p)) and finding_id in _seen(e)]
-    apps = sorted({folder for folder, _ in (_match_apps(found, app) if app else found)})
+    """Folder riwayat satu-satunya app yang memuat ID itu.
+    `app` dicocokkan ke SEMUA app dulu (persis didahulukan); app yang disebut tapi tak punya ID itu
+    = error, bukan pindah diam-diam ke app lain yang namanya mirip."""
+    found = [(p.parent.parent, e) for p in history_dir().glob("*/*/last.json") if (e := _entry(p))]
+    chosen = _match_apps(found, app) if app else found
+    if app and not chosen:
+        raise ValueError(f"app '{app}' tidak ada di riwayat scan (cek nama di /flutterscan-status)")
+    apps = sorted({folder for folder, e in chosen if finding_id in _seen(e)})
     if not apps:
         where = f" app '{app}'" if app else " mana pun"
         raise ValueError(f"{finding_id} tidak ada di riwayat scan{where} (cek ID di /flutterscan-status <app>)")
@@ -414,17 +420,48 @@ def _selfcheck_robust(app: Path, a: dict, c: dict) -> None:
 
 def _selfcheck_review27(c: dict) -> None:
     """Review PR #27: nama app persis didahulukan, ID kembar tak bisa ditandai, --app di mana saja, spasi HTML."""
-    import contextlib
-    import io
     for pkg in ("com.acme.todo", "com.acme.todo.staging"):
         record(entry("apk", pkg, pkg, 80, [c], "/t.html"))
     assert "di com.acme.todo\n" in mark("F-c", "aman di todo", app="com.acme.todo") + "\n", "nama persis menang"
-    _expect_error(mark, "F-c-2", "x", must="kembar")
+    _expect_error(mark, "F-abc123-2", "x", must="kembar")
     with contextlib.redirect_stdout(io.StringIO()):
         assert main(["--cek", "F-c", "izin kamera untuk QR", "--app", "com.acme.todo.staging"]) == 0
     saved = _load(history_dir() / "com.acme.todo.staging" / CHECKED_FILE)
     assert saved["F-c"]["reason"] == "izin kamera untuk QR", "--app di akhir tak ikut masuk alasan"
     assert "</b> 1 baru" in html_block({"previous": "2026-12-14T10:00", "new": [c], "fixed": [], "still": []})
+    _selfcheck_review27b()
+
+
+def _selfcheck_review27b() -> None:
+    """Review kedua PR #27: tanda menempel ke nilai secret, regex kembar, --app tak pindah app, seen rusak."""
+    from unittest import mock
+    k = ("MSTG-STORAGE-1", "assets/.env:2", "Kemungkinan secret (generic-api-key)")
+    assert stable_id("S", *k, "h1") == stable_id("S", k[0], "assets/.env:9", k[2], "h1"), "baris geser, nilai sama"
+    assert stable_id("S", *k, "h1") != stable_id("S", *k, "h2"), "nilai dirotasi -> ID baru, tanda tak ikut"
+    digits = {"id": "F-156265", "severity": "low", "title": "D"}
+    record(entry("apk", "com.digits", "Digits", 90, [digits], "/d.html"))
+    assert "dicek aman" in mark("F-156265", "ok"), "ID heksa angka semua bukan kembar"
+    only = {"id": "F-0ddba1", "severity": "low", "title": "O"}
+    record(entry("apk", "com.acme.todo.staging", "com.acme.todo.staging", 80, [only], "/t.html"))
+    _expect_error(mark, "F-0ddba1", "x", app="com.acme.todo", must="tidak ada di riwayat scan app")
+    _expect_error(mark, "F-0ddba1", "x", app="com.tidak.ada", must="tidak ada di riwayat scan (cek nama")
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert main(["--cek", "F-0ddba1", "--app", "com.acme.todo.staging", "--", "-n/a"]) == 0, "alasan diawali -"
+    d = history_dir() / "com.digits" / "apk"
+    good = json.loads((d / "last.json").read_text(encoding="utf-8"))
+    for seen in ({"F-156265": "x"}, ["F-156265"]):
+        (d / "last.json").write_text(json.dumps({**good, "seen": seen}), encoding="utf-8")
+        assert not any(r.startswith("Digits [APK]") for r in status_lines("digits")), f"seen rusak dilewati: {seen}"
+    (d / "last.json").write_text(json.dumps(good), encoding="utf-8")
+    real_replace = os.replace
+
+    def fail_on_last(src, dst):   # pindah ke prev.json boleh, menulis last.json gagal
+        if str(dst).endswith("prev.json"):
+            return real_replace(src, dst)
+        raise OSError("disk penuh")
+    with mock.patch("os.replace", side_effect=fail_on_last):
+        assert record(entry("apk", "com.digits", "Digits", 90, [digits], "/d.html")).get("error")
+    assert _entry(d / "last.json") and _entry(d / "prev.json"), "gagal di tengah: last.json tetap ada"
 
 
 def _parse(argv: list[str]) -> argparse.Namespace:
