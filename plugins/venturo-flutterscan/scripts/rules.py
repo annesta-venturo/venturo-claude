@@ -657,7 +657,7 @@ def apply_rules(facts: dict, re_facts: dict, secrets: list[dict], F: Findings) -
         keys = re_facts["sensitive_pref_keys"]
         F.add(B, "info", "needs-dynamic", "MSTG-STORAGE-1",
               "Nama key sensitif terkait SharedPreferences — perlu konfirmasi dinamis",
-              "libapp.so (Dart) + SharedPreferences", f"key bernama sensitif: {', '.join(keys)}",
+              "libapp.so (Dart) + SharedPreferences", f"nama key mengandung kata: {', '.join(keys)}",
               "Pastikan token/kredensial disimpan di flutter_secure_storage (Keystore), bukan SharedPreferences polos. "
               "Cek di source: nilai ini ditulis lewat SharedPreferences.set* atau lewat secure storage?",
               cwe="CWE-312", tags=["storage"],

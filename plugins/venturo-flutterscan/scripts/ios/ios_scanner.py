@@ -13,6 +13,7 @@ from typing import List, Optional, Set, Tuple
 from xml.parsers.expat import ExpatError
 
 from .common import (
+    safe_scheme,
     safe_version,
     Finding,
     ScanSummary,
@@ -315,6 +316,7 @@ def _analyze_info_plist(info: dict, summary: ScanSummary) -> None:
     for url_type in info.get("CFBundleURLTypes", []):
         if isinstance(url_type, dict):
             url_schemes.extend(url_type.get("CFBundleURLSchemes", []))
+    url_schemes = [safe_scheme(s) for s in url_schemes]
     summary.metadata["url_schemes"] = sorted(set(url_schemes))
     if url_schemes:
         scheme_lines = "\n".join(f"      <string>{s}</string>" for s in sorted(set(url_schemes))[:8])

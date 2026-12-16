@@ -28,6 +28,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 WINDOW = 8   # potongan sepanjang ini dari nilai palsu tak boleh muncul di mana pun
+PIN = "".join(secrets.choice("123456789") for _ in range(7))   # password angka pendek: dicek utuh
 
 
 def _rand(n: int, alphabet: str = string.ascii_letters + string.digits) -> str:
@@ -40,7 +41,7 @@ def _canaries() -> dict[str, str]:
     return {"aws": "AKIA" + _rand(16, b32), "aws2": "AKIA" + _rand(16, b32), "ghp": "ghp_" + _rand(36),
             "pw": "pw" + _rand(22), "dsn": _rand(32, "0123456789abcdef"), "aiza": "AIza" + _rand(35),
             "sb": "sb_secret_" + _rand(32), "pem": _rand(64), "low": _rand(24, string.ascii_lowercase + string.digits),
-            "fb": _rand(28), "cm": _rand(10) + "_" + _rand(10) + "-" + _rand(8),
+            "fb": _rand(28), "cm": _rand(10) + "_" + _rand(10) + "-" + _rand(8), "tw": _rand(25),
             "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9." + payload.rstrip("=") + "." + _rand(43)}
 
 
@@ -56,7 +57,8 @@ def _apk(path: Path, c: dict[str, str]) -> None:
         f"Hmac key {c['pw']}", f"AES_GCM iv {c['pw']}", f"WebView token {c['ghp']}", f"freeRASP {c['pw']}",
         c["aws"], c["ghp"], c["jwt"], c["sb"], c["aiza"], f"http://u:{c['pw']}@api.leak.id/x?token={c['pw']}",
         f"getPositionStream {c['pw']}", f"CertificatePinning {c['pw']}",
-        f'SharedPreferences "refresh_{c["low"]}" "session_token"'])
+        f'SharedPreferences "refresh_{c["low"]}" "session_token" {{"password":"secret{c["low"]}"}}',
+        f"http://john.doe:{PIN}@api.leakhost.id/login"])
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("lib/arm64-v8a/libapp.so", dart.encode())
         z.writestr("lib/arm64-v8a/libflutter.so", b"flutter")
@@ -67,6 +69,7 @@ def _apk(path: Path, c: dict[str, str]) -> None:
 def _ipa(path: Path, c: dict[str, str]) -> None:
     info = {"CFBundleIdentifier": "com.leak.ios", "CFBundleExecutable": "Leak", "LeakApiKey": c["aws"],
             "MinimumOSVersion": "12.0 " + c["cm"], "CFBundleShortVersionString": "1." + c["aws2"],
+            "CFBundleURLTypes": [{"CFBundleURLSchemes": [f"twitterkit-{c['tw']}", "leakapp"]}],
             "NSAppTransportSecurity": {"NSAllowsArbitraryLoads": True}}
     pem = f"-----BEGIN RSA PRIVATE KEY-----\n{c['pem']}\n-----END RSA PRIVATE KEY-----\n"
     b = "Payload/Leak.app"
@@ -92,6 +95,7 @@ def _manifest(c: dict[str, str]) -> str:
             '<intent-filter><action android:name="android.intent.action.VIEW"/>'
             '<category android:name="android.intent.category.BROWSABLE"/>'
             f'<data android:scheme="https" android:host="leak.id" android:pathPrefix="/r/{c["pw"]}"/>'
+            f'<data android:scheme="twitterkit-{c["tw"]}" android:host="x"/>'
             '</intent-filter></activity></application></manifest>')
 
 
@@ -195,6 +199,7 @@ def run(cli) -> None:
             for i in range(len(core) - WINDOW + 1):
                 piece = core[i:i + WINDOW]
                 assert piece not in everything, f"NILAI SECRET BOCOR '{piece}' di {_where(piece, texts)}"
+        assert PIN not in everything, f"PASSWORD ANGKA BOCOR di {_where(PIN, texts)}"
         # tes tak kosong: scan memang menemukan secret-nya (bukan lolos karena tak memindai apa-apa)
         reports = [json.loads(p.read_text()) for p in out.glob("*.json")]
         blob = json.dumps(reports)

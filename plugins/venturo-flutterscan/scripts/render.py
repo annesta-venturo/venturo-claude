@@ -16,6 +16,8 @@ import re
 import sys
 from pathlib import Path
 
+from ios.common import public
+
 SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 SEV_LABEL = {"critical": "Critical", "high": "High", "medium": "Medium", "low": "Low", "info": "Info"}
 SOURCE_LABEL = {"androguard": "androguard", "libapp-strings": "string libapp.so",
@@ -379,6 +381,7 @@ def _notices(data, t, artifact, tool_list):
 
 
 def render(data):
+    data = public(data)   # jaring pengaman: teks berbentuk key/token tak sampai ke HTML
     t = data.get("target", {})
     scan = data.get("scan", {})
     allf = data.get("findings", [])

@@ -91,9 +91,52 @@ def load_patterns(rules_path: Path = RULES_PATH) -> dict:
 HIDDEN = "(tidak ditampilkan)"
 
 
+# istilah teknis berangka yang bukan rahasia (PKCS7Padding, SHA256, X509, Base64, UTF8, HS256, OAuth2, v2...)
+KNOWN_TERMS = re.compile(r"(?i)pkcs\d+|sha\d+|aes\d*|x509|base64|utf\d+|[hre]s\d{3}|oauth\d|md5|http2|ipv[46]"
+                         r"|tls\d*|api\d+|v\d+(?=[_-]|$)|\d+x\d+|android\d*|ios\d*")
+
+
 def looks_random(text: str) -> bool:
-    """Ada deretan 12+ karakter huruf+angka bercampur (bentuk key/token), walau dipisah `_`/`-`."""
-    return any(re.search(r"\d", w) and re.search(r"[A-Za-z]", w) for w in re.findall(r"[A-Za-z0-9_-]{12,}", text))
+    """Ada deretan 12+ karakter huruf+angka bercampur (bentuk key/token), walau dipisah `_`/`-`.
+    Istilah teknis yang dikenal (KNOWN_TERMS) dibuang dulu supaya nama algoritma tak dianggap key."""
+    def mixed(seg: str) -> bool:
+        return bool(re.search(r"\d", seg) and re.search(r"[A-Za-z]", seg))
+    for w in re.findall(r"[A-Za-z0-9_-]{12,}", text):
+        segs = [KNOWN_TERMS.sub("", x) for x in re.split(r"[_-]", w)]
+        if any(len(x) >= 12 and mixed(x) for x in segs) or sum(mixed(x) for x in segs) >= 2:
+            return True
+    return False
+
+
+# kolom yang TIDAK berasal dari file yang dipindai, jadi tak disaring: ID/hash buatan tool atau gitleaks,
+# dan teks tetap tulisan tool (saran, alasan, dampak) yang memuat nama algoritma seperti
+# RSA_ECB_OAEPwithSHA_256andMGF1Padding
+KEEP_RAW = frozenset({"id", "mid", "origin_id", "Commit", "commits", "vector", "previous", "time", "SecretHash",
+                      "remediation", "recommendation", "why", "impact", "must_check", "cvss_note", "basis"})
+
+
+def mask_random(text: str) -> str:
+    """Jaring pengaman terakhir: deretan berbentuk key/token (huruf+angka bercampur, 12+) disembunyikan."""
+    return re.sub(r"[A-Za-z0-9_-]{12,}", lambda m: "(disembunyikan)" if looks_random(m.group(0)) else m.group(0), text)
+
+
+def public(x, key: str | None = None, drop_hash: bool = False):
+    """Salinan laporan yang aman ditulis/dibaca: semua teks lewat mask_random (kecuali KEEP_RAW).
+    drop_hash=True juga membuang SecretHash (untuk JSON; HTML masih butuh hash untuk ID)."""
+    if isinstance(x, dict):
+        return {k: public(v, k, drop_hash) for k, v in x.items() if not (drop_hash and k == "SecretHash")}
+    if isinstance(x, list):
+        return [public(v, key, drop_hash) for v in x]
+    return mask_random(x) if isinstance(x, str) and key not in KEEP_RAW else x
+
+
+def safe_scheme(value) -> str:
+    """Custom URL scheme: tampil hanya bila berbentuk nama biasa. Scheme seperti `twitterkit-<consumer key>`
+    / `fb<app id>` membawa kredensial/ID, jadi bentuk acak atau segmen panjang disembunyikan."""
+    s = str(value or "")
+    ok = (re.fullmatch(r"[A-Za-z][A-Za-z0-9.+-]{0,30}", s) and not looks_random(s)
+          and all(len(seg) <= 15 for seg in re.split(r"[.+-]", s)) and not re.search(r"\d{4,}", s))
+    return s if ok else "(scheme disembunyikan)"
 
 
 def safe_version(value) -> str:

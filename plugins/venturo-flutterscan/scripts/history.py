@@ -24,6 +24,8 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from ios.common import mask_random
+
 SEV = ("critical", "high", "medium", "low", "info")
 STALE_DAYS = 7
 ID_HEX = 6           # panjang hash ID temuan (F-xxxxxx)
@@ -139,8 +141,8 @@ def _folder(app: str) -> str:
 
 def entry(kind: str, app: str, name: str | None, score: int | None, items: list[dict], report: str) -> dict:
     """Ringkasan satu scan: cukup untuk status + perbandingan, tanpa evidence (tak ada nilai sensitif)."""
-    found = [{"id": x["id"], "severity": x["severity"], "title": x["title"], "location": x.get("location")}
-             for x in items]
+    found = [{"id": x["id"], "severity": x["severity"], "title": mask_random(x["title"]),
+              "location": mask_random(x["location"]) if x.get("location") else x.get("location")} for x in items]
     return {"kind": kind, "app": app, "name": name or app, "time": _now().isoformat(timespec="seconds"),
             "score": score, "counts": {s: sum(1 for x in found if x["severity"] == s) for s in SEV},
             "report": report, "findings": found}

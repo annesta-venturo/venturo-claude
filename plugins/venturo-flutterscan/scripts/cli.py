@@ -26,6 +26,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import flutterscan as fscan  # noqa: E402  (classifier)
 import gitleaks_run  # noqa: E402
+from ios.common import public  # noqa: E402
 import render as rnd         # noqa: E402  (renderer)
 
 VERSION = "0.3"
@@ -362,17 +363,10 @@ def scan_source(repo: Path) -> dict | None:
     return rep
 
 
-def _public(x):
-    """Tanpa SecretHash: hash bergaram nilai secret cukup untuk ID di dalam program, tak perlu ada di
-    laporan (pemegang laporan + file garam di laptop yang sama bisa menebak secret lemah)."""
-    if isinstance(x, dict):
-        return {k: _public(v) for k, v in x.items() if k != "SecretHash"}
-    return [_public(v) for v in x] if isinstance(x, list) else x
-
-
 def to_json(data) -> str:
     """Satu-satunya jalan laporan/riwayat jadi teks JSON."""
-    return json.dumps(_public(data), indent=1, ensure_ascii=False)
+    # tanpa SecretHash (cukup untuk ID di dalam program) + jaring pengaman teks berbentuk key/token
+    return json.dumps(public(data, drop_hash=True), indent=1, ensure_ascii=False)
 
 
 def write_report(data: dict, html: str | None, stem: Path, fmt: str, stdout: bool) -> None:

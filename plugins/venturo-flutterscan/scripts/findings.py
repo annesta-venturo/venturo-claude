@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 
 from cvss_map import rate
 from history import stable_id, unique_id
-from ios.common import HIDDEN, looks_random, safe_version  # noqa: F401  (satu sumber penyaring teks)
+from ios.common import HIDDEN, looks_random, safe_scheme, safe_version  # noqa: F401  (satu sumber penyaring teks)
 
 
 def host_only(url: str) -> str:

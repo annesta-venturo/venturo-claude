@@ -13,7 +13,7 @@ import zipfile
 from pathlib import Path
 
 import gitleaks_run
-from findings import host_only, looks_random, safe_version
+from findings import host_only, looks_random, safe_scheme, safe_version
 
 try:  # androguard 4.x membanjiri log via loguru — bungkam
     from loguru import logger
@@ -35,7 +35,7 @@ def _component_summary(comp, tag: str, name: str, ga) -> str:
         lines.append("  <intent-filter>")
         lines += [f'    <action android:name="{ga(a, "name")}"/>' for a in f.findall("action")]
         lines += [f'    <category android:name="{ga(c, "name")}"/>' for c in f.findall("category")]
-        lines += [f'    <data android:scheme="{ga(d, "scheme")}" android:host="{ga(d, "host") or ""}"/>'
+        lines += [f'    <data android:scheme="{safe_scheme(ga(d, "scheme"))}" android:host="{ga(d, "host") or ""}"/>'
                   for d in f.findall("data") if ga(d, "scheme")]
         lines.append("  </intent-filter>")
     # nama meta-data = pengenal (mis. android.appwidget.provider, dipakai aturan widget); nilainya tidak
@@ -75,7 +75,7 @@ def parse_components(app, NS: str) -> dict:
                 sch = ga(d, "scheme")
                 if not sch:
                     continue
-                dl = {"scheme": sch, "host": ga(d, "host") or "", "autoverify": autoverify}
+                dl = {"scheme": safe_scheme(sch), "host": ga(d, "host") or "", "autoverify": autoverify}
                 if dl not in deeplinks:
                     deeplinks.append(dl)
         ref = bool(exp) and exp.startswith("@")   # exported="@bool/..." → resolusi runtime, tak pasti
@@ -398,7 +398,9 @@ def _facts_from_text(txt: str) -> dict:
         # URL http polos (cleartext) tertanam, termasuk localhost (statis tak bisa memastikan
         # server benar melayani cleartext → temuan ditandai needs-dynamic).
         # host tanpa titik selain localhost = teks petunjuk terjemahan (http://deine-server-ip), bukan URL
-        "cleartext_urls": sorted({u for u in re.findall(r'http://[A-Za-z0-9.\-]+(?::\d{2,5})?', txt)
+        # URL yang diikuti '@' = bagian userinfo (user:password@host), bukan host: dilewati
+        "cleartext_urls": sorted({u for u in [m.group(0) for m in re.finditer(r'http://[A-Za-z0-9.\-]+(?::\d{2,5})?(?![\w@.:-])', txt)]
+                                  + [f"http://{h}" for h in re.findall(r'http://[^\s/@"\']+@([A-Za-z0-9.\-]+)', txt)]
                                   if not any(b in u.lower() for b in DOC_BLOCK)
                                   and not _is_placeholder_host(u[7:].split(":")[0].lower())
                                   and ("." in u[7:] or u[7:].split(":")[0] == "localhost")})[:10],
@@ -434,11 +436,9 @@ def _facts_from_text(txt: str) -> dict:
         # indikasi data sensitif disimpan plaintext (bukan di secure storage).
         # Key = lowercase snake_case di dalam quote → hindari FP dari label UI.
         "shared_prefs": bool(re.search(r"SharedPreferences(?!<)", txt)),
-        # nama key saja; yang berbentuk acak (bisa nilai token) atau terlalu panjang tidak ditampilkan
-        "sensitive_pref_keys": sorted(
-            k for k in set(re.findall(
-                r'"([a-z0-9_]*(?:token|password|passwd|secret|api_?key|credential|jwt|refresh|session)[a-z0-9_]*)"', txt))
-            if len(k) <= 40 and not looks_random(k))[:10],  # TANPA re.I: key storage = snake_case; hindari FP simbol CamelCase framework
+        # hanya KATA sensitifnya (password/token/...), bukan teks key: teks itu bisa saja nilai, bukan nama
+        "sensitive_pref_keys": sorted({m.group(1) for m in re.finditer(
+            r'"[a-z0-9_]*(token|password|passwd|secret|api_?key|credential|jwt|refresh|session)[a-z0-9_]*"', txt)}),  # TANPA re.I: key storage = snake_case; hindari FP simbol CamelCase framework
         # RASP/anti-tamper runtime (freeRASP/Talsec/RootBeer/anti-frida)
         "rasp": bool(re.search(_RASP_RX, txt)),
         "rasp_signals": sorted({m.lower() for m in re.findall(_RASP_RX, txt)})[:8],

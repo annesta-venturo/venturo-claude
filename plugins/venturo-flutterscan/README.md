@@ -106,7 +106,8 @@ secret itu berganti nama. Kalau gitleaks tidak jalan (tidak terpasang / terlalu 
 sebelumnya ditandai "belum dicek ulang", bukan beres.
 
 Batas scan secret: gitleaks tidak membaca file biner (`classes.dex`, `resources.arsc`, framework native),
-arsip di dalam app, gambar/svg/pdf/`node_modules`, file teks UTF-16, git stash, dan submodule. Laporan
+arsip di dalam app, gambar/svg/pdf/`node_modules`, file teks UTF-16, git stash, submodule, pesan commit,
+secret yang hanya ada di merge commit, dan beberapa kasus repo yang jarang (lengkapnya di laporan). Laporan
 menyebut daftar ini, jadi "0 secret" berarti tidak ada secret di file yang terbaca, bukan bersih total.
 Tanda ini hanya mengubah checklist, bukan skor atau laporan.
 `belum di-scan` berarti tidak ada data, bukan aman; hasil lebih dari 7 hari ditandai sudah lama.

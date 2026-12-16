@@ -7,6 +7,7 @@ commit), nilai secret tidak pernah ada.
 from __future__ import annotations
 
 from history import html_block
+from ios.common import public
 from merge import library_items, secret_items
 from render import SEV_LABEL, SEV_ORDER, _card, esc, masthead, meta_dl, page
 
@@ -56,6 +57,7 @@ def _notices(rep: dict, resolved: list[dict] | None = None) -> str:
 
 
 def render_source(rep: dict) -> str:
+    rep = public(rep)   # jaring pengaman (SecretHash tetap: dipakai menghitung ID)
     cfg, lib = rep.get("config") or {}, rep.get("libraries") or {}
     secrets, libs = secret_items(rep), library_items(lib)
     configs = sorted(cfg.get("findings") or [], key=lambda f: SEV_ORDER.get(f["severity"], 9))
@@ -106,6 +108,7 @@ def _merged_card(x: dict) -> str:
 
 def render_combined(comb: dict) -> str:
     """Satu laporan untuk APK + source. Skor dari APK; daftar temuan dari `merged` (deterministik)."""
+    comb = public(comb)
     apk, src = comb["apk"], comb["source"]
     t, summ = apk.get("target") or {}, comb["summary"]
     counts = summ["counts"]
