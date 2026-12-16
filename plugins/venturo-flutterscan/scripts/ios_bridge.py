@@ -244,7 +244,7 @@ def _to_findings(summary: ScanSummary) -> Findings:
             title=_safe_text(f.title), location=_safe_text(f.location),
             evidence=_safe_text(f.evidence), remediation=_safe_text(f.recommendation),
             impact=_safe_text(f.description), why=_safe_text(why),
-            detail=_safe_text(f.code_snippet) or None, rule_id=f.rule_id, cvss=cid,
+            detail=_safe_text(f.code_snippet) or None, rule_id=f.rule_id, cvss=cid, content=f.secret_hash or None,
             cwe="CWE-798" if secret else None,
             **({"must_check": FIREBASE_CHECKS[f.rule_id]} if f.rule_id in FIREBASE_CHECKS else {}),
             **({"cvss_note": "CVSS tidak diterapkan pada catatan informasional."
@@ -351,7 +351,8 @@ def _gitleaks_status(summary: ScanSummary, *, use_gitleaks: bool) -> dict:
     if not use_gitleaks:
         return {"requested": False, "ran": False, "reason": "dinonaktifkan (--no-gitleaks)"}
     if "gitleaks" in summary.tools_used:
-        return {"requested": True, "ran": True, "reason": None}
+        import gitleaks_run
+        return {"requested": True, "ran": True, "reason": None, "not_scanned": list(gitleaks_run.NOT_SCANNED)}
     if "gitleaks" in summary.tools_missing:
         return {"requested": True, "ran": False,
                 "reason": summary.metadata.get("gitleaks_reason") or "gitleaks tak ditemukan atau gagal"}

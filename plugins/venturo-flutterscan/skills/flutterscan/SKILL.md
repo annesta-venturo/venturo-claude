@@ -23,8 +23,9 @@ dipakai user.
    **usulan** di tinjauan repo (Langkah 2b), selalu berlabel "usulan Claude".
 2. **Nilai secret tidak pernah kamu lihat.** Untuk temuan secret: sebutkan jenis, file,
    baris, commit, lalu langkah perbaikan. **User yang mengedit baris itu sendiri.** Jangan
-   `Read` file yang berisi secret, jangan `cat`/`grep` nilainya, jangan pakai gitleaks
-   tanpa `--redact`. Secret yang sudah ter-commit wajib **dirotasi** di layanannya, bukan
+   `Read` file yang berisi secret, jangan `cat`/`grep` nilainya, jangan menjalankan gitleaks
+   sendiri (selalu lewat `cli.py`), dan jangan membuka folder riwayat `~/.venturo/flutterscan-history`
+   (isinya dibaca lewat `history.py`; file `secret-salt` di sana tak boleh dibaca). Secret yang sudah ter-commit wajib **dirotasi** di layanannya, bukan
    cuma dihapus dari kode, karena riwayat git tetap menyimpannya.
 3. **Scan APK yang benar-benar dirilis.** Tanyakan APK mana. Kalau user minta cek repo
    sebelum build atau tidak punya APK, lewati Langkah 1 dan jangan mem-build sendiri. Kalau kamu yang mem-build,
@@ -88,7 +89,8 @@ Mulai dari repo: kalau user menunjuk repo, cari juga APK rilisnya (user menyebut
 tanya sekali "Ini APK yang dirilis?" sebelum memakainya. Jangan mem-build sendiri.
 
 Output gabungan `combined-<apk>.json` (deterministik, dibuat mesin):
-- `merged`: satu daftar temuan, urut severity. `origin` = `keduanya` / `apk` / `source`;
+- `merged`: satu daftar temuan, urut severity. `id` = ID gabungan `M-...` (ID asal di `origin_id`).
+  `origin` = `keduanya` / `apk` / `source`;
   `fix_in` = file yang diperbaiki (termasuk placeholder gradle dan `signingConfigs`);
   `source_severity` muncul bila source menilai beda (severity resmi tetap dari APK).
   Temuan `kind: secret` dan `kind: library` berasal dari source.
@@ -112,13 +114,16 @@ Tingkat yang jalan tercatat di JSON: `scan.static_tools` berisi `libapp-strings`
 kode Dart terbaca (tidak ada = build debug), dan `scan_meta.gitleaks` menyatakan gitleaks jalan atau dilewati beserta alasannya. Field
 `source` tiap temuan memakai label yang sama.
 
-Baca JSON versi ringkas dari path yang dicetak di baris `json :` (field `detail` berisi
-output mentah yang panjang, buang):
+Baca JSON versi ringkas dari path yang dicetak di baris `json :`. Buang `detail` dan `highlight`
+(rincian panjang untuk laporan HTML). Pakai perintah yang sama untuk **semua** JSON laporan
+(`findings-*`, `source-*`, `combined-*`), jangan membaca file JSON itu utuh:
 
 ```bash
-python3 -c 'import json,sys; d=json.load(open(sys.argv[1]))
-[f.pop(k,None) for f in d["findings"] for k in ("detail","highlight")]
-print(json.dumps(d,ensure_ascii=False,indent=1))' "$OUT/findings-<nama-apk>.json"
+python3 -c 'import json,sys
+def slim(x):
+    if isinstance(x,dict): return {k:slim(v) for k,v in x.items() if k not in ("detail","highlight")}
+    return [slim(v) for v in x] if isinstance(x,list) else x
+print(json.dumps(slim(json.load(open(sys.argv[1]))),ensure_ascii=False,indent=1))' "$OUT/findings-<nama-apk>.json"
 ```
 
 Field penting per temuan: `severity`, `confidence` (`confirmed` / `suspected` /
@@ -151,7 +156,8 @@ Kebocoran secret di repo bisa critical dan tidak terlihat dari APK, jadi setelah
 1. User menyebut folder repo? Pakai itu.
 2. Kalau tidak, cek folder kerja dan folder induknya (sampai root git) untuk `pubspec.yaml`.
    Cocokkan `applicationId` di `android/app/build.gradle(.kts)` dengan `target.package` di
-   JSON APK (cukup `grep -h applicationId`, file ini tidak berisi secret).
+   JSON APK. Ambil nilainya saja, jangan mencetak baris gradle utuh (gradle bisa berisi password):
+   `grep -ohE "applicationId[[:space:]=]*[\"'][A-Za-z0-9_.]+[\"']" android/app/build.gradle*`.
    - Cocok: jalankan **perintah gabungan** (APK + `--source`) tanpa bertanya. Repo yang baru ketemu
      setelah scan APK (di luar folder kerja) memang perlu menjalankan ulang sebagai perintah gabungan.
    - Ketemu tapi beda / `applicationId` berupa variabel: tanya "Ini repo app tersebut?"
@@ -170,19 +176,24 @@ secret bocor yang terlewat. Beri tahu user bahwa scan sedang berjalan dan bisa m
 ```
 
 Pakai perintah ini, **jangan** merakit sendiri perintah gitleaks / `git ls-files` / `cat`.
-Script ini yang menjamin nilai secret tidak pernah keluar: gitleaks selalu `--redact`, dari
-hasilnya cuma diambil jenis, file, baris, commit, tanggal; file kredensial cuma didaftar
-**namanya**. File yang di-ignore git (`build/`, `.dart_tool/`) tidak ikut dipindai.
+Script ini yang menjamin nilai secret tidak pernah keluar: gitleaks dijalankan dengan template
+laporan milik plugin yang hanya menulis jenis, file, baris, commit, tanggal, dan hash bergaram nilai
+secret (dihitung di dalam gitleaks; nilai aslinya tidak pernah ditulis). Butuh gitleaks 8.21.3 atau
+lebih baru; versi lebih lama tidak dijalankan sama sekali (`gitleaks.ran=false`, alasannya "terlalu
+lama"), jadi sampaikan ke user untuk memperbarui gitleaks, bukan "tidak ada secret". File kredensial cuma didaftar
+**namanya**. File yang di-ignore git (`build/`, `.dart_tool/`) tidak ikut dipindai, KECUALI file yang
+ikut dibundel ke APK sebagai asset (mis. `.env` untuk flutter_dotenv yang di-gitignore): itu tetap
+dipindai dan ditandai `gitignored: true`. Sampaikan ke user bahwa di-gitignore tidak membuatnya aman,
+karena file itu tetap ada di APK.
 Monorepo (app di subfolder) didukung: tunjuk folder app-nya.
 
 Isi `source-<repo>.json`:
 - `history`: secret di riwayat git (per commit). Tetap ada walau barisnya sudah dihapus.
-- `working_tree`: secret di file sekarang. `Name` = nama variabel/kunci di baris itu
-  (mis. `supabaseAnonKey`), tanpa nilainya. Pakai ini untuk menilai jenis secret (anon
-  vs service_role, publishable vs secret). Kalau `Name` tidak ada, katakan "jenis belum
-  bisa dipastikan" dan minta user mengecek sendiri. **Jangan** membuka file itu untuk
-  mencari tahu, termasuk lewat `sed`/`awk`/`cut` yang memotong nilainya: nilai yang
-  ditulis di beberapa baris akan lolos dari potongan itu.
+- `working_tree`: secret di file sekarang: jenis aturan, file, baris. Isi baris tidak pernah
+  dibaca (juga nama variabelnya), jadi jenis pastinya (anon vs service_role, publishable vs
+  secret) katakan "belum bisa dipastikan" dan minta user mengecek sendiri. **Jangan** membuka
+  file itu untuk mencari tahu, termasuk lewat `sed`/`awk`/`cut` yang memotong nilainya: nilai
+  yang ditulis di beberapa baris akan lolos dari potongan itu.
 - `credential_files`: file kredensial yang ter-commit (keystore, `key.properties`, `.env`,
   config Firebase, ...). `template: true` (mis. `.env.example`) biasanya aman, sebutkan saja.
 - `ships_in_apk` per item: `true` = ikut ke APK, bisa dibongkar siapa pun.
@@ -191,6 +202,15 @@ Isi `source-<repo>.json`:
   ikut APK = critical; yang hanya di repo/riwayat = high (terbaca pemegang akses repo); jenis
   generik = medium. Sebut severity ini apa adanya.
 - `gitleaks.ran=false` = tidak dicek, **bukan** bersih.
+- `gitleaks.not_scanned` (juga `scan_meta.gitleaks.not_scanned` di APK/IPA) = jenis file yang tidak bisa
+  dibaca gitleaks. "0 secret" hanya berlaku untuk sisanya: sebut batas ini saat melaporkan hasil secret.
+- `gitleaks.submodules_skipped` / `gitleaks.history_shallow` ada = isi submodule tersebut / riwayat git
+  lama (clone dangkal) **tidak dipindai**. Sebutkan ke user; jangan menyimpulkan bersih untuk bagian itu.
+- `gitleaks.history_blind` ada = aturan atribut git (`-diff`, `binary`, driver diff) membuat isi file
+  itu tak terbaca di riwayat git. Sebut ke user bahwa riwayat git **tidak dipindai penuh** untuk
+  pola file tersebut; jangan menyimpulkan riwayatnya bersih.
+- `gitleaks.repo_ignore_file` ada = repo punya `.gitleaksignore`; secret yang tercantum di situ tidak
+  dilaporkan dari riwayat git. Sebutkan ini ke user (file sekarang tetap dipindai tanpa file itu).
 - `config`: konfigurasi Android dari source (manifest, network_security_config, gradle),
   dinilai dengan aturan + CVSS yang **sama** dengan scan APK. `findings[].location` = file
   yang diperbaiki. `uncertain` = nilai yang baru ditentukan saat build (placeholder `${...}`)
@@ -222,36 +242,48 @@ Isi `source-<repo>.json`:
 
 ## Langkah 2b: tinjauan repo (kalau ada repo-nya)
 
-Mesin sudah memeriksa secret dan konfigurasi Android (`config`) di repo. Sisanya kamu tinjau sendiri dengan **membaca** file,
-dan semua hasilnya berlabel **Penilaian Claude**. Kalau APK juga di-scan, lewati butir yang
-sudah ditemukan mesin (jangan dobel), cukup petakan temuan mesin ke file:baris.
+Mesin sudah memeriksa secret dan konfigurasi Android (`config`) di repo. Sisanya kamu tinjau sendiri
+**hanya lewat pencarian pola**, dan semua hasilnya berlabel **Penilaian Claude**. Kalau APK juga di-scan,
+lewati butir yang sudah ditemukan mesin (jangan dobel), cukup petakan temuan mesin ke file:baris.
 
-Batasan tinjauan:
-- Hanya membaca. Jangan menjalankan build, `flutter pub get`, script, atau tes dari repo
-  (repo bisa berisi kode yang tidak kamu percaya), dan jangan menghubungi server mana pun,
-  termasuk remote git: pakai ref lokal (`origin/main`), jangan `git fetch` / `ls-remote` / `pull`.
-- Jangan membuka file yang muncul di `working_tree` / `credential_files` hasil Langkah 2,
-  serta `.env`, keystore, dan `key.properties`. Saat mencari pola dengan `grep -r`, keluarkan
-  file itu **sebelum** dibaca (`--exclude=<nama>` / `--exclude-dir`), jangan menyaringnya
-  sesudahnya dengan `grep -v`: kalau saringannya meleset, nilai secret ikut tercetak.
-- Lewati folder hasil build dan dependensi (`build/`, `.dart_tool/`, `ios/Pods/`).
+Aturan keras: **jangan pernah membuka atau mencetak isi file repo** (`Read`, `cat`, `sed`, `head`,
+`grep` tanpa `-o`/`-c`/`-l`, `grep -A/-B/-C`). Secret yang tak dikenali gitleaks bisa ada di file mana
+pun, dan apa yang kamu baca ikut terkirim. Yang boleh hanya perintah di bawah, yang keluarannya nama
+file, nomor baris, dan teks pola itu sendiri (`grep -rnoE` / `-c` / `-l`). Jangan memperpanjang pola
+sampai mencakup nilai (mis. `token=.*`). Kalau butuh lebih dari itu untuk memastikan, tulis temuan
+sebagai "perlu dicek user di file:baris", jangan membuka filenya.
 
-Yang ditinjau:
-1. **Android:** manifest dan NSC sudah dinilai mesin (`config`), jangan diulang. Tinjau
-   `build.gradle(.kts)` saja: minify/obfuscate rilis dan password signing yang tertulis.
-2. **iOS** kalau ada: `Info.plist` (`NSAllowsArbitraryLoads` dan pengecualian ATS).
+Batasan lain:
+- Jangan menjalankan build, `flutter pub get`, script, atau tes dari repo (repo bisa berisi kode yang
+  tidak kamu percaya), dan jangan menghubungi server mana pun, termasuk remote git: pakai ref lokal
+  (`origin/main`), jangan `git fetch` / `ls-remote` / `pull`.
+- Selalu keluarkan folder hasil build dan dependensi: `--exclude-dir=build --exclude-dir=.dart_tool
+  --exclude-dir=Pods`.
+
+Yang ditinjau (perintah dijalankan dari folder app):
+1. **Android:** manifest dan NSC sudah dinilai mesin (`config`), jangan diulang.
+   `grep -noE "isMinifyEnabled|minifyEnabled|shrinkResources|obfuscate" android/app/build.gradle*`
+   (nama setting saja) dan
+   `grep -cE "(storePassword|keyPassword)[[:space:]]*[=(]?[[:space:]]*[\"']" android/app/build.gradle*`
+   (jumlah baris; lebih dari 0 = password ditulis langsung di gradle, sebut sebagai temuan
+   tanpa menampilkan nilainya).
+2. **iOS** kalau ada: `grep -c "NSAllowsArbitraryLoads" ios/Runner/Info.plist` dan
+   `grep -c "NSExceptionDomains" ios/Runner/Info.plist` (ada atau tidak; detailnya di scan IPA).
 3. **Library:** celah dikenal sudah dicek mesin (`libraries`), jangan menebak nomor CVE
    sendiri. Kamu boleh menyebut paket yang **jelas** tak terawat (mis. discontinued di pub.dev)
-   sebagai catatan, bukan temuan.
-4. **Kode Dart (`lib/`):** `badCertificateCallback` yang mengembalikan true, token/password
-   ke SharedPreferences, `Random()` untuk kunci/token (bukan `Random.secure()`), WebView
-   dengan JavaScript bebas atau JavaScriptChannel, `print`/`log` berisi data sensitif, deep
-   link yang dipakai tanpa validasi, URL `http://` ke server sungguhan.
-5. **Aturan akses backend di repo** (`supabase/**/*.sql`, `firestore.rules`,
-   `storage.rules`, `database.rules.json`): tabel tanpa `ENABLE ROW LEVEL SECURITY`, policy
-   `USING (true)`, `allow read, write: if true`, aturan "test mode" bertanggal. File di repo
-   belum tentu sama dengan yang aktif di server: tulis "pastikan sama dengan yang ter-deploy".
-   SQL di luar Supabase (mis. SQLite lokal app) bukan aturan akses.
+   sebagai catatan, bukan temuan (nama paket dari `libraries` atau `grep -oE "^  [a-z0-9_]+:" pubspec.yaml`).
+4. **Kode Dart:** `grep -rnoE "<pola>" lib/` dengan pola:
+   `badCertificateCallback`, `SharedPreferences`, `Random\(\)`, `Random\.secure`,
+   `JavaScriptMode\.unrestricted|addJavaScriptChannel`, `print\(|debugPrint\(|log\(`,
+   `getInitialLink|uriLinkStream|onGenerateRoute`, dan `http://[A-Za-z0-9.-]+` (host saja).
+   Dari nama file + baris + pola, nilai kemungkinannya (mis. `badCertificateCallback` ada = perlu
+   dicek apakah mengembalikan true). Karena isinya tidak kamu baca, tulis sebagai "perlu dicek di
+   file:baris", bukan vonis.
+5. **Aturan akses backend di repo** (`supabase/**/*.sql`, `firestore.rules`, `storage.rules`,
+   `database.rules.json`): `grep -rnoiE "ENABLE ROW LEVEL SECURITY|USING \(true\)|if true|request\.time < timestamp"`
+   pada file itu, dan `grep -rniLE "ENABLE ROW LEVEL SECURITY" supabase/` untuk file SQL tanpa RLS.
+   File di repo belum tentu sama dengan yang aktif di server: tulis "pastikan sama dengan yang
+   ter-deploy". SQL di luar Supabase (mis. SQLite lokal app) bukan aturan akses.
 
 Format tiap temuan tinjauan:
 
@@ -297,6 +329,22 @@ Kenaikan ke critical hanya di laporanmu; JSON mesin tidak diubah. Jangan pernah 
 mengakses bucket/database/tabel itu sendiri untuk "membuktikan" (itu menyentuh server
 orang lain); yang memastikan adalah pemilik console.
 
+Kalau JSON punya `previous_scan` dengan `previous` terisi, sebut perubahannya dalam satu kalimat
+setelah ringkasan: berapa temuan baru (`new`), sudah beres (`fixed`), masih ada (`still`), dan
+judul temuan baru yang high/critical. ID temuan tetap antar scan, jadi pakai ID itu saat merujuk.
+Di laporan gabungan (`combined-*.json`), `id` tiap temuan `merged` adalah ID gabungan `M-...`; itu yang
+dicatat riwayat `[APK+source]` dan yang dipakai untuk `--cek`. ID asal APK/source ada di `origin_id`.
+ID temuan secret mengikuti nilai secret-nya (lewat hash), bukan nomor baris: baris bergeser tidak mengubah
+ID, tapi secret yang dirotasi atau diganti (mis. key dev jadi key prod dengan nama sama) muncul sebagai
+temuan baru dan tanda dicek aman lama tidak ikut. ID berakhiran `-2`, `-3` = temuan kembar yang hanya
+dibedakan urutan (mis. di APK, nilai secret sama persis dua kali di satu file); tidak bisa ditandai dicek
+aman. Di scan source, nilai sama di satu file (dan di commit mana pun) digabung jadi satu temuan.
+`previous` kosong = scan pertama untuk app ini di laptop ini; jangan menyebutnya "tidak berubah".
+Kalau user bilang sebuah temuan sudah dicek dan aman (mis. izin kamera memang dibutuhkan), tandai dengan
+`python3 "${CLAUDE_PLUGIN_ROOT}/scripts/history.py" --cek <ID> --app <app yang dibahas> "<alasan dari user>"`. Hanya atas kata user,
+dengan alasannya; aturan lengkapnya di perintah `/flutterscan-status`. Tanda ini hanya mengubah checklist
+status, bukan JSON, skor, atau laporan.
+
 Lalu satu kalimat ringkasan (skor, jumlah critical/high/medium, tingkat yang dilewati), lalu:
 
 Severity temuan critical/high/medium mesin berasal dari skor CVSS v4.0 di field `cvss`
@@ -305,7 +353,7 @@ jangan menaikkan atau menurunkan severity mesin. `cvss.conditional=true` artinya
 berlaku hanya bila aturan aksesnya terbuka (lihat `must_check`).
 
 ```
-TEMUAN    F001 high confirmed  MSTG-NETWORK-2
+TEMUAN    F-3a9c1e high confirmed  MSTG-NETWORK-2
   apa       HTTP polos diizinkan (usesCleartextTraffic=true)
   di source android/app/src/main/AndroidManifest.xml
   perbaiki  hapus usesCleartextTraffic / paksa HTTPS lewat network_security_config
@@ -344,7 +392,7 @@ izin satu per satu: persetujuan beruntun membuat user menjawab "ya" tanpa membac
 Tiap butir rencana wajib memuat:
 
 ```
-[2] F001 high  HTTP polos diizinkan
+[2] F-3a9c1e high  HTTP polos diizinkan
   ubah      android/app/src/main/AndroidManifest.xml: hapus usesCleartextTraffic="true"
   risiko    server yang masih HTTP (mis. staging/dev) tidak bisa dihubungi lagi dari build rilis
   cakupan   build rilis saja; debug tetap boleh lewat debug-overrides

@@ -16,6 +16,8 @@ import re
 import sys
 from pathlib import Path
 
+from ios.common import public
+
 SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 SEV_LABEL = {"critical": "Critical", "high": "High", "medium": "Medium", "low": "Low", "info": "Info"}
 SOURCE_LABEL = {"androguard": "androguard", "libapp-strings": "string libapp.so",
@@ -361,6 +363,11 @@ def _notices(data, t, artifact, tool_list):
                    f'gitleaks diminta tapi tak jalan ({esc(gl.get("reason") or "alasan tak diketahui")}). '
                    'Temuan secret kosong karena scanner tak jalan, <b>BUKAN</b> berarti tak ada secret.</div>')
 
+    if gl.get("ran") and gl.get("not_scanned"):
+        notice += ('<div class="notice"><b>Tidak terbaca oleh scan secret.</b>"0 secret" hanya berlaku untuk '
+                   'file yang bisa dibaca gitleaks. Yang tidak terbaca: '
+                   + "; ".join(esc(x) for x in gl["not_scanned"]) + ".</div>")
+
     mc = data.get("must_check") or []
     if mc:   # aturan akses backend: tak terlihat dari APK, dampaknya seluruh data -> tampil paling atas
         notice += ('<div class="notice strong"><b>Wajib dicek: aturan akses backend.</b>'
@@ -369,10 +376,12 @@ def _notices(data, t, artifact, tool_list):
                              + (f' <b>Bila ternyata terbuka: CVSS {esc(m["cvss_if_open"])} (Critical).</b>'
                                 if m.get("cvss_if_open") else "") + '</li>'
                              for m in mc) + '</ul></div>')
-    return notice
+    from history import html_block
+    return notice + html_block(data.get("previous_scan"))   # perbandingan dengan scan sebelumnya (riwayat lokal)
 
 
 def render(data):
+    data = public(data)   # jaring pengaman: teks berbentuk key/token tak sampai ke HTML
     t = data.get("target", {})
     scan = data.get("scan", {})
     allf = data.get("findings", [])

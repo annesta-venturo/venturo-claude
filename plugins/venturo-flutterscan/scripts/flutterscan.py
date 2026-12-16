@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 
 from facts import (_facts_from_text, nsc_facts, android_plugins, _loc_stream, _nsc_cleartext_domains, apk_facts, detect_security_libs, mine_strings,
                    parse_components, run_gitleaks, GitleaksSkipped, scan_backend_keys, scan_embedded_secrets)
-from findings import CONF_FACTOR, DANGEROUS, HIGH_FLOOR, HIGH_SOFT_CAP, SEV_PENALTY, Findings, compute_score
+from findings import safe_version, CONF_FACTOR, DANGEROUS, HIGH_FLOOR, HIGH_SOFT_CAP, SEV_PENALTY, Findings, compute_score
 from rules import NOT_OBF_TITLE, _backend_key_findings, apply_rules, cleartext_policy, rasp_view
 
 # dipakai cli.py lewat `import flutterscan as fscan`
@@ -106,7 +106,7 @@ def build(apk_path, facts, re_facts, F) -> dict:
         "tool": "flutterscan", "schema": "0.1",
         "target": {
             "app_name": facts.get("app_label") or facts.get("package", "?"), "package": facts.get("package"),
-            "version_name": facts.get("version_name"), "flutter": facts.get("is_flutter"),
+            "version_name": safe_version(facts.get("version_name")), "flutter": facts.get("is_flutter"),
             "min_sdk": facts.get("min_sdk"), "target_sdk": facts.get("target_sdk"),
             "libapp_too_large": bool(facts.get("libapp_too_large")),
             # nilai flag manifest apa adanya (None = absen); dipakai menjawab placeholder ${...} di source
@@ -258,6 +258,61 @@ def _selfcheck() -> None:
     assert _ct(min_sdk=24, nsc={"found": False}) == (["high"], "absent"), "tanpa NSC manifest berlaku"
     assert _ct(min_sdk=24, cleartext_attr=None, target_sdk=26, nsc={"found": False}) == (["high"], "absent"), \
         "checklist tak boleh bilang Ada saat default targetSdk<28 mengizinkan"
+    # cek ulang PR #25 (b): NSC tanpa atribut + targetSdk<28 tetap celah walau manifest bilang false
+    assert _ct(min_sdk=24, target_sdk=27, nsc=loose, cleartext_attr="false") == (["high"], "absent"), \
+        "usesCleartextTraffic=false diabaikan saat NSC ada (Android 7+)"
+    # cek ulang PR #25 (d): NSC buka domain tertentu -> manifest true tak boleh jadi HIGH 'semua domain'
+    dom = nsc_facts('<network-security-config><base-config cleartextTrafficPermitted="false"/><domain-config '
+                    'cleartextTrafficPermitted="true"><domain>api.example.com</domain></domain-config>'
+                    '</network-security-config>')
+    def _ct_titles(**fx):
+        Fc = Findings(); apply_rules({"cleartext_attr": "true", "target_sdk": 33, "nsc": dom, **fx}, {}, [], Fc)
+        return sorted((x["severity"], x["title"]) for x in Fc.items
+                      if x["category"] == "MSTG-NETWORK-2" and not x.get("positive"))
+    assert _ct_titles(min_sdk=24) == [("high", "network_security_config mengizinkan HTTP polos")], _ct_titles(min_sdk=24)
+    assert [s for s, _ in _ct_titles(min_sdk=21)] == ["high", "low"], "minSdk<24: sisa celah manifest hanya HP lama"
+    # cek ulang PR #25 (c): URL http saat cleartext hanya terbuka di HP lama = low, bukan HIGH 'tidak diblokir'
+    Fu = Findings()
+    apply_rules({"cleartext_attr": "true", "target_sdk": 33, "min_sdk": 21, "nsc": strict},
+                {"cleartext_urls": ["http://api.example.com"]}, [], Fu)
+    assert sorted(x["severity"] for x in Fu.items if x["category"] == "MSTG-NETWORK-2") == ["low", "low"], \
+        [(x["severity"], x["title"]) for x in Fu.items]
+    # cek ulang PR #25 (a): teks bukti 'Trafik dipaksa HTTPS' menyebut minSdk asli
+    def _https_ev(**fx):
+        Fg = Findings(); apply_rules({"cleartext_attr": None, "target_sdk": 33, "nsc": strict, **fx}, {}, [], Fg)
+        return next(x["evidence"] for x in Fg.items if x.get("positive") and x["category"] == "MSTG-NETWORK-2")
+    assert "minSdk>=24" not in _https_ev(min_sdk=21) and "minSdk=21" in _https_ev(min_sdk=21), _https_ev(min_sdk=21)
+    assert "minSdk=26" in _https_ev(min_sdk=26), _https_ev(min_sdk=26)
+    # review PR #27: secret APK pakai path di dalam APK (dev/.env != prod/.env); ID mengikuti NILAI secret
+    # (hash dari gitleaks_run), bukan baris: baris bergeser tak memindahkan tanda, nilai dirotasi = ID baru
+    def _gl(path, line, h=None):
+        return {"RuleID": "generic-api-key", "File": path, "StartLine": line, **({"SecretHash": h} if h else {})}
+    def _ids(secrets):
+        Fg2 = Findings(); apply_rules({}, {}, secrets, Fg2)
+        return [(x["location"], x["id"], None) for x in Fg2.items if x["source"] == "gitleaks"]
+    got = _ids([_gl("assets/prod/.env", 4, "b" * 12), _gl("assets/dev/.env", 1, "a" * 12), _gl("assets/prod/.env", 1, "a" * 12)])
+    assert [loc for loc, _, _ in got] == ["assets/dev/.env:1", "assets/prod/.env:1", "assets/prod/.env:4"], got
+    assert len({i for _, i, _ in got}) == 3 and not any(i.endswith("-2") or nm for _, i, nm in got), got
+    shifted = _ids([_gl("assets/prod/.env", 2, "a" * 12), _gl("assets/prod/.env", 9, "b" * 12)])
+    assert {i for _, i, _ in shifted} == {i for loc, i, _ in got if "prod" in loc}, "baris geser: ID tetap"
+    rotated = _ids([_gl("assets/prod/.env", 1, "c" * 12)])
+    assert rotated[0][1] not in {i for _, i, _ in got}, "nilai dirotasi: ID baru, tanda lama tak ikut"
+    # review ke-3 PR #27: Dart AOT menyimpan 'http://h:$port' sebagai literal "http://h:" -> tetap terdeteksi;
+    # userinfo (user:pw@host) -> host saja
+    cu = _facts_from_text('"http://api.x.id:" "http://10.0.2.2:" http://u:97132@api.leak.id/x')["cleartext_urls"]
+    assert cu == ["http://10.0.2.2", "http://api.leak.id", "http://api.x.id"], cu
+    # review ke-3 PR #27: temuan gabungan libapp.so (secret, AIza, Supabase/JWT) ID-nya ikut nilai secret
+    def _lib_ids(d):
+        rf = {"re_source": "strings", "dart_api_keys": ["k"], "dart_api_key_digests": [d],
+              "embedded_secrets": [{"type": "Stripe live key", "match": "m", "digest": d}],
+              "backend_keys": [{"type": "Supabase key", "kind": k, "role": None, "masked": "x", "digest": d}
+                               for k in ("secret", "public", "token")]}
+        Fl = Findings(); apply_rules({}, rf, [], Fl)
+        return sorted(x["id"] for x in Fl.items if x["category"] in ("MSTG-STORAGE-1", "MSTG-PLATFORM-1")
+                      and x["source"] != "gitleaks")
+    one = _lib_ids("a" * 12)
+    assert len(one) >= 5 and one == _lib_ids("a" * 12), one
+    assert not set(one) & set(_lib_ids("b" * 12)), "key diganti: semua ID temuan libapp berganti"
     # plugin Android dari registrant DEX: WebView desktop-only tak boleh jadi temuan Android
     reg = b"Error registering plugin webview_flutter_android, io.flutter.plugins.webviewflutter.X"
     assert android_plugins([reg, b"junk"]) == ["webview_flutter_android"], "plugin registrant parse"
@@ -309,7 +364,7 @@ def _selfcheck() -> None:
     kinds = sorted((k["type"], k["kind"]) for k in bk)
     assert kinds == [("JWT", "public"), ("JWT", "secret"), ("JWT", "token"),
                      ("Supabase key", "public"), ("Supabase key", "secret")], f"backend key classes: {kinds}"
-    assert all("…" in k["masked"] and "q" * 20 not in k["masked"] for k in bk), "backend key must be masked"
+    assert all("disembunyikan" in k["masked"] and "q" * 3 not in k["masked"] for k in bk), "backend key must be masked"
     assert all(k["masked"].endswith("karakter)") for k in bk), "masking tanpa ekor nilai"
     assert scan_backend_keys('prefix only "sb_secret_" "sb_publishable_"') == [], "SDK prefix literal is not a key"
     Fk = Findings(); _backend_key_findings([k for k in bk if k["kind"] == "public"], "t", Fk)

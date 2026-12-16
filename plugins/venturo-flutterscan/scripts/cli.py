@@ -25,6 +25,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import flutterscan as fscan  # noqa: E402  (classifier)
+import gitleaks_run  # noqa: E402
+from ios.common import public  # noqa: E402
 import render as rnd         # noqa: E402  (renderer)
 
 VERSION = "0.3"
@@ -92,7 +94,10 @@ def gitleaks_status(requested: bool, binary_exists: bool) -> dict:
 
 
 def run_scan(apk: Path, use_gitleaks: bool, quiet: bool) -> dict:
-    facts = fscan.apk_facts(str(apk))
+    try:
+        facts = fscan.apk_facts(str(apk))
+    except Exception as e:   # pesan androguard bisa memuat potongan isi manifest: cukup jenis errornya
+        raise RuntimeError(f"APK tak bisa dibaca androguard ({type(e).__name__})") from None
     re_facts = fscan.mine_strings(str(apk))   # {} bila tak ada libapp.so (build debug / native)
     secrets = []
     gl_status = gitleaks_status(bool(use_gitleaks), GITLEAKS.is_file())
@@ -108,17 +113,64 @@ def run_scan(apk: Path, use_gitleaks: bool, quiet: bool) -> dict:
     F = fscan.Findings()
     fscan.apply_rules(facts, re_facts, secrets, F)
     report = fscan.build(str(apk), facts, re_facts, F)
+    if gl_status.get("ran"):
+        gl_status = {**gl_status, "not_scanned": list(gitleaks_run.NOT_SCANNED)}
     report.setdefault("scan_meta", {})["gitleaks"] = gl_status
     return report
 
 
+def _base(apk: Path) -> str:
+    return apk.stem.replace(" ", "_")
+
+
+def report_path(apk: Path, out_dir: Path, fmt: str) -> Path:
+    """File laporan yang dicatat di riwayat: HTML bila ditulis, selain itu JSON."""
+    return out_dir / (f"findings-{_base(apk)}.json" if fmt == "json" else f"report-{_base(apk)}.html")
+
+
+def remember(kind: str, report: dict, items: list[dict], app: str | None, name: str | None,
+             where: Path | str) -> dict:
+    """Catat scan di riwayat lokal (~/.venturo, bukan repo) + pasang perbandingannya di report["previous_scan"].
+    Bukan report["history"]: key itu milik secret riwayat git di laporan source."""
+    import history
+    e = history.entry(kind, app or name or "app", name, (report.get("summary") or {}).get("score"), items, str(where))
+    report["previous_scan"] = history.record({**e, "gitleaks_skipped": gitleaks_skipped(report),
+                                              "gitleaks_ids": [x["id"] for x in items if history.is_gitleaks(x)]})
+    return report["previous_scan"]
+
+
+def gitleaks_skipped(report: dict) -> bool:
+    """Gitleaks tak jalan di scan ini (APK/IPA: scan_meta, source: gitleaks, gabungan: salah satunya):
+    secret lama jadi "belum dicek ulang", BUKAN beres."""
+    src, apk = report.get("source") or {}, report.get("apk") or {}
+    states = (report.get("gitleaks"), (report.get("scan_meta") or {}).get("gitleaks"),
+              src.get("gitleaks"), (apk.get("scan_meta") or {}).get("gitleaks"))
+    return any(st is not None and not st.get("ran") for st in states)
+
+
+def remember_app(kind: str, report: dict, artifact: Path, where: Path | str) -> dict:
+    """APK/IPA: temuan non-positif; app = paket/bundle ID, cadangan nama app lalu nama file."""
+    t = report.get("target") or {}
+    return remember(kind, report, [x for x in report["findings"] if not x.get("positive")],
+                    t.get("package") or t.get("app_name") or artifact.stem, t.get("app_name"), where)
+
+
+def history_line(diff: dict | None) -> str | None:
+    if not diff or not diff.get("previous"):
+        return None
+    unchecked = (f" ({len(diff['unchecked'])} di antaranya belum dicek ulang, gitleaks tak jalan)"
+                 if diff.get("unchecked") else "")
+    return (f"dibanding scan {diff['previous'][:16].replace('T', ' ')}: {len(diff['new'])} baru, "
+            f"{len(diff['fixed'])} beres, {len(diff['still'])} masih ada{unchecked}")
+
+
 def write_outputs(report: dict, apk: Path, out_dir: Path, fmt: str) -> dict:
-    base = apk.stem.replace(" ", "_")
+    base = _base(apk)
     out_dir.mkdir(parents=True, exist_ok=True)
     paths = {}
     if fmt in ("json", "both"):
         p = out_dir / f"findings-{base}.json"
-        p.write_text(json.dumps(report, indent=1, ensure_ascii=False), encoding="utf-8")
+        p.write_text(to_json(report), encoding="utf-8")
         paths["json"] = p
     if fmt in ("html", "both"):
         p = out_dir / f"report-{base}.html"
@@ -136,6 +188,8 @@ def print_summary(report: dict, paths: dict) -> None:
           f"  |  baik {s.get('good', 0)}")
     for m in report.get("must_check") or []:
         print(f"  WAJIB CEK {m['id']}: {m['title']}")
+    if history_line(report.get("previous_scan")):
+        print(f"  {history_line(report['previous_scan'])}")
     for k, p in paths.items():
         print(f"  {k:8}: {p}")
     if "html" in paths:
@@ -189,13 +243,16 @@ def doctor() -> int:
     """Seperti `flutter doctor`: cek tool, tampilkan kemampuan yang terbuka. Exit 1 hanya
     kalau yang WAJIB kurang; tool opsional yang absen cuma menutup kemampuan terkait."""
     gl_ok = GITLEAKS.is_file()
+    gl_old = gitleaks_run.too_old(str(GITLEAKS)) if gl_ok else None
+    need = ".".join(map(str, gitleaks_run.MIN_VERSION))
     checks = [
         ("wajib", "scan APK statik", _check_python()),
         ("opsional", "secret di APK + scan kebocoran source/riwayat git",
-         (gl_ok and bool(shutil.which("git")),
-          f"gitleaks {_tool_version([str(GITLEAKS), 'version'])}, git" if gl_ok
-          else "gitleaks tidak ditemukan", "" if gl_ok else
-          "pasang gitleaks (brew/paket distro/rilis GitHub); dicari di PATH atau FLUTTERSCAN_GITLEAKS")),
+         (gl_ok and not gl_old and bool(shutil.which("git")),
+          gl_old or (f"gitleaks {_tool_version([str(GITLEAKS), 'version'])}, git" if gl_ok
+                     else "gitleaks tidak ditemukan"), "" if gl_ok and not gl_old else
+          f"pasang gitleaks {need} atau lebih baru (brew/paket distro/rilis GitHub); dicari di PATH atau "
+          "FLUTTERSCAN_GITLEAKS")),
         ("opsional", "scan IPA iOS statik (Info.plist, entitlements, Mach-O, string Dart)", _ios_ready()),
     ]
     print("\nflutterscan doctor")
@@ -270,6 +327,7 @@ def wizard() -> int:
     out_dir = Path(ask("Folder output", str(apk.parent))).expanduser()
     print("\nMemindai…")
     report = run_scan(apk, use_gl, quiet=False)
+    remember_app("apk", report, apk, report_path(apk, out_dir, "both"))
     paths = write_outputs(report, apk, out_dir, "both")
     print_summary(report, paths)
     if ask("Buka laporan di browser?", "n").lower().startswith("y"):
@@ -300,7 +358,7 @@ def scan_source(repo: Path) -> dict | None:
         return None
     try:
         rep = source_scan.scan(repo, GITLEAKS)
-    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+    except (OSError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
         print(f"scan source gagal: {e}", file=sys.stderr)
         return None
     rep["config"] = source_config.scan(repo)   # manifest/NSC/gradle: aturan + CVSS sama dengan scan APK
@@ -308,16 +366,22 @@ def scan_source(repo: Path) -> dict | None:
     return rep
 
 
+def to_json(data) -> str:
+    """Satu-satunya jalan laporan/riwayat jadi teks JSON."""
+    # tanpa SecretHash (cukup untuk ID di dalam program) + jaring pengaman teks berbentuk key/token
+    return json.dumps(public(data, drop_hash=True), indent=1, ensure_ascii=False)
+
+
 def write_report(data: dict, html: str | None, stem: Path, fmt: str, stdout: bool) -> None:
     """Tulis JSON dan/atau HTML. HTML hanya bila fmt meminta (laporan atas permintaan user)."""
     if stdout:
-        sys.stdout.write(html if fmt == "html" and html else json.dumps(data, indent=1, ensure_ascii=False) + "\n")
+        sys.stdout.write(html if fmt == "html" and html else to_json(data) + "\n")
         return
     stem.parent.mkdir(parents=True, exist_ok=True)
     # bukan with_suffix: nama berversi (`combined-app-1.2.0`) akan terpotong jadi `combined-app-1.2`
     json_path, html_path = (stem.parent / (stem.name + ext) for ext in (".json", ".html"))
     if fmt in ("json", "both"):
-        json_path.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+        json_path.write_text(to_json(data), encoding="utf-8")
         print(f"json : {json_path}")
     if fmt in ("html", "both") and html:
         html_path.write_text(html, encoding="utf-8")
@@ -361,9 +425,13 @@ def run_combined(apk_report: dict, apk: Path, repo: Path, a: argparse.Namespace)
     comb["version"] = source_scan.version_check(repo, (apk_report.get("target") or {}).get("version_name"))
     fmt = a.format or SOURCE_DEFAULT_FORMAT
     out_dir = Path(a.out_dir).expanduser() if a.out_dir else apk.parent
+    remember("gabungan", comb, comb["merged"],
+             comb["package"] or comb["application_id"], (apk_report.get("target") or {}).get("app_name"),
+             "(stdout)" if a.stdout else out_dir / (f"laporan-{_slug(comb)}-gabungan.html" if fmt in ("html", "both")
+                                                    else f"combined-{apk.stem}.json"))
     if a.stdout:
         sys.stdout.write(render_source.render_combined(comb) if fmt == "html"
-                         else json.dumps(comb, indent=1, ensure_ascii=False) + "\n")
+                         else to_json(comb) + "\n")
         return fail_under_gate(comb["summary"]["score"], a.fail_under, apk.name)
     write_report(comb, None, out_dir / f"combined-{apk.stem}", "json", False)   # selalu: bahan olahan Claude
     if fmt in ("html", "both"):
@@ -377,6 +445,8 @@ def run_combined(apk_report: dict, apk: Path, repo: Path, a: argparse.Namespace)
         status(f"  skor APK {s['score']}  |  " + "  ".join(f"{k} {v}" for k, v in s["counts"].items())
                + f"  |  keduanya {s['by_origin']['keduanya']}, APK saja {s['by_origin']['apk']}, "
                f"source saja {s['by_origin']['source']}")
+        if history_line(comb.get("previous_scan")):
+            status(f"  {history_line(comb['previous_scan'])}")
         if comb["package_match"] is False:
             status(f"  PERINGATAN: paket APK {comb['package']} beda dengan repo {comb['application_id']}")
     return fail_under_gate(comb["summary"]["score"], a.fail_under, apk.name)
@@ -407,10 +477,16 @@ def run_source(repo: Path, a: argparse.Namespace) -> int:
     if rep is None:
         return 2
     fmt = a.format or SOURCE_DEFAULT_FORMAT
+    import merge
     import render_source
-    html = render_source.render_source(rep) if fmt in ("html", "both") else None
     out_dir = Path(a.out_dir).expanduser() if a.out_dir else Path.cwd()
-    write_report(rep, html, out_dir / f"source-{Path(rep['repo']).name}", fmt, a.stdout)
+    stem = out_dir / f"source-{Path(rep['repo']).name}"
+    cfg = rep.get("config") or {}
+    remember("source", rep, merge.secret_items(rep) + (cfg.get("findings") or []) + merge.library_items(rep.get("libraries") or {}),
+             cfg.get("application_id") or Path(rep["repo"]).name, cfg.get("app_label"),
+             "(stdout)" if a.stdout else stem.parent / (stem.name + (".html" if fmt in ("html", "both") else ".json")))
+    html = render_source.render_source(rep) if fmt in ("html", "both") else None
+    write_report(rep, html, stem, fmt, a.stdout)
     if not a.quiet:
         gl = rep["gitleaks"]
         if gl["ran"]:
@@ -427,6 +503,8 @@ def run_source(repo: Path, a: argparse.Namespace) -> int:
         status(f"  library: {len(lib['findings'])} celah dikenal dari {lib['checked']} paket"
                + (f"  PERINGATAN: {lib['warning']}" if lib.get("warning") else "")
                if lib["ran"] else f"  library TIDAK dicek: {lib['reason']}")
+        if history_line(rep.get("previous_scan")):
+            status(f"  {history_line(rep['previous_scan'])}")
     return 0
 
 
@@ -451,12 +529,13 @@ def run_ios(ipa: Path, a: argparse.Namespace) -> int:
         print(f"IPA tak bisa dipindai: {ipa} ({e}). Pastikan file .ipa utuh dan hasil export Xcode.",
               file=sys.stderr)
         return 2
+    out_dir = Path(a.out_dir).expanduser() if a.out_dir else ipa.parent
+    remember_app("ipa", report, ipa, "(stdout)" if a.stdout else report_path(ipa, out_dir, a.format or "both"))
     if a.stdout:
         fmt = a.format if a.format in ("json", "html") else "json"
-        out = rnd.render(report) if fmt == "html" else json.dumps(report, indent=1, ensure_ascii=False)
+        out = rnd.render(report) if fmt == "html" else to_json(report)
         sys.stdout.write(out + ("\n" if not out.endswith("\n") else ""))
     else:
-        out_dir = Path(a.out_dir).expanduser() if a.out_dir else ipa.parent
         paths = write_outputs(report, ipa, out_dir, a.format or "both")
         if not a.quiet:
             print_summary(report, paths)
@@ -473,12 +552,15 @@ def _selfcheck_ios_cli() -> None:
     from contextlib import redirect_stderr, redirect_stdout
     from unittest.mock import patch
 
+    import history
+
     def invoke(ipa: Path, *args: str, quiet: bool = True) -> tuple[int, str, str]:
         stdout, stderr = io.StringIO(), io.StringIO()
         argv = ["flutterscan", str(ipa), "--stdout", *args]
         if quiet:
             argv.append("--quiet")
-        with patch.object(sys, "argv", argv), \
+        # riwayat ke folder sementara: tanpa ini app palsu fixture masuk /flutterscan-status user
+        with patch.object(sys, "argv", argv), history.temp_history_dir(), \
                 redirect_stdout(stdout), redirect_stderr(stderr):
             code = main()
         return code, stdout.getvalue(), stderr.getvalue()
@@ -516,7 +598,8 @@ def _selfcheck_ios_cli() -> None:
 
             code, out, err = invoke(ipa, quiet=False)
             assert code == 0, err
-            assert json.loads(out)["scan_meta"]["gitleaks"] == gitleaks_status(True, True)
+            gl_meta = json.loads(out)["scan_meta"]["gitleaks"]
+            assert gl_meta == {**gitleaks_status(True, True), "not_scanned": list(gitleaks_run.NOT_SCANNED)}, gl_meta
             for stage in ("Ekstraksi IPA", "Info.plist, Mach-O, dan entitlements",
                           "Analisis aset dan string Dart", "Gitleaks pada aset IPA"):
                 assert re.search(rf"{re.escape(stage)} \([\d.]+ dtk\)", err), err
@@ -605,9 +688,70 @@ def _selfcheck_ios_cli() -> None:
         assert code == 2 and not out and "Payload/*.app" in err, (code, err)
 
 
+def _check_stable_ids() -> None:
+    """ID temuan tak bergantung urutan: temuan baru di depan tak menggeser ID temuan lain."""
+    def ids(rows: list[tuple]) -> dict:
+        F = fscan.Findings()
+        for cat, loc, title in rows:
+            F.add("t", "low", "confirmed", cat, title, loc, "e", "r")
+        return {x["title"]: x["id"] for x in F.items}
+    a, b = ("MSTG-A", "AndroidManifest", "minSdk 24"), ("MSTG-B", "libapp.so", "B")
+    before, after = ids([a, b]), ids([("MSTG-C", "x", "baru"), b, a])
+    assert before["B"] == after["B"] and before["minSdk 24"] == after["minSdk 24"], (before, after)
+    F = fscan.Findings()
+    for _ in range(2):
+        F.add("t", "low", "confirmed", "MSTG-B", "B", "libapp.so", "e", "r")
+    assert len({x["id"] for x in F.items}) == 2, "temuan kembar tetap dapat ID unik"
+
+
+def _check_skipped_gitleaks_history() -> None:
+    """Scan penuh lalu gitleaks tak bisa jalan (versi lama): secret "belum dicek ulang", bukan "beres"."""
+    import io
+    import subprocess
+    import tempfile
+    from contextlib import redirect_stderr, redirect_stdout
+    from unittest.mock import patch
+
+    import history
+    if not GITLEAKS.is_file() or gitleaks_run.too_old(str(GITLEAKS)):
+        print("cli: tes riwayat gitleaks-tak-jalan DILEWATI (gitleaks tak ada / terlalu lama)")
+        return
+    with tempfile.TemporaryDirectory() as td, history.temp_history_dir():
+        repo = Path(td) / "app"
+        (repo / "lib").mkdir(parents=True)
+        (repo / "pubspec.yaml").write_text("name: x\n")
+        (repo / "lib" / "k.dart").write_text('const awsKey = "' + "AKIA" + 'Z7Q3LPKW4RHN2XVD";\n')
+        g = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+        for cmd in (["init", "-q"], ["add", "-A"], [*g, "commit", "-qm", "x"]):
+            subprocess.run(["git", "-C", str(repo), *cmd], check=True)
+        for old in (False, True):
+            out = io.StringIO()
+            with patch.object(sys, "argv", ["flutterscan", "--source", str(repo), "--stdout", "--quiet"]), \
+                    patch.object(gitleaks_run, "too_old", (lambda g: "terlalu lama") if old else gitleaks_run.too_old), \
+                    redirect_stdout(out), redirect_stderr(io.StringIO()):
+                assert main() == 0, old
+        diff = json.loads(out.getvalue())["previous_scan"]
+        assert not diff["fixed"] and len(diff["unchecked"]) == 1, diff
+        assert "belum dicek ulang" in history_line(diff), history_line(diff)
+
+
+def _check_remember() -> None:
+    """Riwayat tak boleh menimpa data laporan: laporan source memakai key `history` untuk secret riwayat git."""
+    import history
+    with history.temp_history_dir():
+        rep = {"history": [{"RuleID": "x"}], "summary": {"score": None}}
+        item = {"id": "S-1", "severity": "high", "title": "t"}
+        remember("source", rep, [item], "com.x", "X", "/r.json")
+        diff = remember("source", rep, [], "com.x", "X", "/r.json")
+        assert rep["history"] == [{"RuleID": "x"}], "secret riwayat git tertimpa"
+        assert [f["id"] for f in diff["fixed"]] == ["S-1"] and history_line(diff).endswith("0 baru, 1 beres, 0 masih ada")
+
+
 # ---------- entrypoint ----------
 
 def main() -> int:
+    import history
+    history.utf8_console()   # Windows: ringkasan berisi karakter non-ASCII (→, nama app) tak boleh crash
     ap = argparse.ArgumentParser(
         prog="flutterscan", description="Scan statis APK Flutter (non-AI) → findings.json + report.html.",
         epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -624,7 +768,7 @@ def main() -> int:
     ap.add_argument("-q", "--quiet", action="store_true", help="output minimal (ringkasan ke stderr)")
     ap.add_argument("--open", action="store_true", help="buka laporan HTML di browser setelah selesai")
     ap.add_argument("--source", metavar="REPO",
-                    help="scan kebocoran dari repo Flutter (gitleaks --redact riwayat+file, file kredensial ter-commit)")
+                    help="scan kebocoran dari repo Flutter (gitleaks riwayat+file tanpa membaca nilai secret, file kredensial ter-commit)")
     ap.add_argument("--update-osv", action="store_true",
                     help="unduh database celah library Dart (OSV, ~25 KB) ke ~/.venturo; hanya bila user setuju")
     ap.add_argument("--selfcheck", action="store_true", help="tes aturan classifier + renderer, tanpa APK")
@@ -643,6 +787,7 @@ def main() -> int:
         assert gitleaks_status(False, True)["ran"] is False, "--no-gitleaks harus ran=False"
         import source_scan
         source_scan._selfcheck(GITLEAKS)
+        gitleaks_run._selfcheck(str(GITLEAKS) if GITLEAKS.is_file() else None)
         import source_config
         source_config._selfcheck()
         import osv
@@ -655,6 +800,15 @@ def main() -> int:
         _selfcheck_ios_cli()
         import merge
         merge._selfcheck()
+        _check_stable_ids()
+        import history
+        history._selfcheck()
+        history._selfcheck_unchecked()
+        _check_remember()
+        _check_skipped_gitleaks_history()
+        import leak_selfcheck
+        leak_selfcheck.run(sys.modules[__name__])
+        assert "SecretHash" not in to_json({"a": [{"SecretHash": "abc", "File": "x"}]}), "hash tak boleh ke laporan"
         import merge as _mg
         rs = report_set(_mg.merge(*_mg._fixture()))
         assert sorted(rs) == ["apk", "gabungan", "source"] and all("<html" in h for h in rs.values()), "3 laporan"
@@ -718,10 +872,11 @@ def main() -> int:
     if mode == "combined":   # APK + repo tersedia -> satu laporan gabungan
         return run_combined(report, apk, Path(a.source).expanduser(), a)
 
-
+    out_dir = Path(a.out_dir).expanduser() if a.out_dir else apk.parent
+    remember_app("apk", report, apk, "(stdout)" if a.stdout else report_path(apk, out_dir, a.format or "both"))
     if a.stdout:  # pipeline: hasil ke stdout, ringkasan ke stderr
         fmt = a.format if a.format in ("json", "html") else "json"
-        out = (json.dumps(report, indent=1, ensure_ascii=False) if fmt == "json"
+        out = (to_json(report) if fmt == "json"
                else rnd.render(report))
         sys.stdout.write(out + ("\n" if not out.endswith("\n") else ""))
         if not a.quiet:
@@ -729,7 +884,6 @@ def main() -> int:
             sc = f"skor {s['score']}/100" if s.get("score") is not None else "di luar cakupan (native)"
             print(f"[flutterscan] {report['target'].get('package','?')} {sc}", file=sys.stderr)
     else:
-        out_dir = Path(a.out_dir).expanduser() if a.out_dir else apk.parent
         paths = write_outputs(report, apk, out_dir, a.format or "both")
         if not a.quiet:
             print_summary(report, paths)

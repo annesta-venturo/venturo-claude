@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 import subprocess
 import sys
 import tempfile
 import zipfile
 from pathlib import Path
+
+import gitleaks_run
+from findings import host_only, looks_random, safe_scheme, safe_version
 
 try:  # androguard 4.x membanjiri log via loguru — bungkam
     from loguru import logger
@@ -20,10 +24,29 @@ except Exception:
 
 # ---------- fakta dari APK (androguard = mesin) ----------
 
+def _component_summary(comp, tag: str, name: str, ga) -> str:
+    """Ringkasan komponen untuk laporan, disusun dari atribut yang dikenal, BUKAN XML mentah:
+    komentar, <meta-data android:value>, dan path data bisa berisi secret. Host deeplink = publik."""
+    head = f'<{tag} android:name="{name}" android:exported="{ga(comp, "exported")}"'
+    if ga(comp, "permission"):
+        head += f' android:permission="{ga(comp, "permission")}"'
+    lines = [head + ">"]
+    for f in comp.findall("intent-filter"):
+        lines.append("  <intent-filter>")
+        lines += [f'    <action android:name="{ga(a, "name")}"/>' for a in f.findall("action")]
+        lines += [f'    <category android:name="{ga(c, "name")}"/>' for c in f.findall("category")]
+        lines += [f'    <data android:scheme="{safe_scheme(ga(d, "scheme"))}" android:host="{ga(d, "host") or ""}"/>'
+                  for d in f.findall("data") if ga(d, "scheme")]
+        lines.append("  </intent-filter>")
+    # nama meta-data = pengenal (mis. android.appwidget.provider, dipakai aturan widget); nilainya tidak
+    lines += [f'  <meta-data android:name="{ga(m, "name")}"/> (nilainya tidak ditampilkan)'
+              for m in comp.findall("meta-data")]
+    return "\n".join(lines + [f"</{tag}>"])
+
+
 def parse_components(app, NS: str) -> dict:
     """Dari elemen <application> lxml → komponen ter-ekspor (eksplisit + IMPLISIT),
     permission-guard, provider, deeplink. Fungsi murni → dapat diuji tanpa APK."""
-    from lxml import etree
     COMP_TAGS = ("activity", "activity-alias", "service", "receiver", "provider")
 
     def ga(el, name):
@@ -52,14 +75,14 @@ def parse_components(app, NS: str) -> dict:
                 sch = ga(d, "scheme")
                 if not sch:
                     continue
-                dl = {"scheme": sch, "host": ga(d, "host") or "", "autoverify": autoverify}
+                dl = {"scheme": safe_scheme(sch), "host": ga(d, "host") or "", "autoverify": autoverify}
                 if dl not in deeplinks:
                     deeplinks.append(dl)
         ref = bool(exp) and exp.startswith("@")   # exported="@bool/..." → resolusi runtime, tak pasti
         is_exp = (exp == "true") or ref or (exp is None and len(ifs) > 0)  # eksplisit / ref / implisit
         if is_exp and not is_launcher:
             exported.append(name)
-            exported_xml[name] = etree.tostring(comp, pretty_print=True).decode("utf-8", "ignore").strip()
+            exported_xml[name] = _component_summary(comp, tag, name, ga)
             exported_guard[name] = {"permission": perm, "implicit": (exp is None) or ref, "tag": tag, "ref": ref}
             if tag == "provider":
                 providers.append({"name": name, "grant": ga(comp, "grantUriPermissions") == "true",
@@ -81,7 +104,22 @@ def nsc_facts(nsc_xml: str) -> dict:
             "cleartext_permitted": bool(re.search(r"""cleartexttrafficpermitted\s*=\s*["']true["']""", low)),
             "cleartext_domains": _nsc_cleartext_domains(nsc_xml),
             "pinning": "<pin-set" in low or "<pin " in low,
-            "raw": re.sub(r"\n\s*\n", "\n", nsc_xml).strip()}
+            "raw": _nsc_summary(release_xml, low)}
+
+
+def _nsc_summary(release_xml: str, low: str) -> str:
+    """Ringkasan NSC untuk laporan dari pola yang dikenal, BUKAN XML mentah (isi pin/teks lain tak keluar).
+    Nama domain dianggap publik."""
+    lines = []
+    for m in re.finditer(r"<(base-config|domain-config)([^>]*)>", release_xml):
+        ct = re.search(r"""cleartextTrafficPermitted\s*=\s*["'](true|false)["']""", m.group(2))
+        attr = ' cleartextTrafficPermitted="%s"' % ct.group(1) if ct else ""
+        lines.append(f"<{m.group(1)}{attr}>")
+    lines += [f"  <domain>{d}</domain>" for d in re.findall(r"<domain[^>]*>\s*([A-Za-z0-9.*-]+)\s*</domain>", release_xml)]
+    lines += [f'  <certificates src="{s}"/>' for s in re.findall(r"""<certificates[^>]*src\s*=\s*["'](\w+)["']""", release_xml)]
+    if "<pin-set" in low or "<pin " in low:
+        lines.append(f"  <pin-set> ({low.count('<pin ')} pin, nilainya tidak ditampilkan)")
+    return "\n".join(lines)
 
 
 def _nsc_files(a, ref: str) -> list[str]:
@@ -120,7 +158,8 @@ def apk_facts(apk_path: str) -> dict:
                 if val:
                     res_keys.append(key)
                     if key == "firebase_database_url":  # URL bukan rahasia -> boleh tampil
-                        firebase_url = val[-1] if isinstance(val, (list, tuple)) else val
+                        # host saja: URL bisa membawa ?auth=<token> / userinfo
+                        firebase_url = host_only(val[-1] if isinstance(val, (list, tuple)) else val)
     except Exception:
         pass
 
@@ -152,7 +191,7 @@ def apk_facts(apk_path: str) -> dict:
     return {
         "package": a.get_package(),
         "app_label": _safe(a.get_app_name),                # nama yang tampil di HP (judul laporan)
-        "version_name": _safe(a.get_androidversion_name),
+        "version_name": safe_version(_safe(a.get_androidversion_name)),
         "min_sdk": int(a.get_min_sdk_version() or 0),
         "target_sdk": int(a.get_target_sdk_version() or 0),
         "permissions": sorted(a.get_permissions()),
@@ -183,16 +222,12 @@ def apk_facts(apk_path: str) -> dict:
 
 
 def _grep(txt: str, pattern: str, limit: int = 10) -> list[str]:
-    rx = re.compile(pattern)
-    seen, out = set(), []
-    for ln in txt.splitlines():
-        s = ln.strip()
-        if s and rx.search(s) and s not in seen:
-            seen.add(s)
-            out.append(s)
-            if len(out) >= limit:
-                break
-    return out
+    """Bukti dari string libapp.so: HANYA teks yang cocok pola (mis. `setUser`) + jumlahnya, bukan baris
+    utuh. Baris utuh bisa memuat token (mis. DSN Sentry `https://TOKEN@...`) yang lalu tampil di laporan."""
+    hits: dict[str, int] = {}
+    for m in re.finditer(pattern, txt):
+        hits[m.group(0)] = hits.get(m.group(0), 0) + 1
+    return [f"{k} ({n}x)" for k, n in sorted(hits.items())][:limit]
 
 
 # domain library/dokumentasi/infra yang BUKAN backend app (buang dari daftar host).
@@ -259,7 +294,7 @@ def scan_embedded_secrets(txt: str) -> list[dict]:
     out: list[dict] = []
     for label, rx in _SECRET_RX:
         for m in sorted(set(re.findall(rx, txt)))[:5]:
-            out.append({"type": label, "match": m})
+            out.append({"type": label, "match": m, "digest": gitleaks_run.value_digest(m)})
     return out[:10]
 
 
@@ -293,7 +328,7 @@ _JWT_RX = re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_
 
 def _mask(s: str) -> str:
     # hanya awalan (jenis key / header JWT) + panjang; ekor nilai tak pernah ditampilkan
-    return f"{s[:10]}… ({len(s)} karakter)" if len(s) > 10 else "…"
+    return f"(nilai disembunyikan, {len(s)} karakter)"
 
 
 def _jwt_role(token: str) -> str | None:
@@ -314,11 +349,13 @@ def scan_backend_keys(txt: str) -> list[dict]:
     out: list[dict] = []
     for m in sorted({m.group(0) for m in _SB_KEY_RX.finditer(txt)})[:5]:
         kind = "secret" if m.startswith("sb_secret_") else "public"
-        out.append({"type": "Supabase key", "kind": kind, "role": None, "masked": _mask(m)})
+        out.append({"type": "Supabase key", "kind": kind, "role": None, "masked": _mask(m),
+                    "digest": gitleaks_run.value_digest(m)})
     for m in sorted(set(_JWT_RX.findall(txt)))[:5]:
         role = _jwt_role(m)
         kind = {"service_role": "secret", "anon": "public"}.get(role or "", "token")
-        out.append({"type": "JWT", "kind": kind, "role": role, "masked": _mask(m)})
+        out.append({"type": "JWT", "kind": kind, "role": role, "masked": _mask(m),
+                    "digest": gitleaks_run.value_digest(m)})
     return out
 
 
@@ -363,7 +400,9 @@ def _facts_from_text(txt: str) -> dict:
         # URL http polos (cleartext) tertanam, termasuk localhost (statis tak bisa memastikan
         # server benar melayani cleartext → temuan ditandai needs-dynamic).
         # host tanpa titik selain localhost = teks petunjuk terjemahan (http://deine-server-ip), bukan URL
-        "cleartext_urls": sorted({u for u in re.findall(r'http://[A-Za-z0-9.\-]+(?::\d{2,5})?', txt)
+        # URL yang diikuti '@' = bagian userinfo (user:password@host), bukan host: dilewati
+        "cleartext_urls": sorted({u for u in [m.group(0) for m in re.finditer(r'http://[A-Za-z0-9.\-]+(?::\d{2,5})?(?![\w.-])(?![^\s/"\'@]*@)', txt)]
+                                  + [f"http://{h}" for h in re.findall(r'http://[^\s/@"\']+@([A-Za-z0-9.\-]+)', txt)]
                                   if not any(b in u.lower() for b in DOC_BLOCK)
                                   and not _is_placeholder_host(u[7:].split(":")[0].lower())
                                   and ("." in u[7:] or u[7:].split(":")[0] == "localhost")})[:10],
@@ -379,7 +418,8 @@ def _facts_from_text(txt: str) -> dict:
         # yang terkubur di snapshot Dart (gitleaks sering lewat di .so biner)
         "fb_buckets": sorted({b.lower() for b in re.findall(
             r'[a-z0-9][a-z0-9.-]*\.(?:firebasestorage\.app|appspot\.com)', txt, re.I)})[:10],
-        "dart_api_keys": sorted(set(re.findall(r'AIza[A-Za-z0-9_-]{35}', txt)))[:5],
+        "dart_api_keys": (aiza := sorted(set(re.findall(r'AIza[A-Za-z0-9_-]{35}', txt)))[:5]),
+        "dart_api_key_digests": [gitleaks_run.value_digest(k) for k in aiza],
         "embedded_secrets": scan_embedded_secrets(txt),   # AWS/GitHub/Stripe/PEM di biner (gitleaks lewati .so)
         "backend_keys": scan_backend_keys(txt),           # Supabase sb_*/JWT, diklasifikasi secret/public/token
         "sentry_setuser": "setUser" in txt and "Sentry" in txt,
@@ -399,9 +439,9 @@ def _facts_from_text(txt: str) -> dict:
         # indikasi data sensitif disimpan plaintext (bukan di secure storage).
         # Key = lowercase snake_case di dalam quote → hindari FP dari label UI.
         "shared_prefs": bool(re.search(r"SharedPreferences(?!<)", txt)),
-        "sensitive_pref_keys": sorted(set(re.findall(
-            r'"([a-z0-9_]*(?:token|password|passwd|secret|api_?key|credential|jwt|refresh|session)[a-z0-9_]*)"',
-            txt)))[:10],  # TANPA re.I: key storage = snake_case; hindari FP simbol CamelCase framework
+        # hanya KATA sensitifnya (password/token/...), bukan teks key: teks itu bisa saja nilai, bukan nama
+        "sensitive_pref_keys": sorted({m.group(1) for m in re.finditer(
+            r'"[a-z0-9_]*(token|password|passwd|secret|api_?key|credential|jwt|refresh|session)[a-z0-9_]*"', txt)}),  # TANPA re.I: key storage = snake_case; hindari FP simbol CamelCase framework
         # RASP/anti-tamper runtime (freeRASP/Talsec/RootBeer/anti-frida)
         "rasp": bool(re.search(_RASP_RX, txt)),
         "rasp_signals": sorted({m.lower() for m in re.findall(_RASP_RX, txt)})[:8],
@@ -409,7 +449,7 @@ def _facts_from_text(txt: str) -> dict:
         "webview": bool(re.search(r"webview_flutter|InAppWebView|WebViewController|android\.webkit\.WebView", txt)),
         "webview_js": bool(re.search(r"JavascriptMode\.unrestricted|setJavaScriptEnabled|addJavascriptChannel|javaScriptEnabled", txt)),
         # baris mentah string libapp.so (bukti yang bisa ditelusuri)
-        "raw_crypto": _grep(txt, r"AES_(?:GCM|CBC)|RSA_ECB_\w+|Hmac|HMAC|PKCS7"),
+        "raw_crypto": _grep(txt, r"AES_(?:GCM|CBC)|RSA_ECB_(?:PKCS1Padding|OAEPPadding|OAEPwithSHA_\d+andMGF1Padding)|Hmac|HMAC|PKCS7"),
         "raw_sentry": _grep(txt, r"setUser|beforeSend|Sentry"),
         "raw_loc": _grep(txt, r"getPositionStream|Timer\.periodic|WorkManager|getCurrentPosition"),
         "raw_pinning": _grep(txt, r"CertificatePinning|certificate_pinning|ssl_pinning|SslPinning|setTrustedCertificates|pinned[A-Za-z]*[Cc]ert"),
@@ -507,14 +547,18 @@ def run_gitleaks(apk_path: str, gitleaks_bin: str) -> list[dict]:
             with zipfile.ZipFile(apk_path) as z:
                 _check_unpack_size(z)
                 z.extractall(d)
-            out = Path(d) / "gl.json"
-            subprocess.run([gitleaks_bin, "detect", "--source", d, "--no-git",
-                            "-f", "json", "-r", str(out), "--redact", "--exit-code", "0"],
-                           capture_output=True, timeout=180)
-            try:
-                return json.loads(out.read_text())
+            Path(d, gitleaks_run.IGNORE_FILE).unlink(missing_ok=True)   # isi APK tak boleh membungkam gitleaks
+            try:   # gitleaks_run: nilai secret tak pernah keluar dari proses gitleaks (hash di dalam gitleaks)
+                found = gitleaks_run.run(gitleaks_bin, ["detect", "--source", d, "--no-git"], timeout=180)
+            except gitleaks_run.Unavailable as e:
+                raise GitleaksSkipped(str(e)) from None
+            except subprocess.CalledProcessError as e:
+                raise GitleaksSkipped(f"gitleaks gagal (exit {e.returncode})") from None
             except (OSError, ValueError) as e:
                 raise GitleaksSkipped(f"laporan gitleaks tak terbaca ({type(e).__name__})") from e
+            # path di dalam APK (assets/flutter_assets/.env), bukan folder sementara acak:
+            # dev/.env dan prod/.env tetap dua temuan, dan lokasi sama di setiap scan
+            return [{**s, "File": os.path.relpath(s.get("File") or "", d)} for s in found]
     except ValueError as e:   # dari _check_unpack_size
         raise GitleaksSkipped(str(e)) from e
     except subprocess.TimeoutExpired as e:

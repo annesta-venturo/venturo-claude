@@ -5,12 +5,10 @@ Sengaja TANPA mobsf/blutter/jadx/semgrep/setup_tools (dynamic/berat, di luar cak
 """
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil
 import subprocess
-import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from time import monotonic
@@ -86,33 +84,26 @@ def classify_dart_path(val: str) -> Optional[str]:
     return None
 
 
-# ---------- gitleaks dir-mode, SELALU --redact (nilai secret tak pernah keluar) ----------
+# ---------- gitleaks dir-mode lewat gitleaks_run (nilai secret tak pernah keluar) ----------
 def run_gitleaks(target_dir: Path) -> Tuple[bool, List[Finding], str]:
-    """Pindai folder aset IPA yang sudah diekstrak. --redact: gitleaks sendiri tak pernah
-    mengeluarkan nilai secret; Finding cuma menyebut jenis aturan + lokasi. Searah dengan
-    aturan anti-bocor scan APK/source."""
+    """Pindai folder aset IPA yang sudah diekstrak lewat gitleaks_run: gitleaks tak pernah mengeluarkan
+    nilai secret, hanya hash bergaram (untuk ID temuan). Finding cuma menyebut jenis aturan + lokasi."""
     if not GITLEAKS or not Path(GITLEAKS).is_file():
         return False, [], "gitleaks tidak terpasang (set FLUTTERSCAN_GITLEAKS atau pasang di PATH)"
-    with tempfile.TemporaryDirectory() as td:
-        report = Path(td) / "r.json"
-        try:
-            rc, _, _ = run_cmd([GITLEAKS, "dir", str(target_dir), "--redact",
-                                "-f", "json", "-r", str(report), "--exit-code", "0",
-                                "--no-banner", "-l", "error"], timeout=180)
-        except subprocess.TimeoutExpired:
-            return False, [], "gitleaks timeout"
-        except OSError:
-            return False, [], "gitleaks tidak dapat dijalankan"
-        if rc != 0:
-            return False, [], f"gitleaks gagal (exit {rc})"
-        try:
-            items = json.loads(report.read_text(encoding="utf-8") or "[]")
-        except (OSError, ValueError):
-            return False, [], "laporan gitleaks tidak dapat dibaca"
-        if items is None:
-            items = []
-        if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
-            return False, [], "format laporan gitleaks tidak valid"
+    import gitleaks_run   # jalur yang sama dengan APK/source: nilai secret tak pernah keluar dari gitleaks
+    (target_dir / gitleaks_run.IGNORE_FILE).unlink(missing_ok=True)   # isi IPA tak boleh membungkam gitleaks
+    try:
+        items = gitleaks_run.run(GITLEAKS, ["dir", str(target_dir)], timeout=180)
+    except gitleaks_run.Unavailable as e:
+        return False, [], str(e)
+    except subprocess.TimeoutExpired:
+        return False, [], "gitleaks timeout"
+    except subprocess.CalledProcessError as e:
+        return False, [], f"gitleaks gagal (exit {e.returncode})"
+    except OSError:
+        return False, [], "gitleaks tidak dapat dijalankan"
+    except ValueError:
+        return False, [], "format laporan gitleaks tidak valid"
     findings: List[Finding] = []
     for item in items:
         rule = str(item.get("RuleID", "secret"))
@@ -130,6 +121,7 @@ def run_gitleaks(target_dir: Path) -> Tuple[bool, List[Finding], str]:
             description="Secret terdeteksi gitleaks di aset yang ikut dibundel ke IPA.",
             evidence=f"{rule} @ {rel}",  # nilai di-redact gitleaks; tak pernah dibaca
             recommendation="Hapus secret dari bundle app dan rotasi kredensial bila sensitif.",
+            secret_hash=str(item.get("SecretHash", "")),
         ))
     return True, findings, f"gitleaks selesai ({len(findings)} temuan)"
 
