@@ -34,8 +34,8 @@ from pathlib import Path
 from akun import samar
 import regresi
 from common import (CRASH_FILE, CRASH_MAKS_BARIS, HASIL_DIR, PLATFORM_IOS, PNG_MAGIC, SESI_DIR, Device, Gagal, Sesi,
-                    Terputus, aapt_path, has_control, hp_asli_path, main, now_wib, parse_badging, pick_device,
-                    pointer_path, run, samarkan_rahasia, slug, to_int, untypeable)
+                    TimeoutGagal, aapt_path, cek_env_platform, has_control, hp_asli_path, main, now_wib, parse_badging,
+                    pick_device, pointer_path, run, samarkan_rahasia, sesi_android, slug, to_int, untypeable)
 
 LAUNCH_WAIT = 5  # detik tunggu app selesai membuka layar pertama
 CLEAR_KEYS = 500  # jumlah DEL pengosong field di Android < 13 (tanpa `input keycombination`)
@@ -64,8 +64,7 @@ RE_INSTALL_FAIL = re.compile(r"Failure \[[^\]]+\]|INSTALL_[A-Z_]+")
 NEED_UNINSTALL = ("INSTALL_FAILED_UPDATE_INCOMPATIBLE", "INSTALL_FAILED_VERSION_DOWNGRADE")
 DUMP_HP = "/sdcard/window_dump.xml"
 DUMP_TIMEOUT = 8  # detik; uiautomator menunggu UI diam, layar kamera/animasi terus bergerak (bisa ±45 detik)
-TANPA_ELEMEN = (f"(daftar elemen tidak tersedia: dump UI lewat {DUMP_TIMEOUT} detik karena layar terus bergerak, mis. "
-                "preview kamera/scan QR, atau layar sangat berat. Pakai screenshot + koordinat `tap x y`)")
+ENV_DUMP = "APK_EDGE_DUMP_DETIK"  # HP lambat: dump layar biasa butuh > 8 detik
 
 
 # ---------- setup ----------
@@ -135,9 +134,11 @@ def cek_terpasang(dev, pkg, a, baru):
                     "Minta konfirmasi user, lalu ulangi dengan --timpa-app-terpasang.")
 
 
-def tulis_sesi(a, apk, info, dev):
-    """Buat/lanjutkan folder sesi (Android dan iOS: dev cukup punya serial, info(), terpasang())."""
-    folder = sesi_folder(info, a.lingkungan, a.uji_ulang)
+def tulis_sesi(a, apk, info, dev, folder=None):
+    """Buat/lanjutkan folder sesi (Android dan iOS: dev cukup punya serial, info(), terpasang()). `folder` dari
+    pemanggil yang sudah menghitungnya (ios.py menaruh .app di sana): tanggal tidak bergeser lewat tengah malam."""
+    folder = folder or sesi_folder(info, a.lingkungan, a.uji_ulang)
+    cek_pointer(folder, info.get("platform"))  # sebelum apa pun ditulis
     session = folder / "session.json"
     baru = not session.exists()
     cek_terpasang(dev, info["package"], a, baru)
@@ -151,11 +152,34 @@ def tulis_sesi(a, apk, info, dev):
             raise Gagal(f"file akun uji tidak ada: {akun_file}")
         data["account_file"] = str(akun_file)
     if a.uji_ulang:  # Gagal sebelum session.json ditulis: sesi kosong tidak jadi "sesi sebelumnya"
-        prev, temuan = regresi.temuan_uji_ulang(info["package"], data["mulai"], folder, lingkungan=a.lingkungan)
+        prev, temuan = regresi.temuan_uji_ulang(info, data["mulai"], folder, lingkungan=a.lingkungan)
         data.update(mode=regresi.UJI_ULANG, uji_ulang={"dari": prev.dir.name, "temuan": [f.get("kode") for f in temuan]})
     session.write_text(json.dumps(data, indent=2, ensure_ascii=False), "utf-8")
     pointer_path().write_text(str(folder.resolve()), "utf-8")
     return Sesi(folder)
+
+
+def cek_pointer(folder, platform):
+    """Tanpa ANDROID_SERIAL/IOS_UDID, Android dan iOS berbagi satu pointer sesi aktif. Sesi platform lain yang
+    kategorinya masih berjalan tidak boleh tergantikan diam-diam: record.py/report.py di terminal lain akan menulis
+    ke sesi yang salah. Sesi platform lain yang sudah tidak berjalan cukup disebut."""
+    cek_env_platform(ios=platform == PLATFORM_IOS)
+    try:
+        lama = Path(pointer_path().read_text("utf-8").strip())
+        lama_platform = json.loads((lama / "session.json").read_text("utf-8")).get("platform")
+    except (OSError, ValueError, AttributeError):
+        return
+    if lama.resolve() == folder.resolve() or lama_platform == platform:
+        return
+    nama = "iOS" if lama_platform == PLATFORM_IOS else "Android"
+    try:
+        berjalan = list(Sesi(lama).berjalan())
+    except (OSError, ValueError):  # progress.json sesi lain rusak: dianggap tidak berjalan
+        berjalan = []
+    if berjalan and not (os.environ.get("ANDROID_SERIAL") or os.environ.get("IOS_UDID")):
+        raise Gagal(f"sesi {nama} {lama.name} masih berjalan (kategori {', '.join(berjalan)}). Selesaikan dulu "
+                    "(record.py selesai), atau uji bersamaan dengan ANDROID_SERIAL dan IOS_UDID di terminal masing-masing.")
+    print(f"Catatan: sesi aktif {nama} ({lama.name}) diganti sesi ini.")
 
 
 def pasang_dan_buka(dev, sesi, apk, hapus_lama):
@@ -179,6 +203,7 @@ def cmd_setup(a):
     apk = Path(a.apk).resolve()
     if not apk.is_file():
         raise Gagal(f"file APK tidak ada: {apk}")
+    cek_env_platform(ios=False)  # sebelum folder sesi ditulis
     info = apk_info(apk)
     dev = Device(pick_device())
     sesi = tulis_sesi(a, apk, info, dev)
@@ -273,16 +298,33 @@ def simpan_ukuran_layar(sesi, png):
     sesi.save()
 
 
+def batas_dump():
+    """Batas waktu uiautomator dump (detik): DUMP_TIMEOUT, atau env APK_EDGE_DUMP_DETIK untuk HP lambat."""
+    detik = to_int(os.environ.get(ENV_DUMP) or DUMP_TIMEOUT, ENV_DUMP)
+    if detik < 1:
+        raise Gagal(f"{ENV_DUMP} minimal 1 detik")
+    return detik
+
+
+def tanpa_elemen():
+    return (f"(daftar elemen tidak tersedia: dump UI lewat {batas_dump()} detik karena layar terus bergerak, mis. "
+            "preview kamera/scan QR atau carousel/animasi, atau HP lambat. Pakai screenshot + koordinat `tap x y`. "
+            f"Layar diam yang selalu begini: set env {ENV_DUMP} lebih besar)")
+
+
 def dump_ui(dev):
     """XML hierarchy UI; None bila uiautomator lewat DUMP_TIMEOUT (proses di HP dihentikan agar `layar` berikutnya
     tidak bertabrakan). HP terputus tetap GAGAL."""
     try:
-        out = dev.shell(f"uiautomator dump {DUMP_HP}", timeout=DUMP_TIMEOUT, check=False)
-    except Terputus:
-        raise
-    except Gagal:  # check=False: hanya timeout
-        # [u]: pola tidak cocok dengan cmdline shell ini sendiri, jadi pkill -f tidak ikut membunuhnya
-        dev.shell(f"pkill -f '[u]iautomator dump'; rm -f {DUMP_HP}", timeout=DUMP_TIMEOUT, check=False)
+        out = dev.shell(f"uiautomator dump {DUMP_HP}", timeout=batas_dump(), check=False)
+    except TimeoutGagal:
+        # Launcher mengganti nama prosesnya jadi "uiautomator" (setArgV0) tak lama setelah mulai: -x untuk itu,
+        # -f untuk proses yang belum sempat berganti nama ([c] = pola tidak cocok dengan shell ini sendiri)
+        try:
+            dev.shell(f"pkill -x uiautomator; pkill -f '[c]ommands.uiautomator.Launcher'; rm -f {DUMP_HP}",
+                      timeout=batas_dump(), check=False)
+        except TimeoutGagal:  # HP sangat lambat: tetap kembalikan screenshot saja, bukan GAGAL
+            pass
         return None
     if "dumped" not in out:
         return ""
@@ -293,7 +335,8 @@ def dump_ui(dev):
 
 
 def cmd_layar(a):
-    sesi = Sesi.aktif()
+    batas_dump()  # env batas dump salah: GAGAL sebelum screenshot diambil
+    sesi = sesi_android()
     dev = sesi.device()
     name = a.nama or f"{now_wib():%H%M%S}"
     path = sesi.shot_path(slug(name))
@@ -302,7 +345,7 @@ def cmd_layar(a):
     elements = parse_hierarchy(xml_text) if xml_text and xml_text.strip() else []
     (sesi.dir / "ui-terakhir.json").write_text(json.dumps(elements, ensure_ascii=False), "utf-8")
     sesi.log(f"layar {path.name}" + (" (tanpa daftar elemen: dump lewat batas waktu)" if xml_text is None else ""))
-    daftar = TANPA_ELEMEN if xml_text is None else summary(elements)
+    daftar = tanpa_elemen() if xml_text is None else summary(elements)
     print(f"Screenshot: {path}\n{sesi.alive_note(dev)}\n{sesi.mask(daftar)}")
 
 
@@ -321,16 +364,16 @@ def escape_input(text):
 def element_xy(sesi, ref):
     path = sesi.dir / "ui-terakhir.json"
     if not path.exists():
-        raise Gagal("belum ada daftar elemen; jalankan `device.py layar` dulu")
+        raise Gagal("belum ada daftar elemen; jalankan `layar` dulu")
     try:
         elements = json.loads(path.read_text("utf-8"))
     except ValueError:
-        raise Gagal("daftar elemen rusak; jalankan `device.py layar` lagi") from None
+        raise Gagal("daftar elemen rusak; jalankan `layar` lagi") from None
     n = to_int(ref.lstrip("#"), "nomor elemen")
     for e in elements:
         if e["n"] == n:
             return e["x"], e["y"]
-    raise Gagal(f"elemen #{n} tidak ada di layar terakhir; jalankan `device.py layar` dulu")
+    raise Gagal(f"elemen #{n} tidak ada di layar terakhir; jalankan `layar` dulu")
 
 
 def act(sesi, label, shell_cmd):
@@ -349,7 +392,7 @@ def posisi_tap(sesi, pos):
 
 
 def cmd_tap(a):
-    sesi = Sesi.aktif()
+    sesi = sesi_android()
     x, y = posisi_tap(sesi, a.pos)
     act(sesi, f"tap {x},{y}", f"input tap {x} {y}")
 
@@ -397,7 +440,7 @@ def tarik_frame(dev, sesi, nama):
 
 
 def cmd_tap_rekam(a):
-    sesi = Sesi.aktif()
+    sesi = sesi_android()
     x, y = posisi_tap(sesi, a.pos)
     if not 1 <= a.detik <= REKAM_MAKS_DETIK:
         raise Gagal(f"--detik harus 1-{REKAM_MAKS_DETIK}")
@@ -427,7 +470,7 @@ def teks_ketik(sesi, a):
 
 
 def cmd_ketik(a):
-    sesi = Sesi.aktif()
+    sesi = sesi_android()
     text, label = teks_ketik(sesi, a)
     if perlu_ime(text):
         ketik_ime(sesi, label, text)
@@ -488,7 +531,7 @@ def cmd_pasang_keyboard(a):
     if not apk.is_file() or apk_info(apk)["package"] != ADB_IME_PKG:
         raise Gagal(f"bukan APK ADB Keyboard ({ADB_IME_PKG}): {apk}")
     sha = hashlib.sha256(apk.read_bytes()).hexdigest()
-    sesi = Sesi.aktif()
+    sesi = sesi_android()
     # -r ke ADB Keyboard yang sudah terpasang dengan penanda tangan lain ditolak Android (UPDATE_INCOMPATIBLE)
     sesi.device().run("install", "-r", str(apk), timeout=KEYBOARD_INSTALL_TIMEOUT)
     sesi.log(f"pasang ADB Keyboard sha256={sha}")
@@ -506,7 +549,7 @@ def hapus_teks_cmd():
 
 
 def cmd_hapus_teks(_):
-    act(Sesi.aktif(), "hapus-teks", hapus_teks_cmd())
+    act(sesi_android(), "hapus-teks", hapus_teks_cmd())
 
 
 def swipe_coords(direction, w, h):
@@ -530,17 +573,17 @@ def koordinat_swipe(sesi, args):
 
 
 def cmd_swipe(a):
-    sesi = Sesi.aktif()
+    sesi = sesi_android()
     x1, y1, x2, y2 = koordinat_swipe(sesi, a.args)
     act(sesi, f"swipe {x1},{y1}->{x2},{y2}", f"input swipe {x1} {y1} {x2} {y2} {SWIPE_MS}")
 
 
 def cmd_back(_):
-    act(Sesi.aktif(), "back", f"input keyevent {KEY_BACK}")
+    act(sesi_android(), "back", f"input keyevent {KEY_BACK}")
 
 
 def cmd_buka(_):
-    sesi = Sesi.aktif()
+    sesi = sesi_android()
     dev = sesi.device()
     dev.launch(sesi.pkg, sesi.data.get("activity", ""))
     dev.wait()
@@ -552,7 +595,7 @@ def cmd_reset(_):
     """Akhir sesi: izin yang dicabut `deny-permissions` diberikan lagi, setelan HP kembali seperti sebelum
     sesi pertama di HP ini, app yang diuji ditutup (force-stop, tidak di-uninstall). Izin yang diberikan
     otomatis saat install (-g) tidak dicabut."""
-    sesi = Sesi.aktif()
+    sesi = sesi_android()
     dev = sesi.device()
     dev.shell("true")  # adb putus = GAGAL di sini, sebelum daftar izin/setelan asli dibuang
     perms = sesi.grant_back(dev)
@@ -572,7 +615,7 @@ def cmd_reset(_):
 
 
 def cmd_crash(a):
-    sesi = Sesi.aktif()
+    sesi = sesi_android()
     dev = sesi.device()
     lines = dev.crash_lines(sesi.pkg)[-CRASH_MAKS_BARIS:]
     if a.clear:

@@ -19,7 +19,7 @@ import zlib
 from html import escape
 from pathlib import Path
 
-from common import PNG_MAGIC, Gagal, Sesi, aapt_path, main, mask_password, now_wib, run
+from common import PNG_MAGIC, Gagal, Sesi, aapt_path, main, mask_password, now_wib, run, sesi_android
 
 WADAH_APK = "APK"  # sebutan file yang diaudit di judul temuan (ios.py: "app iOS")
 
@@ -283,20 +283,26 @@ def has_password(text, password):
     return bool(password) and any(mask_password(text, pw) != text for pw in {password, escape(password)})
 
 
-def storage_issues(prefs, password, readable, steps=None):
-    """steps = langkah cek ulang (default Android shared_prefs; ios.py memberi langkah NSUserDefaults)."""
+PENYIMPANAN_ANDROID = {"tempat": "shared_preferences", "aman": "flutter_secure_storage (Android Keystore)",
+                       "langkah": ["Login di app", "adb shell run-as <package> cat shared_prefs/*.xml"]}
+
+
+def storage_issues(prefs, password, readable, penyimpanan=None):
+    """penyimpanan = nama tempat simpan, penyimpanan aman, dan langkah cek ulang per platform (default Android;
+    ios.py memberi NSUserDefaults/Keychain)."""
     if not readable:
         return []
-    steps = steps or ["Login di app", "adb shell run-as <package> cat shared_prefs/*.xml"]
+    p = penyimpanan or PENYIMPANAN_ANDROID
+    tempat, aman, steps = p["tempat"], p["aman"], p["langkah"]
     out = []
     if has_password(prefs, password):
         out.append(issue("high", "Password akun tersimpan polos di penyimpanan app",
-                         "Password akun uji ditemukan apa adanya di shared_preferences (nilai tidak ditampilkan).",
-                         "Jangan simpan password. Simpan token saja di penyimpanan terenkripsi (flutter_secure_storage / Android Keystore).", steps))
+                         f"Password akun uji ditemukan apa adanya di {tempat} (nilai tidak ditampilkan).",
+                         f"Jangan simpan password. Simpan token saja di penyimpanan terenkripsi ({aman}).", steps))
     if RE_TOKEN.search(prefs):
-        out.append(issue("medium", "Token login tersimpan polos di shared_preferences",
-                         "Ditemukan token berformat JWT/Bearer di shared_preferences tanpa enkripsi.",
-                         "Simpan token di flutter_secure_storage (Android Keystore), bukan SharedPreferences biasa.", steps))
+        out.append(issue("medium", f"Token login tersimpan polos di {tempat}",
+                         f"Ditemukan token berformat JWT/Bearer di {tempat} tanpa enkripsi.",
+                         f"Simpan token di {aman}, bukan {tempat} biasa.", steps))
     return out
 
 
@@ -452,7 +458,7 @@ def cli(argv):
     if a.statis:
         print(json.dumps(static_issues(a.statis), indent=2, ensure_ascii=False))
         return
-    sesi = Sesi.aktif()
+    sesi = sesi_android()
     simpan_audit(sesi, static_issues(sesi.data["apk"]) + runtime_issues(sesi))
 
 

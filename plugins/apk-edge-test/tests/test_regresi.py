@@ -41,6 +41,17 @@ class Regresi(unittest.TestCase):
             self.assertIsNone(regresi.sesi_sebelumnya(pertama, root))
             self.assertIsNone(regresi.regresi(pertama, None))
 
+    def test_sesi_ios_tidak_dibanding_dengan_android(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            buat_sesi(root, "android", "a.b", "2026-12-10T10:00:00+07:00")
+            ios_ = buat_sesi(root, "ios", "a.b", "2026-12-11T10:00:00+07:00")
+            ios_.data["platform"] = common.PLATFORM_IOS
+            ios_.save()
+            self.assertIsNone(regresi.sesi_sebelumnya(ios_, root))  # bundle id sama, platform beda
+            android = buat_sesi(root, "android-2", "a.b", "2026-12-12T10:00:00+07:00")
+            self.assertEqual(regresi.sesi_sebelumnya(android, root).dir.name, "android")
+
     def test_bandingkan_status(self):
         lama = [temuan("T-01", "edge-input", "Login", "Field login menerima isian spasi saja tanpa validasi klien"),
                 temuan("T-02", "edge-input", "Login", "Email/password sangat panjang memicu dialog error generik"),
@@ -112,23 +123,23 @@ class UjiUlang(unittest.TestCase):
     def test_setup_butuh_sesi_dengan_temuan(self):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(common.Gagal):
-                regresi.temuan_uji_ulang("a.b", "2026-12-15T10:00:00+07:00", Path(tmp) / "x", Path(tmp))
+                regresi.temuan_uji_ulang({"package": "a.b"}, "2026-12-15T10:00:00+07:00", Path(tmp) / "x", Path(tmp))
             buat_sesi(tmp, "bersih", "a.b", "2026-12-10T10:00:00+07:00")
             with self.assertRaises(common.Gagal):  # sesi sebelumnya tanpa temuan
-                regresi.temuan_uji_ulang("a.b", "2026-12-15T10:00:00+07:00", Path(tmp) / "x", Path(tmp))
+                regresi.temuan_uji_ulang({"package": "a.b"}, "2026-12-15T10:00:00+07:00", Path(tmp) / "x", Path(tmp))
             sesi_uji_ulang(tmp)
             batal = buat_sesi(tmp, "batal", "a.b", "2026-12-14T10:00:00+07:00")  # sesi lebih baru tanpa temuan
             batal.data["lingkungan"] = "production"
             batal.save()
-            prev, items = regresi.temuan_uji_ulang("a.b", "2026-12-15T10:00:00+07:00", Path(tmp) / "kini", Path(tmp))
+            prev, items = regresi.temuan_uji_ulang({"package": "a.b"}, "2026-12-15T10:00:00+07:00", Path(tmp) / "kini", Path(tmp))
             self.assertEqual((prev.dir.name, len(items)), ("penuh", 3))
             batal.append_jsonl("findings.jsonl", temuan("T-01", "edge-input", "Login", "Prod"))
-            prev, _ = regresi.temuan_uji_ulang("a.b", "2026-12-15T10:00:00+07:00", Path(tmp) / "kini", Path(tmp))
+            prev, _ = regresi.temuan_uji_ulang({"package": "a.b"}, "2026-12-15T10:00:00+07:00", Path(tmp) / "kini", Path(tmp))
             self.assertEqual(prev.dir.name, "batal")  # terbaru yang punya temuan
             lama = common.Sesi(Path(tmp) / "penuh")
             lama.data["lingkungan"] = "staging"
             lama.save()
-            prev, _ = regresi.temuan_uji_ulang("a.b", "2026-12-15T10:00:00+07:00", Path(tmp) / "kini", Path(tmp),
+            prev, _ = regresi.temuan_uji_ulang({"package": "a.b"}, "2026-12-15T10:00:00+07:00", Path(tmp) / "kini", Path(tmp),
                                                lingkungan="staging")
             self.assertEqual(prev.dir.name, "penuh")  # lingkungan sama didahulukan
             teks = regresi.catatan_uji_ulang(prev, items)

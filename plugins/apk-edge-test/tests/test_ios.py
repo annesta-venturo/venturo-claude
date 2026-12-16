@@ -13,6 +13,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import common  # noqa: E402
+import device  # noqa: E402
 import ios  # noqa: E402
 import report  # noqa: E402
 
@@ -38,6 +39,31 @@ class Simulator(unittest.TestCase):
         kosong = json.dumps({"devices": {}}).encode()
         with mock.patch.object(ios, "run", return_value=kosong), self.assertRaises(common.Gagal):
             ios.pilih_simulator()
+        with mock.patch.object(ios, "run", return_value=BOOTED.encode()), \
+                mock.patch.dict(ios.os.environ, {"IOS_UDID": "LAIN"}, clear=True), \
+                self.assertRaisesRegex(common.Gagal, "IOS_UDID=LAIN tidak menyala"):
+            ios.pilih_simulator()
+
+    def test_env_platform_lain_ditolak(self):
+        with mock.patch.dict(common.os.environ, {"ANDROID_SERIAL": "R58"}, clear=True):
+            with self.assertRaisesRegex(common.Gagal, "ANDROID_SERIAL"):
+                common.cek_env_platform(ios=True)
+            common.cek_env_platform(ios=False)
+        with mock.patch.dict(common.os.environ, {"IOS_UDID": "U1"}, clear=True):
+            with self.assertRaisesRegex(common.Gagal, "IOS_UDID"):
+                common.cek_env_platform(ios=False)
+            common.cek_env_platform(ios=True)
+        with mock.patch.dict(common.os.environ, {"IOS_UDID": "U1", "ANDROID_SERIAL": "R58"}, clear=True):
+            common.cek_env_platform(ios=False)  # pointer Android memakai ANDROID_SERIAL: aman
+
+    def test_skrip_android_menolak_sesi_ios(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "session.json").write_text(json.dumps({"package": "id.x", "serial": "U1", "platform": "ios"}))
+            with mock.patch.dict(common.os.environ, {"APK_SESI": tmp}, clear=True), \
+                    mock.patch.object(device, "simpan_ukuran_layar") as ukuran, \
+                    self.assertRaisesRegex(common.Gagal, "sesi aktif adalah iOS"):
+                device.cli(["layar"])
+            ukuran.assert_not_called()  # ditolak sebelum ukuran layar (piksel) menimpa layar_wh (point)
 
     def test_simulator_mati_jadi_terputus(self):
         gagal = common.Gagal("simctl io U1: Invalid device: U1")
@@ -75,6 +101,14 @@ class Simulator(unittest.TestCase):
             jetsam = Path(tmp) / "JetsamEvent.ips"
             jetsam.write_text(json.dumps({"bundleID": "id.qtrust.njs-qc", "bug_type": "298"}) + "\n{}")
             self.assertIsNone(ios.baris_crash_ips(jetsam, "id.qtrust.njs-qc"))  # bukan crash
+            sim = Path(tmp) / "sim.ips"
+            sim.write_text(json.dumps({"bundleID": "id.x", "bug_type": "309"}) + "\n" +  # slash ter-escape seperti .ips asli
+                           json.dumps({"procPath": "/Users/q/Library/Developer/CoreSimulator/Devices/UDID-A/data/x"})
+                           .replace("/", "\\/"))
+            self.assertIsNotNone(ios.baris_crash_ips(sim, "id.x", "UDID-A"))
+            self.assertIsNone(ios.baris_crash_ips(sim, "id.x", "UDID-B"))  # crash Simulator lain
+            self.assertIsNotNone(ios.baris_crash_ips(ips, "id.qtrust.njs-qc", "UDID-B"))  # tanpa path Simulator: tetap
+            self.assertFalse(common.RE_CRASH_BERAT.search("12-16 10:00:00.000 I/flutter: iOS crash reporter off"))
 
     def test_ketik_aman_dan_pesan_gagal_tanpa_teks(self):
         with mock.patch.object(ios.shutil, "which", side_effect=lambda n: n if n == "axe" else None), \
@@ -86,7 +120,21 @@ class Simulator(unittest.TestCase):
                 self.assertRaises(common.Gagal) as ctx:
             ios.IosDevice("U1").ui("text", "Rahasia1")
         self.assertNotIn("Rahasia1", str(ctx.exception))
-        self.assertIn("element not found", str(ctx.exception))
+        self.assertIn("catat case ini blocked", str(ctx.exception))
+        gagal_tap = common.Gagal("axe tap: Error: element not found")
+        with mock.patch.object(ios.shutil, "which", return_value="axe"), \
+                mock.patch.object(ios, "run", side_effect=gagal_tap), self.assertRaises(common.Gagal) as ctx:
+            ios.IosDevice("U1").ui("tap", 1, 2)
+        self.assertIn("element not found", str(ctx.exception))  # aksi selain ketik tetap menampilkan pesan tool
+        gema = common.Gagal("axe type: failed to type 'Rahasia1'")  # stderr tool mengulang teks yang diketik
+        with mock.patch.object(ios.shutil, "which", return_value="axe"), mock.patch.object(ios, "run", side_effect=gema), \
+                self.assertRaises(common.Gagal) as ctx:
+            ios.IosDevice("U1").ui("text", "Rahasia1")
+        self.assertNotIn("Rahasia1", str(ctx.exception))
+        with mock.patch.object(ios.shutil, "which", side_effect=lambda n: n if n == "axe" else None), \
+                mock.patch.object(ios, "run", return_value=b"") as run:
+            ios.IosDevice("U1").ui("text", ios.UDID)  # teks yang kebetulan sama dengan penanda tetap diketik apa adanya
+        self.assertEqual(run.call_args[0][0], ["axe", "type", "--udid", "U1", "--", ios.UDID])
 
     def test_simulator_mati_saat_check_false_dan_penjaga_android(self):
         dev = ios.IosDevice("U1")
@@ -120,7 +168,7 @@ class DaftarElemen(unittest.TestCase):
         baris = 'peringatan tool\n{"type": "Application", "frame": {"x": 0, "y": 0, "width": 1, "height": 1}}\n'
         self.assertEqual(ios.parse_ui(baris), ([], [1, 1]))  # idb lama: satu objek JSON per baris
         tanpa_root = json.dumps([{"type": "Button", "AXLabel": "OK", "frame": {"x": 0, "y": 0, "width": 10, "height": 10}}])
-        self.assertEqual((len(ios.parse_ui(tanpa_root)[0]), ios.parse_ui(tanpa_root)[1]), (1, None))
+        self.assertEqual((len(ios.parse_ui(tanpa_root)[0]), ios.parse_ui(tanpa_root)[1]), (1, [10, 10]))  # ukuran dari frame terjauh
         with self.assertRaises(common.Gagal):
             ios.parse_ui("Error: Simulator not booted")
 
@@ -138,21 +186,20 @@ class AppIos(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp, self.assertRaises(common.Gagal):
                 ios.app_info(buat_app(tmp, **extra))
 
-    def test_zip_diekstrak(self):
+    def test_zip_diekstrak_dan_disimpan_di_folder_sesi(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = buat_app(Path(tmp) / "src")
-            zpath = Path(tmp) / "NJS.zip"
+            zpath = Path(tmp) / "Runner.zip"
             with zipfile.ZipFile(zpath, "w") as z:
                 z.write(app / "Info.plist", "Payload/Runner.app/Info.plist")
-            with mock.patch.object(ios, "APP_DIR", Path(tmp) / "ekstrak"):
-                hasil = ios.siapkan_app(zpath)
+            hasil = ios.siapkan_app(zpath, Path(tmp) / "t1")
             self.assertEqual((hasil.name, hasil.parent.name), ("Runner.app", "Payload"))
+            self.assertEqual(ios.siapkan_app(app, Path(tmp) / "t3"), app.resolve())  # .app langsung dipakai
             (Path(tmp) / "bukan.txt").write_text("x")
             with self.assertRaises(common.Gagal):
-                ios.siapkan_app(Path(tmp) / "bukan.txt")
-            with mock.patch.object(ios, "APP_DIR", Path(tmp) / "ekstrak"), mock.patch.object(ios, "APP_MAKS", 1), \
-                    self.assertRaises(common.Gagal):
-                ios.siapkan_app(zpath)  # zip bomb ditolak sebelum diekstrak
+                ios.siapkan_app(Path(tmp) / "bukan.txt", Path(tmp) / "t4")
+            with mock.patch.object(ios, "APP_MAKS", 1), self.assertRaises(common.Gagal):
+                ios.siapkan_app(zpath, Path(tmp) / "t5")  # zip bomb ditolak sebelum diekstrak
 
     def test_zip_rusak_dan_chmod_di_luar_folder(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -173,6 +220,14 @@ class AppIos(unittest.TestCase):
             with mock.patch.object(Path, "chmod") as chmod:
                 ios.ekstrak(zpath, dst)
             chmod.assert_not_called()  # entri '..' tidak mengubah izin file di luar folder ekstrak
+
+    def test_terputus_tidak_ditelan_check_false(self):
+        with mock.patch.object(ios, "run", side_effect=common.Terputus("HP TERPUTUS dari adb")), \
+                self.assertRaises(common.Terputus) as ctx:
+            ios.IosDevice("U1").is_running("com.x")
+        self.assertEqual(str(ctx.exception), ios.PESAN_TERPUTUS_IOS)  # bukan pesan kabel USB Android
+        with mock.patch.object(ios, "mtime", return_value=0):
+            self.assertIsNone(ios.baris_crash_ips(Path("hilang.ips"), "com.x"))  # file dipindah saat dipindai
 
     def test_simctl_macet_tidak_dibaca_app_mati(self):
         dev = ios.IosDevice("U1")
@@ -204,6 +259,105 @@ class AuditIos(unittest.TestCase):
         self.assertIn("fb123, njsqc", ios.scheme_issues(p)[0]["evidence"])
         self.assertEqual(ios.ats_issues({}) + ios.scheme_issues({}), [])
 
+    def test_info_plist_tipe_aneh_tidak_traceback(self):
+        aneh = {"NSAppTransportSecurity": True, "CFBundleURLTypes": ["myscheme", {"CFBundleURLSchemes": ["ok"]},
+                                                                         {"CFBundleURLSchemes": "myapp"}]}
+        self.assertEqual(ios.ats_issues(aneh), [])
+        self.assertEqual(ios.scheme_issues(aneh)[0]["evidence"], "myapp, ok")  # string tunggal = satu scheme
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "X.app"
+            app.mkdir()
+            (app / "Info.plist").write_bytes(plistlib.dumps(["bukan", "dict"]))
+            with self.assertRaisesRegex(common.Gagal, "bukan dictionary"):
+                ios.baca_plist(app)
+            (app / "embedded.mobileprovision").write_bytes(b"x" + plistlib.dumps({"Entitlements": ["aneh"]}) + b"y")
+            self.assertEqual(ios.entitlement_issues(app), [])
+
+    def test_kill_gagal_tidak_dicatat_berhasil(self):
+        sesi = mock.Mock(pkg="id.x")
+        dev = mock.Mock(is_running=mock.Mock(return_value=True))
+        with mock.patch.object(ios, "aktif", return_value=(sesi, dev)), mock.patch.object(ios, "KILL_JEDA", 0), \
+                self.assertRaisesRegex(common.Gagal, "blocked"):
+            ios.cmd_kill(None)
+        dev.is_running.side_effect = [True, True, False, True]  # PID masih terdaftar sesaat setelah terminate
+        with mock.patch.object(ios, "aktif", return_value=(sesi, dev)), mock.patch.object(ios, "KILL_JEDA", 0), \
+                mock.patch.object(ios, "selesai_aksi"):
+            ios.cmd_kill(None)
+        dev.launch.assert_called_once()
+
+    def test_prefs_bukan_dict_dilewati(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pref = Path(tmp) / "Library" / "Preferences" / "id.x.plist"
+            pref.parent.mkdir(parents=True)
+            pref.write_bytes(plistlib.dumps(["bukan", "dict"]))
+            dev = mock.Mock(serial="U1", simctl=mock.Mock(return_value=tmp))
+            self.assertEqual(ios.storage_issues(mock.Mock(pkg="id.x"), dev), [])
+
+    def test_app_disimpan_di_folder_sesi_dan_gagal_tidak_merusak(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a = mock.Mock(lingkungan="staging", uji_ulang=False)
+            folder = Path(tmp) / "sesi"
+            with mock.patch.object(ios.device, "sesi_folder", return_value=folder), \
+                    mock.patch.object(ios.device, "tulis_sesi", side_effect=lambda _a, app, *_: app):
+                src = buat_app(Path(tmp) / "src1")
+                dipasang = ios.pasang_ke_sesi(a, src, {}, None, True)
+            self.assertEqual(dipasang, folder / "app" / src.name)  # path final yang dicatat di session.json
+            self.assertTrue((dipasang / "Info.plist").is_file())
+            (folder / "session.json").write_text("{}")  # sesi lanjutan: salinan lama dipertahankan bila gagal
+            (dipasang / "penanda-lama").write_text("x")
+            with mock.patch.object(ios.device, "sesi_folder", return_value=folder), \
+                    mock.patch.object(ios.device, "tulis_sesi", side_effect=common.Gagal("akun tidak ada")), \
+                    self.assertRaises(common.Gagal):
+                ios.pasang_ke_sesi(a, buat_app(Path(tmp) / "src2"), {}, None, True)
+            self.assertTrue((dipasang / "penanda-lama").is_file())
+            self.assertFalse((folder / "app-baru").exists())
+            baru = Path(tmp) / "sesi-baru"
+            with mock.patch.object(ios.device, "sesi_folder", return_value=baru), \
+                    mock.patch.object(ios.device, "tulis_sesi", side_effect=common.Gagal("akun tidak ada")), \
+                    self.assertRaises(common.Gagal):
+                ios.pasang_ke_sesi(a, buat_app(Path(tmp) / "src3"), {}, None, True)
+            self.assertFalse(baru.exists())  # sesi baru yang gagal tidak meninggalkan folder
+            asli_replace = ios.os.replace
+
+            def replace_terkunci(src, dst):
+                if Path(src).name == "app-baru":
+                    raise PermissionError("folder dipakai program lain")
+                asli_replace(src, dst)
+            with mock.patch.object(ios.device, "sesi_folder", return_value=folder), \
+                    mock.patch.object(ios.device, "tulis_sesi", side_effect=lambda _a, app, *_: app) as tulis, \
+                    mock.patch.object(ios.os, "replace", side_effect=replace_terkunci), \
+                    self.assertRaisesRegex(common.Gagal, "gagal menyimpan .app"):
+                ios.pasang_ke_sesi(a, buat_app(Path(tmp) / "src4"), {}, None, True)
+            tulis.assert_not_called()  # session.json tidak ditulis ke .app yang gagal dipasang
+            self.assertTrue((dipasang / "penanda-lama").is_file())  # salinan lama dikembalikan
+
+    def test_setup_install_dari_folder_sesi(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = buat_app(Path(tmp) / "src")
+            zpath = Path(tmp) / "Runner.zip"
+            with zipfile.ZipFile(zpath, "w") as z:
+                z.write(src / "Info.plist", "Payload/Runner.app/Info.plist")
+            sesi_dir = Path(tmp) / "sesi"
+            (sesi_dir / "shots").mkdir(parents=True)
+            dev = mock.Mock(serial="U1")
+            dev.crash_lines.return_value = []
+
+            def tulis(_a, app, info, _dev, _folder=None):
+                (sesi_dir / "session.json").write_text(json.dumps({**info, "apk": str(app), "model": "iPhone", "ios": "17"}))
+                return common.Sesi(sesi_dir)
+            a = mock.Mock(app=str(zpath), lingkungan="staging", uji_ulang=False)
+            env = {k: v for k, v in common.os.environ.items() if k not in ("ANDROID_SERIAL", "IOS_UDID")}
+            with mock.patch.dict(common.os.environ, env, clear=True), \
+                    mock.patch.object(ios, "pilih_simulator", return_value=("U1", "iPhone", "17")), \
+                    mock.patch.object(ios, "IosDevice", return_value=dev), \
+                    mock.patch.object(ios.device, "sesi_folder", return_value=sesi_dir), \
+                    mock.patch.object(ios.device, "tulis_sesi", side_effect=tulis), \
+                    mock.patch.object(ios.device, "cetak_akun_dan_lanjutan"), redirect_stdout(io.StringIO()):
+                ios.cmd_setup(a)
+            dipasang = Path(dev.simctl.call_args_list[0][0][2])
+            self.assertEqual(dipasang, sesi_dir / "app" / "Runner.app")
+            self.assertTrue((dipasang / "Info.plist").is_file())  # bukan path tmp yang sudah dihapus
+
     def test_get_task_allow_dan_secret(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = buat_app(tmp)
@@ -213,6 +367,15 @@ class AuditIos(unittest.TestCase):
             issues = ios.entitlement_issues(app) + ios.secret_app(app)
         self.assertEqual(issues[0]["severity"], "high")
         self.assertTrue(any("di dalam app iOS" in i["title"] for i in issues[1:]))
+
+    def test_file_tak_terbaca_dilewati(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = buat_app(tmp)
+            (app / "config.json").write_text('{"aws": "AKIAABCDEFGHIJKLMNOP"}')
+            with mock.patch.object(Path, "read_bytes", side_effect=PermissionError("ditolak")):
+                self.assertEqual(list(ios.isi_app(app)), [])  # bukan traceback
+                (app / "embedded.mobileprovision").write_text("x")
+                self.assertEqual(ios.entitlement_issues(app), [])
 
     def test_aksi_tidak_didukung_dan_ketik(self):
         a = ios.build_parser().parse_args(["network", "off"])
@@ -235,7 +398,7 @@ class SesiIos(unittest.TestCase):
             with mock.patch.object(ios, "aktif", return_value=(sesi, dev)), \
                     mock.patch.object(dev, "simctl", return_value="") as simctl, redirect_stdout(io.StringIO()):
                 ios.cmd_reset(None)
-            perintah = [c[0][:2] for c in simctl.call_args_list]
+            perintah = [c[0][:2] for c in simctl.call_args_list if c[0][0] != "spawn"]  # spawn = cek app berjalan
             self.assertEqual(perintah, [("privacy", "U1"), ("terminate", "U1")])
             self.assertEqual(sesi.data["izin_dicabut"], [])
 
@@ -244,6 +407,53 @@ class SesiIos(unittest.TestCase):
         self.assertEqual(report.label_hp(s), "iPhone 15 (Simulator), iOS 17.2")
         self.assertEqual(report.label_hp({"model": "Infinix", "android": "15"}), "Infinix, Android 15")
         self.assertIn("audit keamanan app iOS", report.masthead({**s, "app": "NJS"}))
+        dasar = {"app": "NJS QC", "versi": "1.0.7", "lingkungan": "staging", "mulai": "2026-12-16T09:00:00+07:00"}
+        self.assertEqual(report.nama_file({**dasar, "platform": "ios"}), "Laporan-Pengujian-NJS-QC-v1.0.7-iOS-Staging-2026-12-16")
+        self.assertNotEqual(report.nama_file(dasar), report.nama_file({**dasar, "platform": "ios"}))
+
+    def test_crash_tidak_ikut_penanda_cek_otomatis(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "session.json").write_text(json.dumps({"package": "id.x", "platform": "ios", "serial": "U1",
+                                                                "crash_clear": "01-01 00:00:00.000",
+                                                                "crash_sampai": "01-03 00:00:00.000"}))
+            sesi = common.Sesi(tmp)
+            pertama = "01-02 08:00:00.000 iOS crash id.x: EXC_BAD_ACCESS (a.ips)"  # sudah dilaporkan cek otomatis
+            dev = mock.Mock(crash_lines=mock.Mock(return_value=[pertama]))
+            with mock.patch.object(ios, "aktif", return_value=(sesi, dev)), redirect_stdout(io.StringIO()) as out:
+                ios.cli(["crash"])
+            self.assertIn("EXC_BAD_ACCESS", out.getvalue())
+
+    def test_reset_izin_membuka_lagi_app_yang_tertutup(self):
+        dev = ios.IosDevice("U1")
+        with mock.patch.object(dev, "is_running", side_effect=[True, False]), \
+                mock.patch.object(dev, "simctl") as simctl, mock.patch.object(dev, "launch") as launch:
+            dev.grant("id.x", [])
+        simctl.assert_called_once_with("privacy", "U1", "reset", "all", "id.x")
+        launch.assert_called_once_with("id.x")
+        with mock.patch.object(dev, "is_running", return_value=False), mock.patch.object(dev, "simctl"), \
+                mock.patch.object(dev, "launch") as launch:
+            dev.grant("id.x", [])  # app memang tidak berjalan: tidak dibuka
+        launch.assert_not_called()
+
+    def test_crash_clear_menggeser_penanda(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "session.json").write_text(json.dumps({"package": "id.x", "serial": "U1", "platform": "ios",
+                                                                "crash_sampai": "01-01 00:00:00.000", "crash_sidik": ["x"]}))
+            sesi = common.Sesi(tmp)
+            (Path(tmp) / common.CRASH_FILE).write_text("crash lama")
+            lama = "01-02 08:00:00.000 iOS crash id.x: EXC_CRASH SIGABRT (a.ips)"
+            dev = mock.Mock(crash_lines=mock.Mock(return_value=[lama]))
+            with mock.patch.object(ios, "aktif", return_value=(sesi, dev)), redirect_stdout(io.StringIO()) as out:
+                ios.cli(["crash", "--clear"])
+            self.assertIn("EXC_CRASH", out.getvalue())  # sebelum clear masih tampil
+            self.assertNotEqual(sesi.data["crash_sampai"], "01-01 00:00:00.000")
+            self.assertNotIn("crash_sidik", sesi.data)
+            self.assertFalse((Path(tmp) / common.CRASH_FILE).exists())
+            self.assertEqual(sesi.data["crash_clear"], sesi.data["crash_sampai"])
+            sesi.data["crash_clear"] = "06-01 00:00:00.000"  # sesudah clear: crash lama tidak tampil lagi
+            with mock.patch.object(ios, "aktif", return_value=(sesi, dev)), redirect_stdout(io.StringIO()) as out:
+                ios.cli(["crash"])
+            self.assertNotIn("EXC_CRASH", out.getvalue())
 
 
 if __name__ == "__main__":

@@ -474,10 +474,45 @@ class KetikNonAscii(unittest.TestCase):
 class LayarDanReset(unittest.TestCase):
     def test_dump_ui_dihentikan_setelah_batas_waktu(self):
         dev = mock.Mock()
-        dev.shell.side_effect = [common.Gagal("perintah terlalu lama"), ""]
-        self.assertIsNone(device.dump_ui(dev))
+        dev.shell.side_effect = [common.TimeoutGagal("perintah terlalu lama"), ""]
+        with mock.patch.dict(os.environ, {}, clear=True):  # env dev APK_EDGE_DUMP_DETIK tidak memengaruhi test
+            self.assertIsNone(device.dump_ui(dev))
         self.assertEqual(dev.shell.call_args_list[0][1]["timeout"], device.DUMP_TIMEOUT)
-        self.assertIn("pkill -f '[u]iautomator dump'", dev.shell.call_args_list[1][0][0])  # tidak bertabrakan dengan dump berikutnya
+        self.assertIn("pkill -x uiautomator", dev.shell.call_args_list[1][0][0])  # tidak bertabrakan dengan dump berikutnya
+        dev.shell.side_effect = [common.TimeoutGagal("dump"), common.TimeoutGagal("pkill")]  # HP sangat lambat
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertIsNone(device.dump_ui(dev))  # tetap screenshot saja, bukan GAGAL
+
+    def test_pointer_platform_lain(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ios_dir, android_dir = Path(tmp) / "ios", Path(tmp) / "android"
+            for d, data in ((ios_dir, {"platform": common.PLATFORM_IOS}), (android_dir, {})):
+                d.mkdir()
+                (d / "session.json").write_text(json.dumps(data))
+            pointer = Path(tmp) / ".sesi-aktif"
+            pointer.write_text(str(ios_dir))
+            out = io.StringIO()
+            with mock.patch.object(device, "pointer_path", return_value=pointer), \
+                    mock.patch.dict(os.environ, {}, clear=True), redirect_stdout(out):
+                device.cek_pointer(android_dir, None)  # sesi iOS tidak berjalan: cukup disebut
+                self.assertIn("sesi aktif iOS", out.getvalue())
+                device.cek_pointer(ios_dir, common.PLATFORM_IOS)  # sesi yang sama: diam
+                (ios_dir / "progress.json").write_text(json.dumps({"edge-input": {"mulai": 1}}))
+                with self.assertRaisesRegex(common.Gagal, "masih berjalan"):
+                    device.cek_pointer(android_dir, None)  # sesi iOS berjalan di terminal lain: ditolak
+            with mock.patch.object(device, "pointer_path", return_value=pointer), \
+                    mock.patch.dict(os.environ, {"ANDROID_SERIAL": "R58"}, clear=True), redirect_stdout(io.StringIO()):
+                device.cek_pointer(android_dir, None)  # pointer terpisah per device: boleh
+
+    def test_batas_dump_dari_env(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(device.batas_dump(), device.DUMP_TIMEOUT)
+        with mock.patch.dict(os.environ, {device.ENV_DUMP: "20"}):
+            self.assertEqual(device.batas_dump(), 20)
+            self.assertIn("20 detik", device.tanpa_elemen())
+        for salah in ("abc", "0"):
+            with mock.patch.dict(os.environ, {device.ENV_DUMP: salah}), self.assertRaises(common.Gagal):
+                device.batas_dump()
 
     def test_dump_ui_layar_biasa_dan_hp_terputus(self):
         dev = mock.Mock()

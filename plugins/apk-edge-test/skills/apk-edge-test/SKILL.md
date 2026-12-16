@@ -44,7 +44,7 @@ Skrip: `${CLAUDE_PLUGIN_ROOT}/scripts/` (dev checkout: dua tingkat di atas file 
    7. Output skrip berisi `APP TIDAK BERJALAN` setelah aksi biasa → temuan high, lalu `device.py buka`.
    8. Muncul `BATAS WAKTU` atau ±40 aksi → tutup: `S/record.py selesai <kategori> "<ringkasan 1-3 kalimat>"` (HP direset).
 3. **Audit keamanan.** Setelah kategori selesai (app masih terpasang, sudah login bila ada akun): `S/security_audit.py` → `audit.json`.
-4. **Laporan.** Dulu `S/record.py kesimpulan "<1-2 kalimat terpenting, mis. masalah tinggi dari audit>" --alasan "<kenapa case tidak bisa diuji, mis. butuh QR fisik>" [--catatan "<catatan kaki, mis. kategori yang berhenti lebih awal>"]`: kalimat pembuka laporan menjadi "X dari N test case bermasalah, dan Y lagi tidak bisa diuji karena <alasan>. <kesimpulan>". Lalu `S/report.py` → `./hasil/Laporan-Pengujian-<App>-v<versi>-<Staging|Production>-<tanggal>.pdf` + `.html`. Beri user path PDF, jumlah temuan per tingkat, dan 3 temuan terpenting.
+4. **Laporan.** Dulu `S/record.py kesimpulan "<1-2 kalimat terpenting, mis. masalah tinggi dari audit>" --alasan "<kenapa case tidak bisa diuji, mis. butuh QR fisik>" [--catatan "<catatan kaki, mis. kategori yang berhenti lebih awal>"]`: kalimat pembuka laporan menjadi "X dari N test case bermasalah, dan Y lagi tidak bisa diuji karena <alasan>. <kesimpulan>". Lalu `S/report.py` → `./hasil/Laporan-Pengujian-<App>-v<versi>[-iOS]-<Staging|Production>-<tanggal>.pdf` + `.html`. Beri user path PDF, jumlah temuan per tingkat, dan 3 temuan terpenting.
 5. **Akhir.** `S/device.py reset` (setelan HP kembali seperti sebelum sesi pertama di HP ini; izin yang dicabut `deny-permissions` diberikan lagi; app ditutup agar kamera/flash tidak menyala terus). Juga wajib saat user menghentikan sesi. Jangan uninstall app tanpa izin user.
 
 ## Uji ulang (build perbaikan)
@@ -67,13 +67,13 @@ Input `.app`/`.zip` berisi `.app` = app iOS. Hanya iOS Simulator di macOS + Xcod
 - Tidak bisa di Simulator (skrip menjawab `GAGAL` atau tidak tersedia; catat case `blocked`): `network` (Simulator memakai jaringan Mac), `monkey`, `rotate`, `tap-rekam`, scan QR (Simulator tanpa kamera), `ketik` emoji/non-ASCII.
 - Crash terdeteksi dari laporan crash Simulator (`~/Library/Logs/DiagnosticReports/*.ips`) dengan peringatan `CRASH TERDETEKSI` yang sama. Error Flutter yang tidak mematikan app (Unhandled Exception) tidak terdeteksi otomatis: perhatikan layar.
 - `SIMULATOR TERPUTUS` = Simulator ditutup: minta user membukanya lagi, lalu `record.py lanjut <kategori>`.
-- `reset` di akhir sesi mengembalikan izin dan menutup app.
+- `reset` di akhir sesi mengembalikan izin dan menutup app. Sesi, laporan (`-iOS` di nama file), dan pembanding sesi sebelumnya terpisah dari Android walau bundle id sama.
 
 ## Perintah
 
 | Perintah | Fungsi |
 |---|---|
-| `device.py layar [nama]` | screenshot + daftar elemen `#n Class text=.. (x,y) clickable`. Di layar kamera/scan QR daftar elemen tidak tersedia (dump dihentikan setelah 8 detik): baca screenshot, pakai `tap x y` |
+| `device.py layar [nama]` | screenshot + daftar elemen `#n Class text=.. (x,y) clickable`. Di layar kamera/scan QR atau carousel/animasi daftar elemen tidak tersedia (dump dihentikan setelah 8 detik): baca screenshot, pakai `tap x y`. Layar diam juga begitu (HP lambat) → minta user set env `APK_EDGE_DUMP_DETIK=20` |
 | `device.py tap n` / `tap x y` | tap elemen nomor n dari `layar` terakhir (tulis `tap 3`, bukan `tap #3`: `#` tanpa kutip dibaca shell sebagai komentar) / koordinat |
 | `device.py tap-rekam n` / `tap-rekam x y [--detik 4] [--nama login-300]` | tap lalu screenshot beruntun tanpa daftar elemen; hanya frame yang berubah disimpan ke `shots/`. Pakai bila aksi memunculkan dialog/toast/snackbar yang hilang sendiri dalam 1-2 detik (mis. error login, info offline); `layar` (3-4 detik) sering melewatkannya. Jadikan bukti: `record.py temuan ... --shot <path frame>` |
 | `device.py ketik "<teks>"` / `ketik --akun email\|password` | ketik ke field fokus (tap field dulu). Teks diawali `-`: `ketik -- "-12"` |

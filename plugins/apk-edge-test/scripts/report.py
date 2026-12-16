@@ -1,6 +1,6 @@
 """Laporan sesi apk-edge-test: findings.jsonl + cases.jsonl + audit.json -> HTML -> PDF.
 
-  report.py [--sesi <folder>]    tulis ./hasil/Laporan-Pengujian-<App>-v<versi>-<Staging|Production>-<tanggal>.html dan .pdf
+  report.py [--sesi <folder>]    tulis ./hasil/Laporan-Pengujian-<App>-v<versi>[-iOS]-<Staging|Production>-<tanggal>.html dan .pdf
 
 Isi: kesimpulan, matriks hasil test case per kategori, temuan (T = app di HP, S = audit APK) urut tingkat,
 lalu semua test case per kategori. Sesi --uji-ulang: Laporan-Uji-Ulang-..., bagian "Dibanding pengujian sebelumnya"
@@ -54,7 +54,7 @@ CSS = (Path(__file__).parent / "report.css").read_text("utf-8")
 FONT = ('<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
         '<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..800&display=swap" rel="stylesheet">')
 WADAH_APK, WADAH_IOS = "APK", "app iOS"  # sebutan file yang diaudit per platform
-LEDE_TEMUAN = ("diurutkan dari yang paling berat. T adalah temuan saat memakai app di HP. S adalah temuan dari audit keamanan {wadah}. "
+LEDE_TEMUAN = ("diurutkan dari yang paling berat. T adalah temuan saat memakai app di perangkat uji. S adalah temuan dari audit keamanan {wadah}. "
                "Temuan berstatus perlu verifikasi harus dicek orang dulu sebelum jadi tiket.")
 LEDE_KATEGORI = ("Setiap kategori berisi ringkasan dari agen AI, lalu semua kasus yang dicoba, termasuk yang aman. "
                  "Baris merah adalah kasus bermasalah.")
@@ -64,7 +64,7 @@ LEDE_REGRESI = ("Temuan dicocokkan otomatis per kategori dari judul dan layar, t
                 "Sudah diperbaiki berarti kategorinya diuji ulang dan kasus serupa kini aman.")
 LEDE_UJI_ULANG = ("Tiap temuan sesi sebelumnya diuji ulang dengan langkah yang sama. Tidak bisa diuji ulang berarti "
                   "langkahnya tidak bisa dijalankan atau belum dicoba. Temuan audit dicocokkan dari judulnya.")
-FOOT = "Temuan edge case dicatat agen AI saat memakai aplikasi di HP uji. Temuan keamanan terdeteksi otomatis dari file app (APK/app iOS) dan perangkat uji."
+FOOT = "Temuan edge case dicatat agen AI saat memakai aplikasi di perangkat uji. Temuan keamanan terdeteksi otomatis dari file app (APK/app iOS) dan perangkat uji."
 
 
 def waktu_wib(iso):
@@ -168,6 +168,11 @@ def wadah(s):
     return WADAH_IOS if ios(s) else WADAH_APK
 
 
+def sebutan_perangkat(s):
+    """Label baris perangkat di meta laporan: HP Android atau Simulator iOS."""
+    return "Simulator uji" if ios(s) else "HP uji"
+
+
 def label_hp(s, pemisah=", "):
     """'Infinix X6728, Android 15' atau 'iPhone 15 (Simulator), iOS 17.2' (pemisah model dan sistem operasi)."""
     os_ = f"iOS {s.get('ios', '-')}" if ios(s) else f"Android {s.get('android', '-')}"
@@ -235,7 +240,8 @@ def meta(s, progress, items):
     sev = {k: sum(1 for f in items if f["sev"] == k) for k, _ in SEVERITY}
     temuan = ", ".join(f"{n} {lbl.lower()}" for (k, lbl), n in zip(SEVERITY, sev.values()) if n) or "Tidak ada"
     selesai = sum(1 for p in progress.values() if p.get("selesai"))
-    rows = [("Package", s["package"]), (f"File {wadah(s)}", Path(s["apk"]).name), ("HP uji", label_hp(s)), ("Mulai", tgl_jam(waktu_wib(s.get("mulai")))),
+    rows = [("Package", s["package"]), (f"File {wadah(s)}", Path(s["apk"]).name), (sebutan_perangkat(s), label_hp(s)),
+            ("Mulai", tgl_jam(waktu_wib(s.get("mulai")))),
             ("Kategori", f"{selesai} selesai dari {len(progress)}"),
             ("Durasi aktif", f"{sum(p.get('menit', 0) for p in progress.values()):.0f} menit"),
             ("Temuan", temuan), ("Laporan dibuat", tgl_jam(now_wib()))]
@@ -459,7 +465,8 @@ def nama_file(s):
     env = {"staging": "-Staging", "production": "-Production"}.get(s.get("lingkungan"), "")  # staging & production sehari tidak saling timpa
     tgl_mulai = (s.get("mulai") or now_wib().isoformat())[:ISO_DATE_LEN]
     jenis = "Uji-Ulang" if uji_ulang(s) else "Pengujian"  # uji ulang sehari dengan uji penuh tidak saling timpa
-    return f"Laporan-{jenis}-{app}{versi}{env}-{tgl_mulai}"
+    plat = "-iOS" if ios(s) else ""  # app Flutter: laporan iOS tidak menimpa laporan Android yang sama
+    return f"Laporan-{jenis}-{app}{versi}{plat}{env}-{tgl_mulai}"
 
 
 def cli(argv):

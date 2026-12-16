@@ -46,7 +46,7 @@ def normal_hp(sesi):
     """Jaringan nyala, potret, dan izin yang dicabut deny-permissions diberikan lagi."""
     dev = sesi.device()
     dev.reset_state()
-    sesi.data.pop("layar_wh", None)  # rotasi kembali potret: swipe menunggu `device.py layar` berikutnya
+    sesi.data.pop("layar_wh", None)  # rotasi kembali potret: swipe menunggu `layar` berikutnya
     sesi.save()
     sesi.grant_back(dev)
 
@@ -155,7 +155,7 @@ def cek_shot(sesi, shot):
     path = Path(shot).resolve()
     shots = (sesi.dir / "shots").resolve()
     if shots not in path.parents or not path.is_file() or not is_png(path):
-        raise Gagal(f"--shot harus file PNG hasil `device.py layar` di {shots}")
+        raise Gagal(f"--shot harus file PNG hasil `layar` (device.py/ios.py) di {shots}")
     return path
 
 
@@ -173,7 +173,7 @@ def potongan_logcat(sesi):
     path = sesi.dir / CRASH_FILE
     if path.exists():
         return path.read_text("utf-8")
-    lines = sesi.device().crash_lines(sesi.pkg)[-CRASH_MAKS_BARIS:]
+    lines = sesi.crash_sejak_clear(sesi.device())[-CRASH_MAKS_BARIS:]  # iOS: crash sebelum sesi tidak ikut
     if not lines:
         raise Gagal("--logcat: tidak ada baris crash/ANR/error Flutter di logcat HP")
     return sesi.mask(samarkan_rahasia("\n".join(lines)))

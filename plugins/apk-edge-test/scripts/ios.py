@@ -22,6 +22,7 @@ import plistlib
 import re
 import shutil
 import sys
+import tempfile
 import time
 import zipfile
 from xml.parsers.expat import ExpatError
@@ -30,12 +31,11 @@ from pathlib import Path
 import destruct
 import device
 import security_audit as audit
-from common import (CRASH_FILE, CRASH_MAKS_BARIS, PLATFORM_IOS, PNG_MAGIC, RE_NAMA_APP, SESI_DIR, Gagal, Sesi, Terputus,
-                    TimeoutGagal, main, now_wib, run, slug)
+from common import (CRASH_FILE, CRASH_MAKS_BARIS, PESAN_SESI_IOS, PLATFORM_IOS, PNG_MAGIC, RE_NAMA_APP, Gagal, Sesi,
+                    Terputus, TimeoutGagal, cek_env_platform, main, now_wib, run, slug)
 
 SIMCTL = ("xcrun", "simctl")
 ENV_UDID = "IOS_UDID"
-APP_DIR = SESI_DIR.parent / "ios-app"  # .app hasil ekstrak .zip/.ipa
 DIAG_DIR = Path.home() / "Library" / "Logs" / "DiagnosticReports"  # laporan crash app Simulator (.ips)
 DIAG_DETIK = 24 * 60 * 60  # laporan crash yang dibaca: diubah dalam 1 hari terakhir
 RE_TERPUTUS_IOS = re.compile(r"Invalid device|current state: Shutdown|No devices are booted")
@@ -49,6 +49,8 @@ APP_MAKS = 4 << 30  # ukuran total isi .zip/.ipa yang mau diekstrak (zip bomb)
 MODE_SHIFT, BIT_EXEC = 16, 0o111  # izin file Unix di ZipInfo.external_attr
 MIKRO_PER_MILI = 1000
 UDID = "<udid>"  # penanda posisi --udid di argumen tool UI
+KILL_CEK, KILL_JEDA = 10, 0.5  # cek app benar-benar mati setelah terminate: maks ±5 detik
+SIM_DEVICES = "CoreSimulator/Devices/"  # path proses di laporan .ips Simulator memuat .../Devices/<UDID>/...
 RE_PLIST_XML = re.compile(rb"<\?xml.*?</plist>", re.S)  # plist di dalam embedded.mobileprovision (CMS)
 FRAME_KEYS = ("x", "y", "width", "height")
 ROOT = "Application"  # node seluruh layar di describe-ui/describe-all
@@ -62,8 +64,9 @@ SWIPE_DETIK = 0.3
 TIMEOUT_INSTALL = 600
 SIM_BUILD = "iPhoneSimulator"
 WADAH = "app iOS"  # sebutan file yang diaudit di judul temuan
-LANGKAH_PREFS = ["Login di app", "xcrun simctl get_app_container booted <bundle> data",
-                 "plutil -p <container>/Library/Preferences/<bundle>.plist"]
+PENYIMPANAN_IOS = {"tempat": "NSUserDefaults", "aman": "Keychain (flutter_secure_storage di iOS)",
+                   "langkah": ["Login di app", "xcrun simctl get_app_container booted <bundle> data",
+                               "plutil -p <container>/Library/Preferences/<bundle>.plist"]}
 UI_CMD = {  # argumen tiap aksi UI per tool; tanpa UDID, `--udid <udid>` ditambahkan di akhir
     "axe": {"tap": lambda x, y: ["tap", "-x", x, "-y", y], "text": lambda t: ["type", "--udid", UDID, "--", t],
             "swipe": lambda x1, y1, x2, y2: ["swipe", "--start-x", x1, "--start-y", y1, "--end-x", x2, "--end-y", y2,
@@ -102,9 +105,12 @@ def simulator_menyala(out):
 def pilih_simulator():
     rows = simulator_menyala(run([*SIMCTL, "list", "devices", "booted", "--json"]).decode("utf-8", "replace"))
     want = os.environ.get(ENV_UDID)
-    rows = [r for r in rows if not want or r[0] == want]
-    if len(rows) == 1:
-        return rows[0]
+    pilih = [r for r in rows if not want or r[0] == want]
+    if len(pilih) == 1:
+        return pilih[0]
+    if want and rows:
+        raise Gagal(f"Simulator {ENV_UDID}={want} tidak menyala (yang menyala: {', '.join(r[1] for r in rows)}). "
+                    f"Boot Simulator itu atau ubah {ENV_UDID}.")
     if rows:
         raise Gagal(f"lebih dari satu Simulator menyala ({', '.join(r[1] for r in rows)}). Set env {ENV_UDID}.")
     raise Gagal("tidak ada Simulator yang menyala. Buka dulu: open -a Simulator (pilih iPhone di menu File > Open Simulator).")
@@ -123,6 +129,8 @@ class IosDevice:
             return run([*SIMCTL, *map(str, args)], timeout=timeout).decode("utf-8", "replace")
         except TimeoutGagal:
             raise
+        except Terputus:  # stderr mirip pesan adb: tetap pesan Simulator, bukan "colok ulang kabel USB"
+            raise Terputus(PESAN_TERPUTUS_IOS) from None
         except Gagal as e:
             if RE_TERPUTUS_IOS.search(str(e)):
                 raise Terputus(PESAN_TERPUTUS_IOS) from None
@@ -131,21 +139,30 @@ class IosDevice:
             return ""
 
     def ui(self, aksi, *args):
-        """Jalankan aksi AXe/idb. Pesan gagal tanpa argumen (teks `ketik` bisa berisi password)."""
+        """Jalankan aksi AXe/idb. Pesan gagal tanpa argumen; untuk `text` stderr tool juga tidak ditampilkan
+        (teks yang diketik bisa password)."""
         tool = ui_tool()
         argv = [str(v) for v in UI_CMD[tool][aksi](*args)]
-        argv = [self.serial if v == UDID else v for v in argv] if UDID in argv else argv + ["--udid", self.serial]
+        if UDID in argv:  # hanya penanda pertama (posisi --udid); teks `ketik "<udid>"` sesudahnya tidak diganti
+            argv[argv.index(UDID)] = self.serial
+        else:
+            argv += ["--udid", self.serial]
         try:
             return run([tool, *argv]).decode("utf-8", "replace")
+        except Terputus:
+            raise Terputus(PESAN_TERPUTUS_IOS) from None
         except Gagal as e:
             detail = str(e).split(": ", 1)[-1]
             if RE_TERPUTUS_IOS.search(detail):
                 raise Terputus(PESAN_TERPUTUS_IOS) from None
+            if aksi == "text":  # stderr bisa mengulang teks (password) terpotong/ter-escape: tidak ditampilkan
+                raise Gagal(f"{tool} {aksi} gagal (pesan tool disembunyikan karena bisa memuat teks yang diketik). "
+                            "Tap field teks dulu lalu ulangi; bila tetap gagal, catat case ini blocked") from None
             raise Gagal(f"{tool} {aksi} gagal: {detail}") from None
 
     def shell(self, *_args, **_kw):
         """Penjaga: perintah Android (device.py, destruct.py, security_audit.py) dipanggil di sesi iOS."""
-        raise Gagal("sesi aktif adalah iOS: pakai ios.py (bukan device.py/destruct.py/security_audit.py)")
+        raise Gagal(PESAN_SESI_IOS)
 
     run = shell
 
@@ -161,8 +178,13 @@ class IosDevice:
         return bool(self.simctl("get_app_container", self.serial, pkg, check=False).strip())
 
     def grant(self, pkg, _perms):
-        """Izin yang dicabut `deny-permissions` dikembalikan ke 'belum ditanya' (app bertanya lagi)."""
+        """Izin yang dicabut `deny-permissions` dikembalikan ke 'belum ditanya' (app bertanya lagi). simctl privacy
+        bisa menutup app; app yang tadinya berjalan dibuka lagi (Android `pm grant` tidak menutup app), supaya aksi
+        berikutnya tidak dibaca APP TIDAK BERJALAN."""
+        berjalan = self.is_running(pkg)
         self.simctl("privacy", self.serial, "reset", "all", pkg)
+        if berjalan and not self.is_running(pkg):
+            self.launch(pkg)
 
     def reset_state(self):
         """Simulator: jaringan dan rotasi tidak diubah skrip, tidak ada yang dinormalkan."""
@@ -182,7 +204,7 @@ class IosDevice:
     def crash_lines(self, pkg):
         batas = time.time() - DIAG_DETIK
         files = sorted((m, p) for p, m in ((p, mtime(p)) for p in DIAG_DIR.glob("*.ips")) if m > batas)
-        return [l for l in (baris_crash_ips(p, pkg) for _, p in files) if l]
+        return [l for l in (baris_crash_ips(p, pkg, self.serial) for _, p in files) if l]
 
     def launch(self, pkg):
         self.simctl("launch", self.serial, pkg)
@@ -216,9 +238,12 @@ def header_ips(f):
     return meta if isinstance(meta, dict) else {}
 
 
-def baris_crash_ips(path, pkg):
+def baris_crash_ips(path, pkg, udid=""):
     """Satu baris ringkas dari laporan crash .ips milik pkg, atau None. Header (baris pertama) dibaca dulu: isi
     laporan app lain atau laporan non-crash tidak dibaca."""
+    waktu = mtime(path)  # sekali, sebelum dibaca: file dipindah ReportCrash di tengah jalan tidak jadi stempel 01-01
+    if not waktu:
+        return None
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             meta = header_ips(f)
@@ -227,12 +252,15 @@ def baris_crash_ips(path, pkg):
             body = f.read()
     except OSError:
         return None
+    path_proses = body.replace("\\/", "/")  # JSON .ips menulis path dengan slash ter-escape (\/)
+    if udid and SIM_DEVICES in path_proses and udid not in path_proses:  # crash Simulator lain / Xcode, bundle id sama
+        return None
     try:
         exc = json.loads(body).get("exception") or {}
     except (ValueError, AttributeError):
         exc = {}
     jenis = f"{exc.get('type', '-')} {exc.get('signal', '')}".strip()
-    return f"{stempel(datetime.datetime.fromtimestamp(mtime(path)))} iOS crash {pkg}: {jenis} ({path.name})"
+    return f"{stempel(datetime.datetime.fromtimestamp(waktu))} iOS crash {pkg}: {jenis} ({path.name})"
 
 
 # ---------- daftar elemen ----------
@@ -293,9 +321,13 @@ def elemen(node, n):
 
 
 def ukuran_layar(nodes):
-    """[lebar, tinggi] dalam point dari node Application; None bila tidak ada."""
+    """[lebar, tinggi] dalam point dari node Application; tanpa node itu (versi AXe/idb lain) dari tepi kanan-bawah
+    terjauh semua frame; None bila tidak ada frame sama sekali."""
     root = next((bingkai(n.get("frame")) for n in nodes if n.get("type") == ROOT), None)
-    return [int(v) for v in root[2:]] if root else None
+    if root:
+        return [int(v) for v in root[2:]]
+    tepi = [(x + w, y + h) for x, y, w, h in filter(None, (bingkai(n.get("frame")) for n in nodes))]
+    return [int(max(t[0] for t in tepi)), int(max(t[1] for t in tepi))] if tepi else None
 
 
 def parse_ui(out):
@@ -310,20 +342,61 @@ def parse_ui(out):
 
 # ---------- app ----------
 
-def siapkan_app(path):
-    """Folder .app siap dipasang: .app langsung, atau .zip/.ipa diekstrak ke ~/.apk-edge-test/ios-app/."""
+def siapkan_app(path, tmp):
+    """Folder .app siap dipasang: .app langsung, atau .zip/.ipa diekstrak ke folder sementara `tmp`."""
     path = Path(path).resolve()
     if path.suffix == ".app" and path.is_dir():
         return path
     if not path.is_file() or not zipfile.is_zipfile(path):
         raise Gagal(f"bukan .app, .zip, atau .ipa: {path}")
-    dst = APP_DIR / slug(path.stem)
-    shutil.rmtree(dst, ignore_errors=True)
+    dst = Path(tmp) / "ekstrak"  # subfolder: ekstrak gagal menghapus dst tanpa mengganggu cleanup TemporaryDirectory
     ekstrak(path, dst)
-    apps = sorted((p for p in dst.rglob("*.app") if (p / "Info.plist").is_file()), key=lambda p: (len(p.parts), str(p)))
+    apps = sorted((p for p in dst.rglob("*.app") if (p / "Info.plist").is_file()),
+                  key=lambda p: (len(p.parts), str(p)))
     if not apps:
         raise Gagal(f"tidak ada .app di dalam {path.name}")
     return apps[0]
+
+
+def pasang_ke_sesi(a, app, info, dev, hasil_ekstrak):
+    """tulis_sesi; .app hasil ekstrak disimpan di <folder sesi>/app/ (satu salinan per sesi: Runner.zip build lain
+    tidak menimpanya, ikut terhapus bersama folder sesinya). .app ditukar dulu (salinan lama disimpan di app-lama),
+    lalu tulis_sesi; bila salah satu gagal, salinan lama dikembalikan dan folder sesi baru dihapus, jadi session.json
+    tidak pernah menunjuk .app yang tidak ada."""
+    if not hasil_ekstrak:  # .app milik user dipakai langsung
+        return device.tulis_sesi(a, app, info, dev)
+    folder = device.sesi_folder(info, a.lingkungan, a.uji_ulang)
+    baru, siap, dst = not (folder / "session.json").exists(), folder / "app-baru", folder / "app"
+    shutil.rmtree(siap, ignore_errors=True)
+    lama = folder / "app-lama"
+    try:
+        siap.mkdir(parents=True)
+        shutil.move(str(app), str(siap / app.name))  # dari tmp: harus pindah sebelum TemporaryDirectory dihapus
+        tukar_app(siap, dst, lama)
+        sesi = device.tulis_sesi(a, dst / app.name, info, dev, folder)
+    except (Gagal, OSError) as e:
+        kembalikan_app(dst, lama)
+        shutil.rmtree(folder if baru else siap, ignore_errors=True)
+        if isinstance(e, Gagal):
+            raise
+        raise Gagal(f"gagal menyimpan .app ke {dst}: {e}. Tutup program yang memakai folder itu lalu ulangi setup.") from None
+    shutil.rmtree(lama, ignore_errors=True)
+    return sesi
+
+
+def tukar_app(siap, dst, lama):
+    """Salinan lama disingkirkan utuh ke `lama` (bukan dihapus sebagian), lalu salinan baru dipasang."""
+    shutil.rmtree(lama, ignore_errors=True)
+    if dst.exists():
+        os.replace(dst, lama)
+    os.replace(siap, dst)
+
+
+def kembalikan_app(dst, lama):
+    """Batalkan tukar_app: salinan baru dibuang, salinan lama (bila ada) dipasang lagi."""
+    if lama.exists():
+        shutil.rmtree(dst, ignore_errors=True)
+        os.replace(lama, dst)
 
 
 def ekstrak(path, dst):
@@ -348,27 +421,31 @@ def ekstrak(path, dst):
 def baca_plist(app):
     try:
         with open(Path(app) / "Info.plist", "rb") as f:
-            return plistlib.load(f)
+            p = plistlib.load(f)
     except PLIST_ERRORS as e:
         raise Gagal(f"Info.plist tidak terbaca di {app}: {e}") from None
+    if not isinstance(p, dict):
+        raise Gagal(f"Info.plist di {app} bukan dictionary; bukan bundle app yang wajar")
+    return p
 
 
 def app_info(app, simulator=True):
     """package (bundle id), nama, versi dari Info.plist; build iPhone fisik ditolak untuk Simulator."""
     p = baca_plist(app)
     pkg = p.get("CFBundleIdentifier", "")
-    if not RE_NAMA_APP.fullmatch(pkg):
+    if not isinstance(pkg, str) or not RE_NAMA_APP.fullmatch(pkg):
         raise Gagal(f"bundle id tidak wajar: {pkg!r}")
     if simulator and SIM_BUILD not in (p.get("CFBundleSupportedPlatforms") or [SIM_BUILD]):
         raise Gagal("ini build iPhone fisik (.ipa), tidak bisa dipasang di Simulator. Minta build Simulator, mis. "
                     "`flutter build ios --simulator` (build/ios/iphonesimulator/Runner.app), lalu zip folder .app-nya.")
     return {"package": pkg, "activity": "", "app": p.get("CFBundleDisplayName") or p.get("CFBundleName") or pkg,
-            "versi": p.get("CFBundleShortVersionString", ""), "platform": PLATFORM_IOS}
+            "versi": str(p.get("CFBundleShortVersionString", "")), "platform": PLATFORM_IOS}
 
 
 # ---------- perintah ----------
 
 def aktif():
+    cek_env_platform(ios=True)
     sesi = Sesi.aktif()
     if sesi.data.get("platform") != PLATFORM_IOS:
         raise Gagal("sesi aktif bukan iOS; untuk Android pakai device.py/destruct.py")
@@ -381,20 +458,27 @@ def selesai_aksi(sesi, dev, label):
 
 
 def cmd_setup(a):
-    app = siapkan_app(a.app)
-    info = app_info(app)
+    cek_env_platform(ios=True)  # sebelum apa pun diekstrak/ditulis
     dev = IosDevice(pilih_simulator()[0])
-    sesi = device.tulis_sesi(a, app, info, dev)
-    sesi.data["crash_sampai"] = stempel(datetime.datetime.now())  # laporan crash lama app ini tidak ikut
+    with tempfile.TemporaryDirectory(prefix="apk-edge-ios-") as tmp:
+        app = siapkan_app(a.app, tmp)
+        info = app_info(app)
+        sesi = pasang_ke_sesi(a, app, info, dev, Path(tmp) in app.parents)
+    sesi.data["crash_sampai"] = sesi.data["crash_clear"] = stempel(datetime.datetime.now())  # crash lama tidak ikut
     for key in ("crash_sidik", "layar_wh"):  # sesi lanjutan: Simulator bisa beda ukuran, crash lama tidak dipakai
         sesi.data.pop(key, None)
     sesi.save()
     (sesi.dir / CRASH_FILE).unlink(missing_ok=True)
     sesi.jeda(sesi.aktivitas_terakhir())  # sesi dilanjutkan: kategori berjalan dijeda sejak aksi terakhir
+    app = Path(sesi.data["apk"])  # .app hasil ekstrak sudah dipindah ke folder sesi
     sesi.log(f"setup {app.name} ({a.lingkungan}) di {sesi.data['model']} ({dev.serial})")
-    dev.simctl("install", dev.serial, str(app), timeout=TIMEOUT_INSTALL)
-    dev.terminate(sesi.pkg)
-    dev.launch(sesi.pkg)
+    try:
+        dev.simctl("install", dev.serial, str(app), timeout=TIMEOUT_INSTALL)
+        dev.terminate(sesi.pkg)
+        dev.launch(sesi.pkg)
+    except Gagal as e:
+        raise Gagal(f"{e}\nApp belum terpasang/terbuka di Simulator: perbaiki build (arsitektur Simulator, versi iOS "
+                    "minimum), lalu ulangi setup. Jangan lanjut menguji sesi ini.") from None
     dev.screenshot(sesi.shot_path("000-buka"))
     print(f"Sesi: {sesi.dir}\nApp: {info['app']} ({sesi.pkg})\nSimulator: {sesi.data['model']} iOS {sesi.data['ios']}\n"
           f"Screenshot: {sesi.shot_path('000-buka')}\n{sesi.alive_note(dev)}")
@@ -408,7 +492,9 @@ def cmd_layar(a):
     els, ukuran = dev.elements()
     if ukuran:
         sesi.data["layar_wh"] = ukuran  # swipe terskala ukuran layar dalam point
-        sesi.save()
+    else:
+        sesi.data.pop("layar_wh", None)  # ukuran layar sebelumnya tidak dipakai: swipe/back minta `layar` lagi
+    sesi.save()
     (sesi.dir / "ui-terakhir.json").write_text(json.dumps(els, ensure_ascii=False), "utf-8")
     sesi.log(f"layar {path.name}")
     print(f"Screenshot: {path}\n{sesi.alive_note(dev)}\n{sesi.mask(device.summary(els))}")
@@ -459,10 +545,21 @@ def cmd_buka(_):
     selesai_aksi(sesi, dev, "buka app")
 
 
+def tunggu_berhenti(dev, pkg):
+    """True bila app sudah tidak berjalan; launchd bisa masih mendaftarkan PID sesaat setelah terminate."""
+    for _ in range(KILL_CEK):
+        if not dev.is_running(pkg):
+            return True
+        time.sleep(KILL_JEDA)
+    return False
+
+
 def cmd_kill(_):
     sesi, dev = aktif()
     sesi.cek_destruktif("kill")
     dev.terminate(sesi.pkg)
+    if not tunggu_berhenti(dev, sesi.pkg):  # terminate check=False: gagal diam-diam tidak boleh dicatat sebagai kill
+        raise Gagal("app tidak bisa dimatikan paksa (simctl terminate gagal); catat case ini blocked")
     dev.launch(sesi.pkg)
     selesai_aksi(sesi, dev, "kill: app dimatikan paksa lalu dibuka lagi (app mati di sini bukan crash)")
 
@@ -489,9 +586,14 @@ def cmd_blocked(a):
     raise Gagal(f"{a.aksi}: {BLOCKED[a.aksi]} tidak bisa di iOS Simulator; catat case ini blocked")
 
 
-def cmd_crash(_):
+def cmd_crash(a):
     sesi, dev = aktif()
-    lines = dev.crash_lines(sesi.pkg)[-CRASH_MAKS_BARIS:]
+    lines = sesi.crash_sejak_clear(dev)[-CRASH_MAKS_BARIS:]
+    if a.clear:  # padanan `logcat -c` Android: penanda crash dan cek crash otomatis maju ke sekarang
+        sesi.data["crash_sampai"] = sesi.data["crash_clear"] = stempel(datetime.datetime.now())
+        sesi.data.pop("crash_sidik", None)
+        sesi.save()
+        (sesi.dir / CRASH_FILE).unlink(missing_ok=True)
     print("\n".join(lines) if lines else f"Tidak ada laporan crash {sesi.pkg} di {DIAG_DIR} (1 hari terakhir).")
 
 
@@ -513,15 +615,28 @@ def cmd_cek(_):
 
 # ---------- audit ----------
 
+def dict_atau_kosong(v):
+    """Nilai Info.plist yang seharusnya dict; tipe lain (plist rusak/aneh) dianggap kosong, bukan traceback."""
+    return v if isinstance(v, dict) else {}
+
+
+def daftar(v):
+    """Nilai plist yang seharusnya array; string tunggal dianggap satu item (bukan diurai per huruf)."""
+    if isinstance(v, str):
+        return [v]
+    return v if isinstance(v, list) else []
+
+
 def ats_issues(p):
-    ats = p.get("NSAppTransportSecurity") or {}
+    ats = dict_atau_kosong(p.get("NSAppTransportSecurity"))
     out = []
     if ats.get("NSAllowsArbitraryLoads"):
         out.append(audit.issue("medium", "App Transport Security dimatikan (NSAllowsArbitraryLoads=true)",
                                "Info.plist: NSAppTransportSecurity > NSAllowsArbitraryLoads = true. App boleh memakai HTTP tanpa enkripsi.",
                                "Hapus NSAllowsArbitraryLoads; bila perlu HTTP untuk domain tertentu, pakai NSExceptionDomains.",
                                ["plutil -p App.app/Info.plist", "Cari NSAppTransportSecurity"]))
-    http = [d for d, v in (ats.get("NSExceptionDomains") or {}).items() if (v or {}).get("NSExceptionAllowsInsecureHTTPLoads")]
+    http = [d for d, v in dict_atau_kosong(ats.get("NSExceptionDomains")).items()
+            if dict_atau_kosong(v).get("NSExceptionAllowsInsecureHTTPLoads")]
     if http:
         out.append(audit.issue("low", "Domain dikecualikan dari HTTPS", ", ".join(sorted(http)),
                                "Pastikan domain itu memang tidak bisa HTTPS; kecualikan seminimal mungkin.",
@@ -530,7 +645,9 @@ def ats_issues(p):
 
 
 def scheme_issues(p):
-    schemes = sorted({s for t in p.get("CFBundleURLTypes") or [] for s in (t or {}).get("CFBundleURLSchemes") or []})
+    tipe = p.get("CFBundleURLTypes")
+    schemes = sorted({str(s) for t in (tipe if isinstance(tipe, list) else [])
+                      for s in daftar(dict_atau_kosong(t).get("CFBundleURLSchemes"))})
     if not schemes:
         return []
     return [audit.issue("info", "URL scheme terdaftar (deep link bisa dipanggil app lain)", ", ".join(schemes),
@@ -541,11 +658,14 @@ def scheme_issues(p):
 def entitlement_issues(app):
     """get-task-allow (app bisa di-debug) dari embedded.mobileprovision: hanya ada di build iPhone fisik (.ipa)."""
     prov = Path(app) / "embedded.mobileprovision"
-    m = RE_PLIST_XML.search(prov.read_bytes()) if prov.is_file() else None
+    try:
+        m = RE_PLIST_XML.search(prov.read_bytes()) if prov.is_file() else None
+    except OSError:  # tidak terbaca: dilewati seperti profil tanpa entitlement
+        return []
     if not m:
         return []
     try:
-        ent = plistlib.loads(m.group(0)).get("Entitlements") or {}
+        ent = dict_atau_kosong(dict_atau_kosong(plistlib.loads(m.group(0))).get("Entitlements"))
     except PLIST_ERRORS:
         return []
     if not ent.get("get-task-allow"):
@@ -561,13 +681,20 @@ def isi_app(app):
     (None, None) lalu berhenti bila total melebihi batas yang sama seperti APK."""
     total = 0
     for p in sorted(Path(app).rglob("*")):
-        if p.is_symlink() or not p.is_file() or p.suffix.lower() in audit.SKIP_EXT or p.stat().st_size > audit.MAX_ENTRY:
+        try:
+            if p.is_symlink() or not p.is_file() or p.suffix.lower() in audit.SKIP_EXT:
+                continue
+            size = p.stat().st_size
+            if size > audit.MAX_ENTRY:
+                continue
+            if total + size > audit.MAX_TOTAL:  # dicek sebelum dibaca: file yang melewati batas tidak dimuat
+                yield None, None
+                return
+            data = p.read_bytes()
+        except OSError:  # izin/terhapus saat dipindai: dilewati (tidak dihitung ke batas), audit tetap jalan
             continue
-        total += p.stat().st_size
-        if total > audit.MAX_TOTAL:
-            yield None, None
-            return
-        yield str(p.relative_to(app)), p.read_bytes()
+        total += size
+        yield str(p.relative_to(app)), data
 
 
 def secret_app(app):
@@ -598,13 +725,16 @@ def storage_issues(sesi, dev):
         prefs = plistlib.loads(pref.read_bytes())
     except PLIST_ERRORS:
         return []
+    if not isinstance(prefs, dict):  # plist rusak/diubah manual: bukan NSUserDefaults
+        return []
     teks = "\n".join(f"{k}={v}" for k, v in prefs.items())  # nilai apa adanya (tanpa escape JSON) agar password cocok
-    return audit.storage_issues(teks, sesi.account().get("password", ""), True, LANGKAH_PREFS)
+    return audit.storage_issues(teks, sesi.account().get("password", ""), True, PENYIMPANAN_IOS)
 
 
 def cmd_audit(a):
     if a.statis:
-        print(json.dumps(static_issues(siapkan_app(a.statis)), indent=2, ensure_ascii=False))
+        with tempfile.TemporaryDirectory(prefix="apk-edge-ios-") as tmp:
+            print(json.dumps(static_issues(siapkan_app(a.statis, tmp)), indent=2, ensure_ascii=False))
         return
     sesi, dev = aktif()
     audit.simpan_audit(sesi, static_issues(sesi.data["apk"]) + storage_issues(sesi, dev))
@@ -639,8 +769,11 @@ def build_parser():
     s.add_argument("--statis", metavar="APP")
     s.set_defaults(fn=cmd_audit)
     for name, fn in (("cek", cmd_cek), ("hapus-teks", cmd_hapus_teks), ("back", cmd_back), ("buka", cmd_buka),
-                     ("kill", cmd_kill), ("deny-permissions", cmd_deny), ("crash", cmd_crash), ("reset", cmd_reset)):
+                     ("kill", cmd_kill), ("deny-permissions", cmd_deny), ("reset", cmd_reset)):
         sub.add_parser(name).set_defaults(fn=fn)
+    s = sub.add_parser("crash")
+    s.add_argument("--clear", action="store_true", help="crash sebelum sekarang tidak dicek otomatis lagi")
+    s.set_defaults(fn=cmd_crash)
     for name in BLOCKED:
         s = sub.add_parser(name)
         s.add_argument("arg", nargs="?")  # off/on, landscape/portrait, jumlah event: tetap ditolak

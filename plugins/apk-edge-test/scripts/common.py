@@ -27,7 +27,8 @@ WIB = datetime.timezone(datetime.timedelta(hours=7))
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 CRASH_GREP = "AndroidRuntime|ANR in |Fatal signal|flutter"  # disaring di HP: yang dikirim lewat USB sedikit
 RE_FLUTTER_ERROR = re.compile(r"Unhandled Exception|EXCEPTION CAUGHT BY|overflowed by")
-RE_CRASH_BERAT = re.compile(r"FATAL EXCEPTION|ANR in |Fatal signal|Unhandled Exception|iOS crash")  # memicu CRASH TERDETEKSI
+# memicu CRASH TERDETEKSI; baris iOS = buatan ios.baris_crash_ips (bukan teks log app Android yang kebetulan mirip)
+RE_CRASH_BERAT = re.compile(r"FATAL EXCEPTION|ANR in |Fatal signal|Unhandled Exception|^\d\d-\d\d [\d:.]+ iOS crash \S+: ")
 PLATFORM_IOS = "ios"  # session.json "platform"; tanpa key = Android
 LOGCAT_WAKTU = slice(0, len("12-15 08:04:01.123"))  # awal baris `logcat -v time`
 RE_LOGCAT_WAKTU = re.compile(r"\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}")
@@ -492,6 +493,29 @@ def mask_password(text, pw):
     return re.sub(rf"(?<![A-Za-z0-9]){re.escape(pw)}(?![A-Za-z0-9])", "***", text)
 
 
+PESAN_SESI_IOS = "sesi aktif adalah iOS: pakai ios.py (bukan device.py/destruct.py/security_audit.py)"
+
+
+def cek_env_platform(ios):
+    """Pointer sesi memakai ANDROID_SERIAL lalu IOS_UDID: env milik platform lain membuat sesi iOS dan Android
+    menulis/membaca pointer yang sama (sesi yang satu tertimpa yang lain)."""
+    if ios and os.environ.get("ANDROID_SERIAL"):
+        raise Gagal("ANDROID_SERIAL terpasang di terminal ini, sesi iOS akan menimpa pointer sesi Android. "
+                    "Jalankan ios.py di terminal lain atau `unset ANDROID_SERIAL` dulu.")
+    if not ios and os.environ.get("IOS_UDID") and not os.environ.get("ANDROID_SERIAL"):
+        raise Gagal("IOS_UDID terpasang di terminal ini, sesi Android akan menimpa pointer sesi iOS. "
+                    "Jalankan device.py di terminal lain, `unset IOS_UDID`, atau set ANDROID_SERIAL.")
+
+
+def sesi_android():
+    """Sesi aktif untuk skrip khusus Android; sesi iOS ditolak sebelum ada yang diubah (mis. ukuran layar)."""
+    cek_env_platform(ios=False)
+    sesi = Sesi.aktif()
+    if sesi.data.get("platform") == PLATFORM_IOS:
+        raise Gagal(PESAN_SESI_IOS)
+    return sesi
+
+
 def pointer_path():
     """Pointer sesi aktif per HP/Simulator (ANDROID_SERIAL / IOS_UDID) agar dua device bisa dipakai bersamaan."""
     serial = os.environ.get("ANDROID_SERIAL") or os.environ.get("IOS_UDID")
@@ -512,7 +536,7 @@ class Sesi:
         if not folder and pointer.exists():
             folder = pointer.read_text("utf-8").strip()
         if not folder or not (Path(folder) / "session.json").exists():
-            raise Gagal("belum ada sesi. Jalankan dulu: device.py setup <file.apk>")
+            raise Gagal("belum ada sesi. Jalankan dulu: device.py setup <file.apk> (iOS: ios.py setup <App.zip>)")
         return cls(folder)
 
     def save(self):
@@ -620,6 +644,12 @@ class Sesi:
         if not path.exists():
             return []
         return [json.loads(l) for l in path.read_text("utf-8").splitlines() if l.strip()]
+
+    def crash_sejak_clear(self, dev):
+        """Baris crash sejak setup/`crash --clear` (iOS: laporan .ips 24 jam terakhir disaring penanda crash_clear;
+        Android tanpa penanda: logcat sudah dikosongkan saat setup/clear)."""
+        clear = self.data.get("crash_clear", "")
+        return [l for l in dev.crash_lines(self.pkg) if lebih_baru(l[LOGCAT_WAKTU], clear)]
 
     def crash_baru(self, dev):
         """Potongan logcat crash/ANR/Unhandled Exception sejak cek terakhir (penanda waktu + sidik baris pada waktu

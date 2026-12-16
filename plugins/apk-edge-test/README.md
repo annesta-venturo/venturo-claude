@@ -91,7 +91,7 @@ Saat developer mengirim build perbaikan, cukup uji ulang temuan sesi sebelumnya 
 /apk-edge-test:apk-edge-test njs-fix.apk, uji ulang temuan kemarin
 ```
 
-Claude menjalankan `setup --uji-ulang`: hanya temuan sesi terakhir untuk package yang sama yang diuji ulang, dengan langkah reproduksi yang sama, lalu audit keamanan dijalankan lagi. Hasilnya `hasil/Laporan-Uji-Ulang-<App>-v<versi>-<Staging|Production>-<tanggal>.pdf`: tiap temuan lama berstatus Masih ada, Sudah diperbaiki, atau Tidak bisa diuji ulang. Uji penuh tetap dipakai untuk build dengan fitur baru.
+Claude menjalankan `setup --uji-ulang`: hanya temuan sesi terakhir untuk package yang sama yang diuji ulang, dengan langkah reproduksi yang sama, lalu audit keamanan dijalankan lagi. Hasilnya `hasil/Laporan-Uji-Ulang-<App>-v<versi>[-iOS]-<Staging|Production>-<tanggal>.pdf`: tiap temuan lama berstatus Masih ada, Sudah diperbaiki, atau Tidak bisa diuji ulang. Uji penuh tetap dipakai untuk build dengan fitur baru.
 
 ### Masalah umum
 
@@ -102,10 +102,12 @@ Claude menjalankan `setup --uji-ulang`: hanya temuan sesi terakhir untuk package
 | `aapt tidak ditemukan` | install Android SDK build-tools, atau set env `AAPT` ke path `aapt` |
 | Login ditolak app | akun salah/tidak aktif: Claude akan meminta akun baru |
 | Laporan hanya HTML | Edge/Chrome tidak ditemukan; set env `REPORT_PDF_BROWSER` ke path browser |
+| `daftar elemen tidak tersedia` di layar yang diam | HP lambat (dump UI > 8 detik); set env `APK_EDGE_DUMP_DETIK`, mis. `20` |
+| `ANDROID_SERIAL terpasang ...` / `IOS_UDID terpasang ...` | uji Android dan iOS di terminal terpisah; env device milik platform lain membuat sesi tertukar |
 
 ## Hasil
 
-Di folder kerja, `./hasil/` hanya berisi laporan untuk dikirim ke user/klien:
+Di folder kerja, `./hasil/` hanya berisi laporan untuk dikirim ke user/klien (app iOS: `...-v1.0.7-iOS-Staging-...`):
 
 ```
 hasil/
@@ -146,7 +148,7 @@ Opsi lain yang sudah diriset (2026-12-15):
 
 ## Uji app iOS (macOS)
 
-Skrip `scripts/ios.py` menjalankan alur yang sama di iOS Simulator. Instalasi, buka/tutup app, screenshot, dan izin lewat `xcrun simctl`. Tap, ketik, swipe, dan daftar elemen lewat [AXe](https://github.com/cameroncooke/AXe), atau [idb](https://fbidb.io) bila AXe tidak ada. Laporan, akun uji, uji ulang, dan regresi sama dengan Android; laporan menampilkan mis. "iPhone 15 (Simulator), iOS 17.2".
+Skrip `scripts/ios.py` menjalankan alur yang sama di iOS Simulator. Instalasi, buka/tutup app, screenshot, dan izin lewat `xcrun simctl`. Tap, ketik, swipe, dan daftar elemen lewat [AXe](https://github.com/cameroncooke/AXe), atau [idb](https://fbidb.io) bila AXe tidak ada. Laporan, akun uji, uji ulang, dan regresi sama dengan Android; laporan menampilkan mis. "iPhone 15 (Simulator), iOS 17.2". Sesi, laporan (`Laporan-Pengujian-<App>-v<versi>-iOS-...`), dan pembanding sesi sebelumnya terpisah dari Android walau bundle id sama dengan package Android. Build `.zip`/`.ipa` diekstrak ke folder sesinya (`~/.apk-edge-test/sesi/<sesi>/app/`) dan ikut terhapus bila folder sesi dihapus.
 
 ### Syarat (sekali)
 
@@ -165,7 +167,7 @@ Claude memakai `ios.py` untuk semua aksi. Biarkan Simulator tetap terbuka selama
 
 ### Uji coba pertama (checklist penguji iOS)
 
-Jalankan dari folder kerja, dengan `S=<folder plugin>/scripts`. Catat hasil tiap baris (berhasil, atau pesan GAGAL-nya) di komentar task FEI-112.
+Jalankan dari folder kerja, dengan `S=<folder plugin>/scripts`. Catat hasil tiap baris (berhasil, atau pesan GAGAL-nya) dan kirim ke pengembang plugin bersama versi macOS, Xcode, dan Simulator.
 
 | No | Perintah | Yang diharapkan |
 |---|---|---|
@@ -191,6 +193,7 @@ Jalankan dari folder kerja, dengan `S=<folder plugin>/scripts`. Catat hasil tiap
 ## Batasan
 
 - iOS hanya di iOS Simulator (macOS + Xcode); iPhone fisik belum. Di Simulator tidak bisa: putus jaringan, monkey, rotasi, scan QR (tanpa kamera), ketik emoji/non-ASCII, dan deteksi Unhandled Exception Flutter yang tidak mematikan app.
+- iOS: mengembalikan izin setelah `deny-permissions` memakai `simctl privacy reset all`, jadi semua izin app kembali ke "belum ditanya" (dialog izin muncul lagi, bukan bug app). Audit penyimpanan membaca file NSUserDefaults di disk; data yang baru disimpan bisa belum tertulis, jadi tidak ada temuan bukan bukti penyimpanan aman.
 - Belum ada inspeksi trafik HTTPS (proxy/sertifikat).
 - Scan QR butuh isi QR uji dari user (ditampilkan di layar laptop, kamera HP diarahkan user); tanpa itu langkah scan dicatat `blocked`.
 - Emoji/karakter non-ASCII dan urutan `%s` tidak bisa lewat `adb input text`; `ketik` mengirimnya lewat [ADB Keyboard](https://github.com/senzhk/ADBKeyBoard) (pasang sekali: `device.py pasang-keyboard ADBKeyboard.apk`). Keyboard HP dikembalikan setelah tiap ketikan dan saat `reset`. Tanpa ADB Keyboard, case seperti ini dicatat `blocked`. Baris baru/tab tetap tidak bisa diketik.
