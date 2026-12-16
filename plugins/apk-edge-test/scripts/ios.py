@@ -56,6 +56,7 @@ CLICKABLE = EDITABLE | {"Button", "Link", "Cell", "Switch", "Tab", "Slider", "Me
 SECURE = "SecureTextField"
 KEY_HAPUS = 42  # HID usage Backspace
 HAPUS_MAKS = 200  # backspace pengosong field
+KEYS_PER_PERINTAH = 100  # AXe key-sequence menolak > 100 tombol per perintah
 TEPI_BACK, BACK_JARAK = 2, 0.6  # back = swipe dari tepi kiri sampai 60% lebar layar
 SWIPE_DETIK = 0.3
 TIMEOUT_INSTALL = 600
@@ -528,7 +529,8 @@ def cmd_ketik(a):
 
 def cmd_hapus_teks(_):
     sesi, dev = aktif()
-    dev.ui("keys", [KEY_HAPUS] * HAPUS_MAKS)
+    for _ in range(0, HAPUS_MAKS, KEYS_PER_PERINTAH):  # dikirim per kelompok sesuai batas AXe
+        dev.ui("keys", [KEY_HAPUS] * KEYS_PER_PERINTAH)
     selesai_aksi(sesi, dev, "hapus-teks")
 
 

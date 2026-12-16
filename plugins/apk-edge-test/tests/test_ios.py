@@ -248,6 +248,14 @@ class AppIos(unittest.TestCase):
                 ios.ekstrak(zpath, dst)
             chmod.assert_not_called()  # entri '..' tidak mengubah izin file di luar folder ekstrak
 
+    def test_hapus_teks_per_kelompok_batas_axe(self):
+        sesi, dev = mock.Mock(), mock.Mock()
+        with mock.patch.object(ios, "aktif", return_value=(sesi, dev)), mock.patch.object(ios, "selesai_aksi"):
+            ios.cmd_hapus_teks(None)
+        jumlah = [len(c[0][1]) for c in dev.ui.call_args_list]
+        self.assertTrue(all(n <= ios.KEYS_PER_PERINTAH for n in jumlah))  # AXe: "must not exceed 100 keys"
+        self.assertEqual(sum(jumlah), ios.HAPUS_MAKS)
+
     def test_ui_timeout_dan_ukuran_nol(self):
         with mock.patch.object(ios.shutil, "which", return_value="axe"), \
                 mock.patch.object(ios, "run", side_effect=common.TimeoutGagal("perintah terlalu lama (> 120 dtk)")), \
