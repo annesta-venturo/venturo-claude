@@ -95,7 +95,8 @@ Status scan terakhir tanpa membuka laporan: `/flutterscan-status` (semua app) at
 `/flutterscan-status <nama app/paket>`. Contoh: `Todo [APK] 70 | sisa 2 dari 6 (1 critical, 1 high) | 3 beres, 1 dicek aman | 2 hari lalu`.
 Dengan nama app, status juga menampilkan checklist tiap temuan: `[ ] belum`, `[v] dicek aman` (masih terdeteksi,
 sudah diperiksa orang dan dinyatakan aman, dengan alasannya), `[x] beres` (hilang di scan terakhir, tetap tercatat
-walau di-scan ulang). Minta Claude menandai temuan yang sudah kamu cek, atau langsung:
+walau di-scan ulang). Scan tanpa gitleaks (`--no-gitleaks` atau gitleaks tak terpasang) tidak membuat secret jadi
+beres: secret dari scan sebelumnya tetap `[ ] belum` dengan catatan "belum dicek ulang". Minta Claude menandai temuan yang sudah kamu cek, atau langsung:
 `python3 scripts/history.py --cek F-3a9c1e "izin kamera hanya untuk scan QR"` (`--batal-cek` untuk membatalkan).
 Tanda berlaku untuk satu app; kalau ID yang sama ada di beberapa app, tambahkan `--app <nama app>`.
 Tanda pada secret menempel ke nilai secret-nya (hash bergaram, nilai aslinya tidak pernah dibaca), bukan
@@ -126,13 +127,18 @@ Langsung dari terminal, tanpa Claude:
 "$FLUTTERSCAN_PY" scripts/cli.py app-release.apk --fail-under 70 --quiet   # gate CI
 "$FLUTTERSCAN_PY" scripts/cli.py app-release.apk --source ./my_app -o ./hasil   # APK + repo, satu laporan
 "$FLUTTERSCAN_PY" scripts/cli.py app-release.apk --source ./my_app -o ./hasil --format html   # + 3 laporan HTML: gabungan, apk, source
+"$FLUTTERSCAN_PY" scripts/cli.py --source ./monorepo/mobile --no-gitleaks   # cepat: tanpa scan secret gitleaks
 ```
+
+Monorepo (app Flutter di subfolder, mis. `mobile/` di samping `server/` dan `web/`): tunjuk folder app-nya.
+Secret dan file kredensial di luar folder itu tetap dilaporkan, tapi di bagian terpisah "Di luar app"
+(JSON: `outside_app`), tidak ikut dihitung sebagai temuan app.
 
 ## Isi plugin
 
 - `skills/flutterscan/SKILL.md`: instruksi untuk Claude.
 - `commands/flutterscan-status.md`: perintah `/flutterscan-status`.
-- `scripts/`: mesin scan **statik**. `cli.py` (pintu masuk), `doctor.py` (cek tool di mesin), `facts.py` (ambil fakta dari
+- `scripts/`: mesin scan **statik**. `cli.py` (pintu masuk), `cli_selfcheck.py` (`--selfcheck`), `doctor.py` (cek tool di mesin), `facts.py` (ambil fakta dari
   APK), `rules.py` (fakta jadi temuan, urutan aturan + postur baik), `rules_manifest.py`
   (aturan manifest, sertifikat, NSC), `rules_dart.py` (aturan resources, secret gitleaks,
   kode Dart), `cvss_map.py` (vektor CVSS v4.0 tiap aturan),

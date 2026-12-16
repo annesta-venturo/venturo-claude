@@ -9,7 +9,7 @@ from __future__ import annotations
 from history import html_block
 from ios.common import public
 from merge import library_items, secret_items
-from render import SEV_LABEL, SEV_ORDER, _card, esc, masthead, meta_dl, page
+from render import SEV_LABEL, SEV_ORDER, UNKNOWN_SEV_RANK, _card, esc, masthead, meta_dl, page
 
 def _section(title: str, cards: list[dict], empty: str) -> str:
     body = "\n".join(_card(c) for c in cards) if cards else f'<p class="lede">{esc(empty)}</p>'
@@ -56,23 +56,50 @@ def _notices(rep: dict, resolved: list[dict] | None = None) -> str:
     return "\n".join(out)
 
 
+def _cred_html(rep: dict) -> str:
+    creds = rep.get("credential_files") or []
+    if creds:
+        return ("<ul>" + "".join(f'<li><code>{esc(c["path"])}</code>'
+                                 + (" (template)" if c["template"] else "") + (" · IKUT APK" if c["ships_in_apk"] else "")
+                                 + "</li>" for c in creds) + "</ul>")
+    return ('<p class="lede">Tidak dicek: folder ini bukan repo git.</p>' if rep.get("git") is False
+            else '<p class="lede">Tidak ada.</p>')
+
+
+def _counts_summary(items: list[dict]) -> str:
+    counts = {s: sum(1 for c in items if c["severity"] == s) for s in SEV_LABEL}
+    return " · ".join(f"<b>{counts[s]}</b> {SEV_LABEL[s]}" for s in SEV_LABEL if counts[s])
+
+
+def outside_app_section(src: dict) -> str:
+    """Monorepo: secret & file kredensial di luar folder app. Ditampilkan terpisah, tidak masuk hitungan."""
+    out = src.get("outside_app")
+    if not out:
+        return ""
+    intro = (f'<p class="lede">Ada di repo yang sama tapi di luar folder app <code>{esc(public(out["app_dir"]))}</code> '
+             "(mis. backend atau web). Tidak ikut ke APK dan tidak dihitung di temuan app, tapi secret yang ter-commit "
+             "tetap bisa dibaca siapa pun yang punya akses repo, jadi tetap perlu dirotasi.</p>")
+    secrets = public(secret_items(out))   # ID dari data mentah (sebelum disaring), lalu teksnya disaring
+    out = public(out)
+    cards = "\n".join(_card(c) for c in secrets) if secrets else (
+        '<p class="lede">Tidak ada secret.</p>' if "history" in out else
+        '<p class="lede">Secret tidak dicek (gitleaks tidak jalan).</p>')
+    return (f'\n<section><h2>Di luar app (tidak ikut ke APK)</h2>{intro}{cards}'
+            f'<h3>File kredensial ter-commit</h3>{_cred_html(out)}</section>')
+
+
 def render_source(rep: dict) -> str:
     # ID dihitung dari laporan MENTAH (sama persis dengan riwayat/JSON), baru teksnya disaring:
     # menyaring dulu mengubah path -> ID beda -> `--cek <ID dari HTML>` gagal
     secrets, libs = public(secret_items(rep)), public(library_items(rep.get("libraries") or {}))
+    outside = outside_app_section(rep)   # juga dari data mentah: ID dihitung sebelum disaring
     rep = public(rep)   # jaring pengaman untuk sisa halaman
+    no_secret = ("Tidak ada secret yang terdeteksi gitleaks." if (rep.get("gitleaks") or {}).get("ran")
+                 else "Scan secret tidak dijalankan, jadi daftar ini kosong (BUKAN berarti tidak ada secret).")
     cfg, lib = rep.get("config") or {}, rep.get("libraries") or {}
-    configs = sorted(cfg.get("findings") or [], key=lambda f: SEV_ORDER.get(f["severity"], 9))
-    allc = secrets + configs + libs
-    counts = {s: sum(1 for c in allc if c["severity"] == s) for s in SEV_LABEL}
+    configs = sorted(cfg.get("findings") or [], key=lambda f: SEV_ORDER.get(f["severity"], UNKNOWN_SEV_RANK))
+    summary = _counts_summary(secrets + configs + libs)
     sdk = cfg.get("sdk") or {}
-    creds = rep.get("credential_files") or []
-    cred_html = ("<ul>" + "".join(f'<li><code>{esc(c["path"])}</code>'
-                                  + (" (template)" if c["template"] else "") + (" · IKUT APK" if c["ships_in_apk"] else "")
-                                  + "</li>" for c in creds) + "</ul>") if creds else (
-        '<p class="lede">Tidak dicek: folder ini bukan repo git.</p>' if rep.get("git") is False
-        else '<p class="lede">Tidak ada.</p>')
-    summary = " · ".join(f"<b>{counts[s]}</b> {SEV_LABEL[s]}" for s in SEV_LABEL if counts[s])
     name = esc(cfg.get("app_label") or (rep.get("repo") or "").rstrip("/").rsplit("/", 1)[-1])
     head = masthead("Laporan pindai source · flutterscan", name)
     meta = meta_dl([("Repo", esc(rep.get("repo")), True), ("Folder app", esc(rep.get("app_dir")), True),
@@ -85,8 +112,8 @@ def render_source(rep: dict) -> str:
 <p class="lede" style="margin-top:12px">Secret di file dan riwayat git, konfigurasi Android, library dengan celah dikenal (non-AI).</p>
 {meta}
 {html_block(rep.get("previous_scan"))}{_notices(rep)}
-{_section("Secret di repo", secrets, "Tidak ada secret yang terdeteksi gitleaks.")}
-<section><h2>File kredensial ter-commit</h2>{cred_html}</section>
+{_section("Secret di repo", secrets, no_secret)}
+<section><h2>File kredensial ter-commit</h2>{_cred_html(rep)}</section>{outside}
 {_section("Konfigurasi Android", configs, "Tidak ada temuan konfigurasi.")}
 {_section("Library dengan celah dikenal", libs, "Tidak ada celah dikenal di database OSV untuk versi yang dipakai.")}
 </main>
@@ -108,15 +135,10 @@ def _merged_card(x: dict) -> str:
                   "evidence": (x.get("evidence") or "") + note})
 
 
-def render_combined(comb: dict) -> str:
-    """Satu laporan untuk APK + source. Skor dari APK; daftar temuan dari `merged` (deterministik)."""
-    comb = public(comb)
+def _combined_notices(comb: dict) -> str:
+    """Peringatan di atas laporan gabungan: versi/paket beda, gitleaks APK tak jalan, wajib dicek, catatan source."""
     apk, src = comb["apk"], comb["source"]
-    t, summ = apk.get("target") or {}, comb["summary"]
-    counts = summ["counts"]
-    summary = " · ".join(f"<b>{counts[s]}</b> {SEV_LABEL[s]}" for s in SEV_LABEL if counts.get(s))
-    origin = summ["by_origin"]
-    notices = []
+    notices = [html_block(comb.get("previous_scan"))]   # perbandingan dengan scan sebelumnya
     ver = comb.get("version") or {}
     if ver.get("status") and ver["status"] != "sama":
         notices.append(f'<div class="notice strong"><b>APK dan repo mungkin bukan versi yang sama.</b>{esc(ver["note"])}</div>')
@@ -126,31 +148,52 @@ def render_combined(comb: dict) -> str:
     gl_apk = (apk.get("scan_meta") or {}).get("gitleaks") or {}
     if gl_apk.get("requested") and not gl_apk.get("ran"):
         notices.append(f'<div class="notice strong"><b>Scan secret di APK TIDAK dijalankan.</b>{esc(gl_apk.get("reason"))}</div>')
-    for m in apk.get("must_check") or []:
-        notices.append(f'<div class="notice strong"><b>Wajib dicek: {esc(m["title"])}.</b>{esc(m["steps"])}'
-                       + (f' Bila ternyata terbuka: CVSS {esc(m["cvss_if_open"])} (Critical).' if m.get("cvss_if_open") else "")
-                       + "</div>")
+    notices += [_must_check_notice(m) for m in apk.get("must_check") or []]
     notices.append(_notices(src, comb["uncertain"]))
-    notices.insert(0, html_block(comb.get("previous_scan")))   # perbandingan dengan scan sebelumnya
-    good = comb.get("good") or []
-    good_html = ("\n".join(_card(g) for g in good)) if good else ""
+    return "".join(notices)
+
+
+def _must_check_notice(m: dict) -> str:
+    return (f'<div class="notice strong"><b>Wajib dicek: {esc(m["title"])}.</b>{esc(m["steps"])}'
+            + (f' Bila ternyata terbuka: CVSS {esc(m["cvss_if_open"])} (Critical).' if m.get("cvss_if_open") else "")
+            + "</div>")
+
+
+def _combined_head(t: dict, summ: dict) -> tuple[str, str]:
+    """(nama app, masthead dengan skor APK)."""
     name = esc(t.get("app_name") or t.get("package") or "app")
     score = esc(summ["score"] if summ["score"] is not None else "-")
     right = f'<div class="score"><span class="n">{score}<small>/100</small></span><span class="cap">Skor APK</span></div>'
-    head = masthead("Laporan pindai APK + source · flutterscan", name, esc(t.get("version_name") or ""), right)
-    meta = meta_dl([("Paket", esc(t.get("package")), True), ("Versi APK", esc(t.get("version_name") or "-"), False),
+    return name, masthead("Laporan pindai APK + source · flutterscan", name, esc(t.get("version_name") or ""), right)
+
+
+def _combined_meta(t: dict, src: dict) -> str:
+    return meta_dl([("Paket", esc(t.get("package")), True), ("Versi APK", esc(t.get("version_name") or "-"), False),
                     ("SDK APK", f'min {esc(t.get("min_sdk"))} / target {esc(t.get("target_sdk"))}', False),
                     ("Repo", esc(src.get("repo")), True),
                     ("Paket dicek", esc((src.get("libraries") or {}).get("checked", "-")), False)])
-    good_sec = (f'<section><h2>Postur baik</h2>{good_html}</section>') if good_html else ""
+
+
+def render_combined(comb: dict) -> str:
+    """Satu laporan untuk APK + source. Skor dari APK; daftar temuan dari `merged` (deterministik)."""
+    outside = outside_app_section(comb["source"])   # dari data mentah: ID dihitung sebelum disaring
+    comb = public(comb)
+    apk, src = comb["apk"], comb["source"]
+    t, summ = apk.get("target") or {}, comb["summary"]
+    summary = " · ".join(f"<b>{summ['counts'][s]}</b> {SEV_LABEL[s]}" for s in SEV_LABEL if summ["counts"].get(s))
+    origin = summ["by_origin"]
+    good = comb.get("good") or []
+    good_html = "\n".join(_card(g) for g in good)
+    good_sec = f'<section><h2>Postur baik</h2>{good_html}</section>' if good else ""
+    name, head = _combined_head(t, summ)
     merged = "".join(_merged_card(x) for x in comb["merged"]) or '<p class="lede">Tidak ada temuan.</p>'
     body = f"""{head}
 <main>
 <p class="verdict">{(summary + ".") if summary else "Tidak ada temuan."} Ditemukan di keduanya: {origin["keduanya"]},
 hanya APK: {origin["apk"]}, hanya source: {origin["source"]}. Skor hanya dari APK, karena yang menyentuh user adalah yang dirilis.</p>
-{meta}
-{"".join(notices)}
-<section class="findings-sec"><h2>Temuan</h2>{merged}</section>
+{_combined_meta(t, src)}
+{_combined_notices(comb)}
+<section class="findings-sec"><h2>Temuan</h2>{merged}</section>{outside}
 {good_sec}
 </main>
 <footer class="foot"><p>flutterscan: laporan gabungan APK + source (non-AI, deterministik). Nilai secret tidak pernah dibaca. Severity
@@ -189,6 +232,24 @@ def _selfcheck() -> None:
                    "dijawab dari APK", "Ditemukan di keduanya: 2", "absen (default platform)"):
         assert needle in comb, f"HTML gabungan tanpa '{needle}'"
     print("render_source selfcheck OK")
+
+
+def _selfcheck_outside_app() -> None:
+    """Monorepo: bagian "Di luar app" tampil di laporan source & gabungan, tidak ikut temuan app."""
+    import merge
+    apk, src = merge._fixture()
+    secret = {"RuleID": "aws-access-token", "File": "server/k.js", "StartLine": 1, "ships_in_apk": False,
+              "severity": "high", "cvss": {"id": "SOURCE_SECRET_STRONG", "score": 8.7, "vector": "v", "basis": "b"}}
+    src = {**src, "outside_app": {"app_dir": "mobile/", "history": [], "working_tree": [secret],
+                                  "credential_files": [{"path": "server/.env", "template": False, "ships_in_apk": False}]}}
+    html = render_source(src)
+    cut = html.index("Di luar app (tidak ikut ke APK)")
+    assert "server/k.js" not in html[:cut] and "server/k.js" in html[cut:] and "server/.env" in html[cut:], "source"
+    comb = merge.merge(apk, src)
+    assert not any(x["location"].startswith("server/") for x in comb["merged"]), "di luar app masuk temuan gabungan"
+    assert "server/k.js" in render_combined(comb).split("Di luar app (tidak ikut ke APK)")[1], "gabungan"
+    assert "Di luar app" not in render_source(merge._fixture()[1]), "repo biasa: tanpa bagian di luar app"
+    print("render_source outside-app OK")
 
 
 if __name__ == "__main__":

@@ -194,13 +194,23 @@ def _seen(e: dict | None) -> dict:
     return e.get("seen") or {f["id"]: {k: v for k, v in f.items() if k not in ("id", "unchecked")} for f in e["findings"]}
 
 
+def _forget(prev: dict | None, ids: set[str]) -> dict | None:
+    """Temuan yang pindah ke luar cakupan (mis. secret monorepo di luar folder app) dilupakan dari scan
+    sebelumnya: bukan "beres" (masih ada), juga bukan temuan app lagi."""
+    if not prev or not ids:
+        return prev
+    return {**prev, "findings": [f for f in prev["findings"] if f["id"] not in ids],
+            "seen": {k: v for k, v in (prev.get("seen") or {}).items() if k not in ids}}
+
+
 def record(e: dict) -> dict:
     """Simpan scan ini sebagai last.json (yang lama jadi prev.json), kembalikan perbandingannya.
     `seen` dibawa terus supaya temuan yang sudah beres tetap terlihat di checklist status.
     Gagal menulis tak boleh menggagalkan scan: laporan tetap jadi, perbandingan dikosongkan."""
     d = history_dir() / _folder(e["app"]) / e["kind"]
     last = d / "last.json"
-    prev = _entry(last)
+    prev = _forget(_entry(last), set(e.get("moved_ids") or []))
+    e = {k: v for k, v in e.items() if k != "moved_ids"}
     e = _carry_unchecked(_mark_gitleaks(e), prev)
     e = {**e, "seen": {**_seen(prev), **_seen({"findings": e["findings"]})}}
     tmp = d / "last.json.tmp"
@@ -519,6 +529,20 @@ def _selfcheck_review27b() -> None:
         diff = record(entry("apk", "com.digits", "Digits", 90, [digits, other], "/d.html"))
     assert [f["id"] for f in diff["new"]] == ["F-0ther1"] and not (d / "prev.json.tmp").exists(), diff
     assert after == before and not (d / "last.json.tmp").exists(), "gagal di tengah: last/prev utuh, tanpa sisa .tmp"
+
+
+def _selfcheck_moved() -> None:
+    """Monorepo (review FEI-125): secret yang kini di luar folder app tidak tercatat "beres" (masih ter-commit)."""
+    app = {"id": "S-a", "severity": "high", "title": "Secret app", "source": "gitleaks"}
+    out = {"id": "S-b", "severity": "high", "title": "Secret server/", "source": "gitleaks"}
+    with temp_history_dir():
+        record(entry("source", "com.m", "M", None, [app, out], "/r"))
+        diff = record({**entry("source", "com.m", "M", None, [app], "/r"), "moved_ids": ["S-b"]})
+        assert not diff["fixed"] and diff["still"] == ["S-a"], diff
+        assert not any("S-b" in ln for ln in status_lines("com.m")), "pindah ke luar app: tidak tampil beres"
+        gone = record(entry("source", "com.m", "M", None, [], "/r"))
+        assert [f["id"] for f in gone["fixed"]] == ["S-a"], "secret app yang benar-benar hilang tetap beres"
+    print("history moved OK")
 
 
 def _selfcheck_unchecked() -> None:

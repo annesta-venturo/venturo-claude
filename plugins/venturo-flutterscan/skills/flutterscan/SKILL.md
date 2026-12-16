@@ -201,7 +201,12 @@ Isi `source-<repo>.json`:
   saja (nilai secret tidak pernah dibaca). Prefiks khas (AWS/GitHub/Stripe/private key) yang
   ikut APK = critical; yang hanya di repo/riwayat = high (terbaca pemegang akses repo); jenis
   generik = medium. Sebut severity ini apa adanya.
-- `gitleaks.ran=false` = tidak dicek, **bukan** bersih.
+- `gitleaks.ran=false` = tidak dicek, **bukan** bersih. Alasan `dinonaktifkan (--no-gitleaks)`
+  = user sendiri yang mematikannya (mis. supaya cepat di repo besar).
+- `outside_app` (hanya bila app di subfolder repo): secret dan file kredensial yang file-nya di
+  luar folder app (mis. `server/`, `web/`). Tidak masuk `history`/`working_tree`/`credential_files`
+  di atas, tidak ikut APK, dan tidak dihitung di temuan app. Sebut terpisah sebagai "di luar app":
+  tetap perlu dirotasi karena terbaca siapa pun yang punya akses repo.
 - `gitleaks.not_scanned` (juga `scan_meta.gitleaks.not_scanned` di APK/IPA) = jenis file yang tidak bisa
   dibaca gitleaks. "0 secret" hanya berlaku untuk sisanya: sebut batas ini saat melaporkan hasil secret.
 - `gitleaks.submodules_skipped` / `gitleaks.history_shallow` ada = isi submodule tersebut / riwayat git

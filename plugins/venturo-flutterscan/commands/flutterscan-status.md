@@ -31,6 +31,9 @@ Todo [APK] 70 | sisa 2 dari 6 (1 critical, 1 high) | 3 beres, 1 dicek aman | 2 h
   hanya menghitung sisa itu.
 - `beres` = pernah muncul, hilang di scan terakhir. Tetap tercatat beres walau sudah di-scan ulang berkali-kali.
   Kalau muncul lagi, kembali jadi `belum`.
+- `(belum dicek ulang: gitleaks tidak jalan)` = secret dari scan sebelumnya, tapi scan terakhir tidak menjalankan
+  gitleaks (`--no-gitleaks` atau gitleaks tak terpasang). Tetap dihitung `sisa`, BUKAN beres. Sarankan scan ulang
+  dengan gitleaks untuk memastikan.
 - `dicek aman` = masih terdeteksi, tapi sudah diperiksa orang dan dinyatakan aman. Skor dan laporan scan
   tidak berubah; hanya checklist ini.
 

@@ -129,14 +129,16 @@ def report_path(apk: Path, out_dir: Path, fmt: str) -> Path:
     return out_dir / (f"findings-{_base(apk)}.json" if fmt == "json" else f"report-{_base(apk)}.html")
 
 
-def remember(kind: str, report: dict, items: list[dict], app: str | None, name: str | None,
-             where: Path | str) -> dict:
+def remember(kind: str, report: dict, items: list[dict], who: tuple[str | None, str | None],
+             where: Path | str, moved: list[str] = ()) -> dict:
     """Catat scan di riwayat lokal (~/.venturo, bukan repo) + pasang perbandingannya di report["previous_scan"].
-    Bukan report["history"]: key itu milik secret riwayat git di laporan source."""
+    `who` = (app/paket, nama tampilan). Bukan report["history"]: key itu milik secret riwayat git di laporan source."""
     import history
+    app, name = who
     e = history.entry(kind, app or name or "app", name, (report.get("summary") or {}).get("score"), items, str(where))
     report["previous_scan"] = history.record({**e, "gitleaks_skipped": gitleaks_skipped(report),
-                                              "gitleaks_ids": [x["id"] for x in items if history.is_gitleaks(x)]})
+                                              "gitleaks_ids": [x["id"] for x in items if history.is_gitleaks(x)],
+                                              "moved_ids": list(moved)})
     return report["previous_scan"]
 
 
@@ -153,7 +155,7 @@ def remember_app(kind: str, report: dict, artifact: Path, where: Path | str) -> 
     """APK/IPA: temuan non-positif; app = paket/bundle ID, cadangan nama app lalu nama file."""
     t = report.get("target") or {}
     return remember(kind, report, [x for x in report["findings"] if not x.get("positive")],
-                    t.get("package") or t.get("app_name") or artifact.stem, t.get("app_name"), where)
+                    (t.get("package") or t.get("app_name") or artifact.stem, t.get("app_name")), where)
 
 
 def history_line(diff: dict | None) -> str | None:
@@ -280,7 +282,7 @@ def open_in_browser(html: Path | None) -> None:
         pass
 
 
-def scan_source(repo: Path) -> dict | None:
+def scan_source(repo: Path, use_gitleaks: bool = True) -> dict | None:
     """Secret (gitleaks riwayat + file), konfigurasi Android, library. None = gagal (pesan ke stderr).
     Nilai secret tak pernah ada di output (lihat source_scan)."""
     import osv
@@ -291,7 +293,7 @@ def scan_source(repo: Path) -> dict | None:
               file=sys.stderr)
         return None
     try:
-        rep = source_scan.scan(repo, GITLEAKS)
+        rep = source_scan.scan(repo, GITLEAKS, use_gitleaks)
     except (OSError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
         print(f"scan source gagal: {e}", file=sys.stderr)
         return None
@@ -349,24 +351,42 @@ def report_set(comb: dict) -> dict[str, str]:
 def run_combined(apk_report: dict, apk: Path, repo: Path, a: argparse.Namespace) -> int:
     """APK + source jadi satu laporan (merge deterministik). Skor dari APK."""
     import merge
-    import render_source
+    import source_scan
     status("  scan source (secret riwayat git + konfigurasi + library), bisa beberapa menit di repo besar ...")
-    src = scan_source(repo)
+    src = scan_source(repo, not a.no_gitleaks)
     if src is None:
         return 2
     comb = merge.merge(apk_report, src)
-    import source_scan
     comb["version"] = source_scan.version_check(repo, (apk_report.get("target") or {}).get("version_name"))
     fmt = a.format or SOURCE_DEFAULT_FORMAT
     out_dir = Path(a.out_dir).expanduser() if a.out_dir else apk.parent
-    remember("gabungan", comb, comb["merged"],
-             comb["package"] or comb["application_id"], (apk_report.get("target") or {}).get("app_name"),
-             "(stdout)" if a.stdout else out_dir / (f"laporan-{_slug(comb)}-gabungan.html" if fmt in ("html", "both")
-                                                    else f"combined-{apk.stem}.json"))
+    import history
+    remember("gabungan", comb, comb["merged"], (comb["package"] or comb["application_id"],
+             (apk_report.get("target") or {}).get("app_name")), _combined_record_path(comb, apk, out_dir, fmt, a.stdout),
+             moved=[history.stable_id("M", x["category"], x["location"], x["title"], x["id"]) for x in _outside_secrets(src)])
     if a.stdout:
-        sys.stdout.write(render_source.render_combined(comb) if fmt == "html"
-                         else to_json(comb) + "\n")
-        return fail_under_gate(comb["summary"]["score"], a.fail_under, apk.name)
+        _write_combined_stdout(comb, fmt)
+    else:
+        _write_combined_files(comb, apk, out_dir, fmt)
+        if not a.quiet:
+            print_combined_summary(comb)
+    return fail_under_gate(comb["summary"]["score"], a.fail_under, apk.name)
+
+
+def _combined_record_path(comb: dict, apk: Path, out_dir: Path, fmt: str, stdout: bool) -> Path | str:
+    """Laporan gabungan yang dicatat di riwayat: HTML bila diminta, selain itu JSON."""
+    if stdout:
+        return "(stdout)"
+    return out_dir / (f"laporan-{_slug(comb)}-gabungan.html" if fmt in ("html", "both") else f"combined-{apk.stem}.json")
+
+
+def _write_combined_stdout(comb: dict, fmt: str) -> None:
+    import render_source
+    sys.stdout.write(render_source.render_combined(comb) if fmt == "html"
+                     else to_json(comb) + "\n")
+
+
+def _write_combined_files(comb: dict, apk: Path, out_dir: Path, fmt: str) -> None:
     write_report(comb, None, out_dir / f"combined-{apk.stem}", "json", False)   # selalu: bahan olahan Claude
     if fmt in ("html", "both"):
         # laporan atas permintaan: 3 sekaligus supaya bisa dibagikan sesuai pembaca
@@ -374,16 +394,30 @@ def run_combined(apk_report: dict, apk: Path, repo: Path, a: argparse.Namespace)
             dest = out_dir / f"laporan-{_slug(comb)}-{kind}.html"
             dest.write_text(html, encoding="utf-8")
             print(f"html : {dest}  ({REPORT_AUDIENCE[kind]})")
-    if not a.quiet:
-        s = comb["summary"]
-        status(f"  skor APK {s['score']}  |  " + "  ".join(f"{k} {v}" for k, v in s["counts"].items())
-               + f"  |  keduanya {s['by_origin']['keduanya']}, APK saja {s['by_origin']['apk']}, "
-               f"source saja {s['by_origin']['source']}")
-        if history_line(comb.get("previous_scan")):
-            status(f"  {history_line(comb['previous_scan'])}")
-        if comb["package_match"] is False:
-            status(f"  PERINGATAN: paket APK {comb['package']} beda dengan repo {comb['application_id']}")
-    return fail_under_gate(comb["summary"]["score"], a.fail_under, apk.name)
+
+
+def print_combined_summary(comb: dict) -> None:
+    s = comb["summary"]
+    status(f"  skor APK {s['score']}  |  " + "  ".join(f"{k} {v}" for k, v in s["counts"].items())
+           + f"  |  keduanya {s['by_origin']['keduanya']}, APK saja {s['by_origin']['apk']}, "
+           f"source saja {s['by_origin']['source']}")
+    if outside_app_line(comb["source"]):
+        status(outside_app_line(comb["source"]))
+    if history_line(comb.get("previous_scan")):
+        status(f"  {history_line(comb['previous_scan'])}")
+    if comb["package_match"] is False:
+        status(f"  PERINGATAN: paket APK {comb['package']} beda dengan repo {comb['application_id']}")
+
+
+def outside_app_line(src: dict) -> str | None:
+    """Monorepo: ringkasan temuan di luar folder app (tidak masuk daftar temuan app, tidak ikut APK)."""
+    import merge
+    out = src.get("outside_app")
+    if not out:
+        return None
+    secrets = f"{len(merge.secret_items(out))} secret" if "history" in out else "secret tidak dicek"
+    return (f"  di luar folder app {public(out['app_dir'])} (tidak dihitung, tidak ikut APK): "
+            f"{secrets}, {len(out['credential_files'])} file kredensial")
 
 
 def fail_under_gate(score: int | None, threshold: int | None, name: str) -> int:
@@ -407,39 +441,62 @@ def scan_mode(apk_arg: str | None, source_arg: str | None) -> str:
 
 
 def run_source(repo: Path, a: argparse.Namespace) -> int:
-    rep = scan_source(repo)
+    import render_source
+    rep = scan_source(repo, not a.no_gitleaks)
     if rep is None:
         return 2
     fmt = a.format or SOURCE_DEFAULT_FORMAT
-    import merge
-    import render_source
     out_dir = Path(a.out_dir).expanduser() if a.out_dir else Path.cwd()
     stem = out_dir / f"source-{Path(rep['repo']).name}"
     cfg = rep.get("config") or {}
-    remember("source", rep, merge.secret_items(rep) + (cfg.get("findings") or []) + merge.library_items(rep.get("libraries") or {}),
-             cfg.get("application_id") or Path(rep["repo"]).name, cfg.get("app_label"),
-             "(stdout)" if a.stdout else stem.parent / (stem.name + (".html" if fmt in ("html", "both") else ".json")))
+    remember("source", rep, _source_items(rep), (cfg.get("application_id") or Path(rep["repo"]).name,
+             cfg.get("app_label")), "(stdout)" if a.stdout else _source_record_path(stem, fmt),
+             moved=[x["id"] for x in _outside_secrets(rep)])
     html = render_source.render_source(rep) if fmt in ("html", "both") else None
     write_report(rep, html, stem, fmt, a.stdout)
     if not a.quiet:
-        gl = rep["gitleaks"]
-        if gl["ran"]:
-            status(f"  riwayat git: {len(rep['history'])} temuan, file sekarang (tanpa yang di-ignore git): "
-                   f"{len(rep['working_tree'])} temuan")
-        else:
-            status(f"  gitleaks dilewati: {gl['reason']}")
-        status("  file kredensial ter-commit: " + ("tidak dicek (bukan repo git)" if rep.get("git") is False
-                                                     else str(len(rep["credential_files"]))))
-        cfg = rep["config"]
-        status(f"  konfigurasi Android: {len(cfg['findings'])} temuan, {len(cfg['uncertain'])} tak pasti"
-               if cfg["found"] else f"  konfigurasi Android dilewati: {cfg['reason']}")
-        lib = rep["libraries"]
-        status(f"  library: {len(lib['findings'])} celah dikenal dari {lib['checked']} paket"
-               + (f"  PERINGATAN: {lib['warning']}" if lib.get("warning") else "")
-               if lib["ran"] else f"  library TIDAK dicek: {lib['reason']}")
-        if history_line(rep.get("previous_scan")):
-            status(f"  {history_line(rep['previous_scan'])}")
+        print_source_summary(rep)
     return 0
+
+
+def _outside_secrets(rep: dict) -> list[dict]:
+    """Secret monorepo di luar folder app: bukan temuan app, tapi ID-nya dikenali riwayat supaya
+    berpindah ke luar app tidak tercatat sebagai "beres" (masih ter-commit)."""
+    import merge
+    return merge.secret_items(rep["outside_app"]) if rep.get("outside_app") else []
+
+
+def _source_items(rep: dict) -> list[dict]:
+    """Temuan scan source yang dicatat di riwayat: secret di folder app, konfigurasi, library."""
+    import merge
+    cfg = rep.get("config") or {}
+    return merge.secret_items(rep) + (cfg.get("findings") or []) + merge.library_items(rep.get("libraries") or {})
+
+
+def _source_record_path(stem: Path, fmt: str) -> Path:
+    return stem.parent / (stem.name + (".html" if fmt in ("html", "both") else ".json"))
+
+
+def print_source_summary(rep: dict) -> None:
+    gl = rep["gitleaks"]
+    if gl["ran"]:
+        status(f"  riwayat git: {len(rep['history'])} temuan, file sekarang (tanpa yang di-ignore git): "
+               f"{len(rep['working_tree'])} temuan")
+    else:
+        status(f"  gitleaks dilewati: {gl['reason']}")
+    status("  file kredensial ter-commit: " + ("tidak dicek (bukan repo git)" if rep.get("git") is False
+                                                 else str(len(rep["credential_files"]))))
+    if outside_app_line(rep):
+        status(outside_app_line(rep))
+    cfg = rep["config"]
+    status(f"  konfigurasi Android: {len(cfg['findings'])} temuan, {len(cfg['uncertain'])} tak pasti"
+           if cfg["found"] else f"  konfigurasi Android dilewati: {cfg['reason']}")
+    lib = rep["libraries"]
+    status(f"  library: {len(lib['findings'])} celah dikenal dari {lib['checked']} paket"
+           + (f"  PERINGATAN: {lib['warning']}" if lib.get("warning") else "")
+           if lib["ran"] else f"  library TIDAK dicek: {lib['reason']}")
+    if history_line(rep.get("previous_scan")):
+        status(f"  {history_line(rep['previous_scan'])}")
 
 
 def run_ios(ipa: Path, a: argparse.Namespace) -> int:
@@ -632,65 +689,6 @@ def _selfcheck_ios_cli() -> None:
         assert code == 2 and not out and "Payload/*.app" in err, (code, err)
 
 
-def _check_stable_ids() -> None:
-    """ID temuan tak bergantung urutan: temuan baru di depan tak menggeser ID temuan lain."""
-    def ids(rows: list[tuple]) -> dict:
-        F = fscan.Findings()
-        for cat, loc, title in rows:
-            F.add("t", "low", "confirmed", cat, title, loc, "e", "r")
-        return {x["title"]: x["id"] for x in F.items}
-    a, b = ("MSTG-A", "AndroidManifest", "minSdk 24"), ("MSTG-B", "libapp.so", "B")
-    before, after = ids([a, b]), ids([("MSTG-C", "x", "baru"), b, a])
-    assert before["B"] == after["B"] and before["minSdk 24"] == after["minSdk 24"], (before, after)
-    F = fscan.Findings()
-    for _ in range(2):
-        F.add("t", "low", "confirmed", "MSTG-B", "B", "libapp.so", "e", "r")
-    assert len({x["id"] for x in F.items}) == 2, "temuan kembar tetap dapat ID unik"
-
-
-def _check_skipped_gitleaks_history() -> None:
-    """Scan penuh lalu gitleaks tak bisa jalan (versi lama): secret "belum dicek ulang", bukan "beres"."""
-    import io
-    import subprocess
-    import tempfile
-    from contextlib import redirect_stderr, redirect_stdout
-    from unittest.mock import patch
-
-    import history
-    if not GITLEAKS.is_file() or gitleaks_run.too_old(str(GITLEAKS)):
-        print("cli: tes riwayat gitleaks-tak-jalan DILEWATI (gitleaks tak ada / terlalu lama)")
-        return
-    with tempfile.TemporaryDirectory() as td, history.temp_history_dir():
-        repo = Path(td) / "app"
-        (repo / "lib").mkdir(parents=True)
-        (repo / "pubspec.yaml").write_text("name: x\n")
-        (repo / "lib" / "k.dart").write_text('const awsKey = "' + "AKIA" + 'Z7Q3LPKW4RHN2XVD";\n')
-        g = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
-        for cmd in (["init", "-q"], ["add", "-A"], [*g, "commit", "-qm", "x"]):
-            subprocess.run(["git", "-C", str(repo), *cmd], check=True)
-        for old in (False, True):
-            out = io.StringIO()
-            with patch.object(sys, "argv", ["flutterscan", "--source", str(repo), "--stdout", "--quiet"]), \
-                    patch.object(gitleaks_run, "too_old", (lambda g: "terlalu lama") if old else gitleaks_run.too_old), \
-                    redirect_stdout(out), redirect_stderr(io.StringIO()):
-                assert main() == 0, old
-        diff = json.loads(out.getvalue())["previous_scan"]
-        assert not diff["fixed"] and len(diff["unchecked"]) == 1, diff
-        assert "belum dicek ulang" in history_line(diff), history_line(diff)
-
-
-def _check_remember() -> None:
-    """Riwayat tak boleh menimpa data laporan: laporan source memakai key `history` untuk secret riwayat git."""
-    import history
-    with history.temp_history_dir():
-        rep = {"history": [{"RuleID": "x"}], "summary": {"score": None}}
-        item = {"id": "S-1", "severity": "high", "title": "t"}
-        remember("source", rep, [item], "com.x", "X", "/r.json")
-        diff = remember("source", rep, [], "com.x", "X", "/r.json")
-        assert rep["history"] == [{"RuleID": "x"}], "secret riwayat git tertimpa"
-        assert [f["id"] for f in diff["fixed"]] == ["S-1"] and history_line(diff).endswith("0 baru, 1 beres, 0 masih ada")
-
-
 # ---------- entrypoint ----------
 
 def build_parser() -> argparse.ArgumentParser:
@@ -716,69 +714,6 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--selfcheck", action="store_true", help="tes aturan classifier + renderer, tanpa APK")
     ap.add_argument("-V", "--version", action="version", version=f"flutterscan {VERSION}")
     return ap
-
-
-def run_selfcheck(ap: argparse.ArgumentParser) -> int:
-    """--selfcheck: tes aturan, renderer, dan modul lain tanpa APK, lalu tampilkan doctor."""
-    if not check_python()[0]:   # tes aturan butuh lib wajib (cvss); tanpa itu tampilkan `cara:` saja
-        return doctor(GITLEAKS)
-    fscan._selfcheck()
-    rnd._selfcheck()
-    # gitleaks_status JUJUR: diminta tapi biner absen → ran=False (bukan "0 secret = aman")
-    assert gitleaks_status(True, False)["ran"] is False, "gitleaks absen harus ran=False"
-    assert gitleaks_status(True, False)["reason"], "alasan skip harus ada"
-    assert gitleaks_status(True, True) == {"requested": True, "ran": True, "reason": None}, "ada biner harus ran"
-    assert gitleaks_status(False, True)["ran"] is False, "--no-gitleaks harus ran=False"
-    import source_scan
-    source_scan._selfcheck(GITLEAKS)
-    gitleaks_run._selfcheck(str(GITLEAKS) if GITLEAKS.is_file() else None)
-    import source_config
-    source_config._selfcheck()
-    import osv
-    osv._selfcheck()
-    import render_source
-    render_source._selfcheck()
-    import ios_bridge
-    ios_bridge._selfcheck()
-    assert ios_ready()[0], "lib wajib scan iOS (cvss) ada -> kemampuan iOS aktif"
-    _selfcheck_ios_cli()
-    import merge
-    merge._selfcheck()
-    _check_stable_ids()
-    import history
-    history._selfcheck()
-    history._selfcheck_unchecked()
-    _check_remember()
-    _check_skipped_gitleaks_history()
-    import leak_selfcheck
-    leak_selfcheck.run(sys.modules[__name__])
-    assert "SecretHash" not in to_json({"a": [{"SecretHash": "abc", "File": "x"}]}), "hash tak boleh ke laporan"
-    _check_cli_helpers(ap)
-    print("cli selfcheck OK")
-    return doctor(GITLEAKS)
-
-
-def _check_cli_helpers(ap: argparse.ArgumentParser) -> None:
-    """Laporan gabungan, nama file, gate --fail-under, mode scan, dan default --format."""
-    import merge as _mg
-    rs = report_set(_mg.merge(*_mg._fixture()))
-    assert sorted(rs) == ["apk", "gabungan", "source"] and all("<html" in h for h in rs.values()), "3 laporan"
-    assert "lib/k.dart" not in rs["apk"] and "lib/k.dart" in rs["gabungan"], "laporan APK tak boleh memuat isi repo"
-    assert _slug({"apk": {"target": {"app_name": "Todo App!"}}}) == "todo-app"
-    import io
-    import tempfile
-    from contextlib import redirect_stdout
-    with tempfile.TemporaryDirectory() as td:   # review: nama berversi tak boleh terpotong
-        with redirect_stdout(io.StringIO()):
-            write_report({}, "<p>", Path(td) / "combined-app-1.2.0", "both", False)
-        assert sorted(p.name for p in Path(td).iterdir()) == ["combined-app-1.2.0.html", "combined-app-1.2.0.json"]
-    assert _slug({"apk": {"target": {"app_name": "待办"}}, "package": "com.x.todo"}) == "com-x-todo", "non-Latin -> paket"
-    assert [fail_under_gate(60, 70, "a"), fail_under_gate(80, 70, "a"), fail_under_gate(None, 70, "a"),
-            fail_under_gate(10, None, "a")] == [1, 0, 0, 0], "gate --fail-under"
-    assert [scan_mode("a.apk", "repo"), scan_mode(None, "repo"), scan_mode("a.apk", None)] == [
-        "combined", "source", "apk"], "APK + repo wajib jadi satu laporan"
-    assert SOURCE_DEFAULT_FORMAT == "json", "laporan HTML source tidak boleh dibuat tanpa diminta"
-    assert ap.get_default("format") is None, "--format tanpa default supaya --source jatuh ke json"
 
 
 def update_osv() -> int:
@@ -815,7 +750,8 @@ def main() -> int:
     ap = build_parser()
     a = ap.parse_args()
     if a.selfcheck:
-        return run_selfcheck(ap)
+        import cli_selfcheck
+        return cli_selfcheck.run_selfcheck(ap)
     if a.update_osv:
         return update_osv()
     mode = scan_mode(a.apk, a.source)

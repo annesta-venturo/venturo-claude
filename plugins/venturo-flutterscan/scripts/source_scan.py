@@ -280,7 +280,33 @@ NO_GIT_REASON = ("folder ini bukan repo git (atau git tak terpasang): secret di 
                  "dan file kredensial ter-commit TIDAK dipindai")
 
 
-def scan(repo: Path, gitleaks: Path | None) -> dict:
+GITLEAKS_DISABLED = "dinonaktifkan (--no-gitleaks)"
+
+
+def _gitleaks_state(gitleaks: Path | None, use_gitleaks: bool) -> dict:
+    """Apakah gitleaks dijalankan; ran=False selalu dengan alasan (bukan berarti bersih)."""
+    if not use_gitleaks:
+        return {"ran": False, "reason": GITLEAKS_DISABLED}
+    if not gitleaks or not gitleaks.is_file():
+        return {"ran": False, "reason": f"biner gitleaks tak ditemukan ({gitleaks}); "
+                                        "pasang gitleaks atau set FLUTTERSCAN_GITLEAKS"}
+    return {"ran": True, "reason": None, "values_read": False}
+
+
+def _split_outside_app(report: dict, prefix: str) -> dict:
+    """Monorepo: temuan yang file-nya di luar folder app Flutter (mis. server/, web/) dipindah ke
+    `outside_app`. Tetap dilaporkan (secret ter-commit tetap bocor di repo), tapi bukan temuan app."""
+    if not prefix:
+        return report
+    out = {**report, "outside_app": {"app_dir": prefix}}
+    for key, path_of in (("credential_files", "path"), ("history", "File"), ("working_tree", "File")):
+        if key in report:
+            out[key] = [x for x in report[key] if x[path_of].startswith(prefix)]
+            out["outside_app"][key] = [x for x in report[key] if not x[path_of].startswith(prefix)]
+    return out
+
+
+def scan(repo: Path, gitleaks: Path | None, use_gitleaks: bool = True) -> dict:
     assets = pubspec_assets(repo)
     try:
         root = Path(_git(repo, "rev-parse", "--show-toplevel").strip())
@@ -309,17 +335,15 @@ def scan(repo: Path, gitleaks: Path | None) -> dict:
         "credential_files": [{"path": p, "template": bool(TEMPLATE_RX.search(p)),
                               "ships_in_apk": shipped(p)} for p in cred],
     }
-    if not gitleaks or not gitleaks.is_file():
-        report["gitleaks"] = {"ran": False, "reason": f"biner gitleaks tak ditemukan ({gitleaks}); "
-                                                      "pasang gitleaks atau set FLUTTERSCAN_GITLEAKS"}
-        return report
+    report["gitleaks"] = _gitleaks_state(gitleaks, use_gitleaks)
+    if not report["gitleaks"]["ran"]:
+        return _split_outside_app(report, prefix)
     try:
         history, tree = _gitleaks(gitleaks, "git", root), _scan_tree(gitleaks, root, assets, prefix)
     except gitleaks_run.Unavailable as e:   # versi lama / garam gagal: tidak dicek, BUKAN 0 secret
         report["gitleaks"] = {"ran": False, "reason": str(e)}
-        return report
-    report["gitleaks"] = {"ran": True, "reason": None, "values_read": False,
-                          "not_scanned": list(gitleaks_run.NOT_SCANNED_REPO)}
+        return _split_outside_app(report, prefix)
+    report["gitleaks"]["not_scanned"] = list(gitleaks_run.NOT_SCANNED_REPO)
     if blind := history_blind(root):
         report["gitleaks"]["history_blind"] = blind
     report["gitleaks"].update(scan_gaps(root))
@@ -327,7 +351,7 @@ def scan(repo: Path, gitleaks: Path | None) -> dict:
         report["gitleaks"]["repo_ignore_file"] = gitleaks_run.IGNORE_FILE
     report["history"] = tag(history)
     report["working_tree"] = tag(tree)
-    return report
+    return _split_outside_app(report, prefix)
 
 
 def _selfcheck(gitleaks: Path | None) -> None:
@@ -450,6 +474,50 @@ def _selfcheck(gitleaks: Path | None) -> None:
         hashes = {f["File"]: f["SecretHash"] for f in rep["working_tree"]}
         assert hashes["lib/k.dart"] == hashes[".env"], "nilai sama di dua file = hash sama (tanda ikut nilai)"
     print("source_scan selfcheck OK (termasuk tes anti-bocor)")
+
+
+def _git_commit_all(repo: Path) -> None:
+    g = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(repo), *g, "commit", "-qm", "x"], check=True)
+
+
+def _selfcheck_app_scope(gitleaks: Path | None) -> None:
+    """--no-gitleaks benar-benar melewati gitleaks; di monorepo, secret & file kredensial di luar
+    folder app dipisah ke `outside_app` (tidak masuk daftar temuan app)."""
+    fake = "AKIA" + "Z7Q3LPKW4RHN2XVD"   # dirakit runtime supaya file ini tak memicu scanner
+    with tempfile.TemporaryDirectory() as td:
+        root, app = Path(td), Path(td) / "mobile"
+        (app / "lib").mkdir(parents=True)
+        (root / "server").mkdir()
+        (app / "pubspec.yaml").write_text("name: x\nflutter:\n  assets:\n    - .env\n")
+        (app / "lib" / "k.dart").write_text(f'const awsKey = "{fake}";\n')
+        (root / "server" / "k.js").write_text(f'const awsKey = "{fake}";\n')
+        (root / "server" / ".env").write_text("X=1\n")
+        _git_commit_all(root)
+        off = scan(app, Path("/tidak-ada/gitleaks"), use_gitleaks=False)
+        assert off["gitleaks"] == {"ran": False, "reason": GITLEAKS_DISABLED} and "history" not in off, off
+        assert [c["path"] for c in off["credential_files"]] == [], off
+        assert [c["path"] for c in off["outside_app"]["credential_files"]] == ["server/.env"], off
+        if not gitleaks or not gitleaks.is_file() or gitleaks_run.too_old(str(gitleaks)):
+            print("source_scan app-scope OK (tes gitleaks monorepo DILEWATI: gitleaks tak ada / terlalu lama)")
+            return
+        import history
+        with history.temp_history_dir():   # garam hash ke riwayat sementara, bukan ~/.venturo
+            rep = scan(app, gitleaks)
+        files = lambda xs: {f["File"] for f in xs}  # noqa: E731
+        assert files(rep["working_tree"]) == files(rep["history"]) == {"mobile/lib/k.dart"}, rep
+        out = rep["outside_app"]
+        assert out["app_dir"] == "mobile/" and files(out["working_tree"]) == files(out["history"]) == {"server/k.js"}, rep
+        flat = Path(td) / "flat"
+        (flat / "lib").mkdir(parents=True)
+        (flat / "pubspec.yaml").write_text("name: y\n")
+        (flat / "lib" / "k.dart").write_text(f'const awsKey = "{fake}";\n')
+        _git_commit_all(flat)
+        with history.temp_history_dir():
+            assert "outside_app" not in scan(flat, gitleaks), "repo biasa (app di root git): tak ada bagian di luar app"
+    print("source_scan app-scope OK")
 
 
 if __name__ == "__main__":
