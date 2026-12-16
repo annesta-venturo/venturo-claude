@@ -96,9 +96,17 @@ KNOWN_TERMS = re.compile(r"(?i)pkcs\d+|sha\d+|aes\d*|x509|base64|utf\d+|[hre]s\d
                          r"|tls\d*|api\d+|v\d+(?=[_-]|$)|\d+x\d+|android\d*|ios\d*")
 
 
+# awalan key/token yang pasti (isi sisanya bisa huruf semua, mis. AWS AKIACPNDBVKAAOMPSMCR)
+KNOWN_SECRET_PREFIX = re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}|gh[pousr]_[A-Za-z0-9]{20,}|sk_(?:live|test)_\w{10,}"
+                                 r"|AIza[\w-]{30,}|xox[baprs]-[\w-]{10,}|sb_(?:secret|publishable)_[\w-]{10,}|eyJ[\w-]{10,}")
+
+
 def looks_random(text: str) -> bool:
     """Ada deretan 12+ karakter huruf+angka bercampur (bentuk key/token), walau dipisah `_`/`-`.
     Istilah teknis yang dikenal (KNOWN_TERMS) dibuang dulu supaya nama algoritma tak dianggap key."""
+    if KNOWN_SECRET_PREFIX.search(text):   # bentuk key yang dikenal: selalu dianggap key, apa pun isinya
+        return True
+
     def mixed(seg: str) -> bool:
         return bool(re.search(r"\d", seg) and re.search(r"[A-Za-z]", seg))
     for w in re.findall(r"[A-Za-z0-9_-]{12,}", text):
@@ -120,7 +128,10 @@ GHSA_RX = re.compile(r"(?i)GHSA(-[a-z0-9]{4}){3}")   # ID advisory (juga di URL 
 # nama algoritma JCA: aman bila SELURUHNYA tersusun dari istilah kripto ini (RSA_ECB_OAEPwithSHA_256andMGF1Padding)
 JCA_WORDS = re.compile(r"(?i)rsa|ecb|oaep|with|sha|and|mgf\d|padding|pbkdf2|hmac|aes|gcm|cbc|pkcs\d|no|des|pbe|\d+|[_-]")
 # label host / nama file: diikuti `.domain` atau `.ext` lalu batas (bukan segmen JWT `xxx.eyJ...`)
-HOST_OR_FILE_NEXT = re.compile(r"\.[A-Za-z]{2,10}(?=$|[/:\s\"')<>,;]|\.[A-Za-z])")
+# hanya TLD / ekstensi dari daftar tetap: `token.toString()`, `x.length;`, `key.Then` tetap disaring
+_TLD = r"com|net|org|io|id|dev|app|co|cloud|me|ai|xyz|info|biz|us|uk|sg|my|jp|cn|in|de|fr|br|au|ru|edu|gov"
+_EXT = r"json|xml|plist|dart|kt|java|swift|m|h|gradle|kts|yaml|yml|properties|txt|env|js|html|so|dex|arsc|png|jpg"
+HOST_OR_FILE_NEXT = re.compile(rf"\.(?:(?:[A-Za-z0-9-]+\.)*(?:{_TLD})(?=$|[/:\s\"')<>,;])|(?:{_EXT})(?=$|[:\s\"')<>,;]))")
 
 
 def _public_token(text: str, m) -> bool:

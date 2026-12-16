@@ -202,7 +202,11 @@ def history_blind(root: Path) -> list[str]:
                 continue
             # pola glob + nama atributnya saja; teks lain di baris itu (bisa apa saja) tak ditampilkan
             pat = ln.split()[0]
-            pat = pat if len(pat) <= 80 and not looks_random(pat) else "(pola tidak ditampilkan)"
+            # pola glob / path biasa; bagian yang mencampur huruf+angka (bentuk key) membuat seluruh pola disembunyikan
+            parts = re.split(r"[/._*\[\]{}?!-]+", pat)
+            ok = (len(pat) <= 80 and re.fullmatch(r"[\w/.*\[\]{}?!-]+", pat) and not looks_random(pat)
+                  and not any(re.search(r"\d", x) and re.search(r"[A-Za-z]", x) and len(x) > 3 for x in parts))
+            pat = pat if ok else "(pola tidak ditampilkan)"
             attr = m.group(2) if not m.group(2).startswith("diff=") else "diff=<driver>"
             out.append(f"{where}: {pat} {attr}")
     return out

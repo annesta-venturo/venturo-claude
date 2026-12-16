@@ -188,7 +188,8 @@ def _check_mask(c: dict[str, str]) -> None:
     """Jaring pengaman: data publik berbentuk acak tetap tampil (review ke-3), nilai secret tidak."""
     from ios.common import mask_random
     assert all(mask_random(t) == t for t in MASK_KEEP), [mask_random(t) for t in MASK_KEEP]
-    for v in (f"key {c['aws']}.", f"token={c['ghp']} ", c["jwt"], c["sb"]):
+    for v in (f"key {c['aws']}.", f"token={c['ghp']} ", c["jwt"], c["sb"], f"{c['ghp']}.toString()",
+              f"{c['aws']}.length;", f"{c['sb']}.Then", "key AKIA" + "CPNDBVKAAOMPSMCR."):   # AWS huruf semua
         assert "disembunyikan" in mask_random(v), mask_random(v)
 
 
