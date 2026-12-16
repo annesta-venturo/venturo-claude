@@ -294,7 +294,7 @@ def scan_embedded_secrets(txt: str) -> list[dict]:
     out: list[dict] = []
     for label, rx in _SECRET_RX:
         for m in sorted(set(re.findall(rx, txt)))[:5]:
-            out.append({"type": label, "match": m})
+            out.append({"type": label, "match": m, "digest": gitleaks_run.value_digest(m)})
     return out[:10]
 
 
@@ -349,11 +349,13 @@ def scan_backend_keys(txt: str) -> list[dict]:
     out: list[dict] = []
     for m in sorted({m.group(0) for m in _SB_KEY_RX.finditer(txt)})[:5]:
         kind = "secret" if m.startswith("sb_secret_") else "public"
-        out.append({"type": "Supabase key", "kind": kind, "role": None, "masked": _mask(m)})
+        out.append({"type": "Supabase key", "kind": kind, "role": None, "masked": _mask(m),
+                    "digest": gitleaks_run.value_digest(m)})
     for m in sorted(set(_JWT_RX.findall(txt)))[:5]:
         role = _jwt_role(m)
         kind = {"service_role": "secret", "anon": "public"}.get(role or "", "token")
-        out.append({"type": "JWT", "kind": kind, "role": role, "masked": _mask(m)})
+        out.append({"type": "JWT", "kind": kind, "role": role, "masked": _mask(m),
+                    "digest": gitleaks_run.value_digest(m)})
     return out
 
 
@@ -399,7 +401,7 @@ def _facts_from_text(txt: str) -> dict:
         # server benar melayani cleartext → temuan ditandai needs-dynamic).
         # host tanpa titik selain localhost = teks petunjuk terjemahan (http://deine-server-ip), bukan URL
         # URL yang diikuti '@' = bagian userinfo (user:password@host), bukan host: dilewati
-        "cleartext_urls": sorted({u for u in [m.group(0) for m in re.finditer(r'http://[A-Za-z0-9.\-]+(?::\d{2,5})?(?![\w@.:-])', txt)]
+        "cleartext_urls": sorted({u for u in [m.group(0) for m in re.finditer(r'http://[A-Za-z0-9.\-]+(?::\d{2,5})?(?![\w.-])(?![^\s/"\'@]*@)', txt)]
                                   + [f"http://{h}" for h in re.findall(r'http://[^\s/@"\']+@([A-Za-z0-9.\-]+)', txt)]
                                   if not any(b in u.lower() for b in DOC_BLOCK)
                                   and not _is_placeholder_host(u[7:].split(":")[0].lower())
@@ -416,7 +418,8 @@ def _facts_from_text(txt: str) -> dict:
         # yang terkubur di snapshot Dart (gitleaks sering lewat di .so biner)
         "fb_buckets": sorted({b.lower() for b in re.findall(
             r'[a-z0-9][a-z0-9.-]*\.(?:firebasestorage\.app|appspot\.com)', txt, re.I)})[:10],
-        "dart_api_keys": sorted(set(re.findall(r'AIza[A-Za-z0-9_-]{35}', txt)))[:5],
+        "dart_api_keys": (aiza := sorted(set(re.findall(r'AIza[A-Za-z0-9_-]{35}', txt)))[:5]),
+        "dart_api_key_digests": [gitleaks_run.value_digest(k) for k in aiza],
         "embedded_secrets": scan_embedded_secrets(txt),   # AWS/GitHub/Stripe/PEM di biner (gitleaks lewati .so)
         "backend_keys": scan_backend_keys(txt),           # Supabase sb_*/JWT, diklasifikasi secret/public/token
         "sentry_setuser": "setUser" in txt and "Sentry" in txt,

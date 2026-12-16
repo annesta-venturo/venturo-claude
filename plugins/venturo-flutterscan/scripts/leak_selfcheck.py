@@ -179,11 +179,25 @@ FIXTURE_FACTS = {"package": "com.leak.apk", "min_sdk": 24, "target_sdk": 34, "is
                  "allow_backup_attr": "false", "sig_v2": True, "res_keys": [], "nsc": {"found": False}, "deeplinks": []}
 
 
+MASK_KEEP = ("GHSA-4v2w-9r5x-8fm3 (https://osv.dev/vulnerability/GHSA-4v2w-9r5x-8fm3)",
+             "https://d1a2b3c4d5e6f7.cloudfront.net/x", "myapp-1a2b3c4d5e6f.herokuapp.com",
+             "RSA_ECB_OAEPwithSHA_256andMGF1Padding", "PBKDF2WithHmacSHA256", "assets/myproj-a1b2c3d4e5f6.json:1")
+
+
+def _check_mask(c: dict[str, str]) -> None:
+    """Jaring pengaman: data publik berbentuk acak tetap tampil (review ke-3), nilai secret tidak."""
+    from ios.common import mask_random
+    assert all(mask_random(t) == t for t in MASK_KEEP), [mask_random(t) for t in MASK_KEEP]
+    for v in (f"key {c['aws']}.", f"token={c['ghp']} ", c["jwt"], c["sb"]):
+        assert "disembunyikan" in mask_random(v), mask_random(v)
+
+
 def run(cli) -> None:
     import history
     # tanpa gitleaks yang layak, jalur lain (string Dart, iOS, config) tetap diuji; cek gitleaks dilewati
     gl_ok = cli.GITLEAKS.is_file() and not cli.gitleaks_run.too_old(str(cli.GITLEAKS))
     c = _canaries()
+    _check_mask(c)
     with tempfile.TemporaryDirectory() as td, history.temp_history_dir() as hist:
         t = Path(td)
         apk, ipa, repo, out = t / "leak.apk", t / "leak.ipa", t / "repo", t / "out"

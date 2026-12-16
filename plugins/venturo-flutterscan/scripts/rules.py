@@ -6,6 +6,7 @@ from pathlib import Path
 
 from facts import LOOPBACK_HOSTS, WEBVIEW_PLUGINS
 from findings import DANGEROUS, Findings, host_only
+from gitleaks_run import values_content
 
 # Dart tanpa --obfuscate: low (bukan info) supaya skor turun & masuk rencana perbaikan;
 # info gampang diabaikan user awam, padahal perbaikannya murah (satu flag build).
@@ -85,13 +86,15 @@ def _backend_key_findings(keys: list[dict], B: str, F: Findings) -> None:
     anon/publishable memang dirancang tertanam di klien (high = alarm palsu), tapi RLS wajib dicek (medium)."""
     def _of(kind): return [k["masked"] for k in keys if k["kind"] == kind]
     def _label(k): return f"{k['type']}" + (f" role={k['role']}" if k["role"] else "") + f": {k['masked']}"
+    # ID ikut nilai key (hash bergaram): key diganti = temuan baru, tanda dicek aman lama tak menutupinya
+    def _c(kind): return values_content(k.get("digest") for k in keys if k["kind"] == kind)
     secret, public, token = _of("secret"), _of("public"), _of("token")
     if secret:
         F.add(B, "critical", "suspected", "MSTG-STORAGE-1",
               "Key admin backend (Supabase secret/service_role) tertanam di APK",
               "libapp.so (Dart/biner)", f"{len(secret)} key admin",
               "Cabut & rotasi key ini sekarang. Key admin hanya boleh di server/Edge Function, klien pakai anon/publishable.",
-              cwe="CWE-798", tags=["secret"], cvss="ADMIN_KEY",
+              cwe="CWE-798", tags=["secret"], cvss="ADMIN_KEY", content=_c("secret"),
               why=("Severity critical (suspected): sb_secret_ / JWT role=service_role melewati RLS, jadi pemegangnya punya akses penuh ke database proyek. "
                   "Bukan high: key bisa diambil siapa pun lewat internet tanpa syarat dan memberi baca, ubah, hapus seluruh data, jadi semua faktor CVSS di titik terburuk. "
                   "Tetap suspected karena statik tidak bisa memastikan key masih aktif."),
@@ -102,7 +105,7 @@ def _backend_key_findings(keys: list[dict], B: str, F: Findings) -> None:
               "Token JWT tertanam di APK (peran tidak dikenal)",
               "libapp.so (Dart/biner)", f"{len(token)} JWT tanpa role anon/service_role",
               "Cek token ini dipakai untuk apa. Token akses jangan di-hardcode; ambil dari login/backend saat runtime.",
-              cwe="CWE-798", tags=["secret"], cvss="JWT_TOKEN",
+              cwe="CWE-798", tags=["secret"], cvss="JWT_TOKEN", content=_c("token"),
               why=("Severity medium (suspected): JWT yang di-hardcode bisa jadi token akses berumur panjang. "
                   "Bukan high: perannya tidak dikenal dan masa berlakunya tidak terlihat statik (bisa token uji yang sudah kedaluwarsa). "
                   "Bukan low: kalau masih berlaku, siapa pun yang punya APK bisa memakai akses yang sama."),
@@ -115,6 +118,7 @@ def _backend_key_findings(keys: list[dict], B: str, F: Findings) -> None:
               "Pastikan Row Level Security aktif di SEMUA tabel dan policy-nya membatasi per user.",
               cwe="CWE-284", tags=["config"],
               why=ACCESS_RULES_WHY.format(svc="database Supabase", rules="RLS (Row Level Security)"), cvss="ACCESS_RULES",
+              content=_c("public"),
               must_check=MUST_CHECK_SUPABASE,
               impact="Bila ada tabel tanpa RLS, siapa pun yang memegang key ini bisa membaca/mengubah tabel tersebut.",
               detail="\n".join(_label(k) for k in keys if k["kind"] == "public"), highlight=public)
@@ -584,7 +588,7 @@ def apply_rules(facts: dict, re_facts: dict, secrets: list[dict], F: Findings) -
         F.add(B, "medium", "suspected", "MSTG-PLATFORM-1", "API key Google tertanam di snapshot Dart — tak terbukti dibatasi",
               "libapp.so (Dart)", f"{len(dart_keys)} key AIza… di object pool (tak terlihat di resources)",
               "Batasi API key (Application+API restrictions di Google Cloud).", cwe="CWE-312", tags=["config"],
-              cvss="GOOGLE_KEY",
+              cvss="GOOGLE_KEY", content=values_content(re_facts.get("dart_api_key_digests") or []),
               why=("Severity medium (suspected): key Google tertanam di kode Dart dan tidak terbukti dibatasi. "
                   "Bukan high: key ini tidak membuka data dengan sendirinya, data tetap dijaga Rules. "
                   "Bukan low: tanpa batasan paket/SHA-1 bisa dipakai dari luar (kuota/biaya), dan sering lolos review karena terkubur di libapp.so."),
@@ -602,6 +606,7 @@ def apply_rules(facts: dict, re_facts: dict, secrets: list[dict], F: Findings) -
               "libapp.so (Dart/biner)", f"{len(secs)} secret: {', '.join(types)}",
               "Cabut & rotasi secret yang bocor; jangan hardcode di klien — pakai backend / secret manager.",
               cwe="CWE-798", tags=["secret"], cvss="EMBEDDED_SECRET",
+              content=values_content(s.get("digest") for s in secs),
               why=("Severity critical (suspected): pola secret berketepatan tinggi (AWS/GitHub/Stripe/PEM, prefiks khas) ada di libapp.so (CVSS 9.3). "
                   "Bukan high: pola ini jarang salah, siapa pun bisa mengambilnya tanpa syarat, dan nilainya memberi akses penuh ke cloud/repo/pembayaran. "
                   "Tetap suspected karena statik tidak bisa memastikan key masih aktif."),

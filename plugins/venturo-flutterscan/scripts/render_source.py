@@ -57,9 +57,11 @@ def _notices(rep: dict, resolved: list[dict] | None = None) -> str:
 
 
 def render_source(rep: dict) -> str:
-    rep = public(rep)   # jaring pengaman (SecretHash tetap: dipakai menghitung ID)
+    # ID dihitung dari laporan MENTAH (sama persis dengan riwayat/JSON), baru teksnya disaring:
+    # menyaring dulu mengubah path -> ID beda -> `--cek <ID dari HTML>` gagal
+    secrets, libs = public(secret_items(rep)), public(library_items(rep.get("libraries") or {}))
+    rep = public(rep)   # jaring pengaman untuk sisa halaman
     cfg, lib = rep.get("config") or {}, rep.get("libraries") or {}
-    secrets, libs = secret_items(rep), library_items(lib)
     configs = sorted(cfg.get("findings") or [], key=lambda f: SEV_ORDER.get(f["severity"], 9))
     allc = secrets + configs + libs
     counts = {s: sum(1 for c in allc if c["severity"] == s) for s in SEV_LABEL}
@@ -170,6 +172,11 @@ def _selfcheck() -> None:
                 "cvss": {"score": 7.5, "vector": "CVSS:3.1/AV:N", "version": "CVSS_V3"}, "fixed": ["5.0.0"], "url": "u"}]}}
     page = render_source(rep)
     assert page.count('<article class="finding sev-critical"') == 1, "file sekarang + 2 commit = satu kartu"
+    # review ke-3 PR #27: ID di HTML = ID riwayat, walau nama file berbentuk acak (kunci Firebase admin)
+    odd = {**s, "File": "assets/myproj-firebase-adminsdk-x1y2z-1a2b3c4d5e.json", "SecretHash": "c" * 12}
+    raw = {"repo": "/x/app", "app_dir": ".", "gitleaks": {"ran": True}, "working_tree": [odd], "history": []}
+    ids = [x["id"] for x in secret_items(raw)]
+    assert all(i in render_source(raw) for i in ids), "ID secret di HTML harus sama dengan riwayat"
     for needle in ("2 commit", "IKUT ke APK", "Naikkan ke versi 5.0.0", "${allowBackup}", "1</b> Critical"):
         assert needle in page, f"HTML tanpa '{needle}'"
     off = render_source({**rep, "gitleaks": {"ran": False, "reason": "biner tak ada"}, "working_tree": [], "history": []})

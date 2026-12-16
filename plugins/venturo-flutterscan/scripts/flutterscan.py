@@ -297,6 +297,22 @@ def _selfcheck() -> None:
     assert {i for _, i, _ in shifted} == {i for loc, i, _ in got if "prod" in loc}, "baris geser: ID tetap"
     rotated = _ids([_gl("assets/prod/.env", 1, "c" * 12)])
     assert rotated[0][1] not in {i for _, i, _ in got}, "nilai dirotasi: ID baru, tanda lama tak ikut"
+    # review ke-3 PR #27: Dart AOT menyimpan 'http://h:$port' sebagai literal "http://h:" -> tetap terdeteksi;
+    # userinfo (user:pw@host) -> host saja
+    cu = _facts_from_text('"http://api.x.id:" "http://10.0.2.2:" http://u:97132@api.leak.id/x')["cleartext_urls"]
+    assert cu == ["http://10.0.2.2", "http://api.leak.id", "http://api.x.id"], cu
+    # review ke-3 PR #27: temuan gabungan libapp.so (secret, AIza, Supabase/JWT) ID-nya ikut nilai secret
+    def _lib_ids(d):
+        rf = {"re_source": "strings", "dart_api_keys": ["k"], "dart_api_key_digests": [d],
+              "embedded_secrets": [{"type": "Stripe live key", "match": "m", "digest": d}],
+              "backend_keys": [{"type": "Supabase key", "kind": k, "role": None, "masked": "x", "digest": d}
+                               for k in ("secret", "public", "token")]}
+        Fl = Findings(); apply_rules({}, rf, [], Fl)
+        return sorted(x["id"] for x in Fl.items if x["category"] in ("MSTG-STORAGE-1", "MSTG-PLATFORM-1")
+                      and x["source"] != "gitleaks")
+    one = _lib_ids("a" * 12)
+    assert len(one) >= 5 and one == _lib_ids("a" * 12), one
+    assert not set(one) & set(_lib_ids("b" * 12)), "key diganti: semua ID temuan libapp berganti"
     # plugin Android dari registrant DEX: WebView desktop-only tak boleh jadi temuan Android
     reg = b"Error registering plugin webview_flutter_android, io.flutter.plugins.webviewflutter.X"
     assert android_plugins([reg, b"junk"]) == ["webview_flutter_android"], "plugin registrant parse"

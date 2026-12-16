@@ -115,9 +115,25 @@ KEEP_RAW = frozenset({"id", "mid", "origin_id", "Commit", "commits", "vector", "
                       "remediation", "recommendation", "why", "impact", "must_check", "cvss_note", "basis"})
 
 
+# Token berbentuk acak yang tetap boleh tampil karena memang data publik:
+GHSA_RX = re.compile(r"(?i)GHSA(-[a-z0-9]{4}){3}")   # ID advisory (juga di URL osv.dev)
+# nama algoritma JCA: aman bila SELURUHNYA tersusun dari istilah kripto ini (RSA_ECB_OAEPwithSHA_256andMGF1Padding)
+JCA_WORDS = re.compile(r"(?i)rsa|ecb|oaep|with|sha|and|mgf\d|padding|pbkdf2|hmac|aes|gcm|cbc|pkcs\d|no|des|pbe|\d+|[_-]")
+# label host / nama file: diikuti `.domain` atau `.ext` lalu batas (bukan segmen JWT `xxx.eyJ...`)
+HOST_OR_FILE_NEXT = re.compile(r"\.[A-Za-z]{2,10}(?=$|[/:\s\"')<>,;]|\.[A-Za-z])")
+
+
+def _public_token(text: str, m) -> bool:
+    tok = m.group(0)
+    return bool(GHSA_RX.fullmatch(tok) or not JCA_WORDS.sub("", tok) or HOST_OR_FILE_NEXT.match(text, m.end()))
+
+
 def mask_random(text: str) -> str:
-    """Jaring pengaman terakhir: deretan berbentuk key/token (huruf+angka bercampur, 12+) disembunyikan."""
-    return re.sub(r"[A-Za-z0-9_-]{12,}", lambda m: "(disembunyikan)" if looks_random(m.group(0)) else m.group(0), text)
+    """Jaring pengaman terakhir: deretan berbentuk key/token (huruf+angka bercampur, 12+) disembunyikan,
+    kecuali bentuk publik yang dikenal: ID GHSA, nama algoritma, label host, dan nama file."""
+    return re.sub(r"[A-Za-z0-9_-]{12,}",
+                  lambda m: m.group(0) if not looks_random(m.group(0)) or _public_token(text, m) else "(disembunyikan)",
+                  text)
 
 
 def public(x, key: str | None = None, drop_hash: bool = False):

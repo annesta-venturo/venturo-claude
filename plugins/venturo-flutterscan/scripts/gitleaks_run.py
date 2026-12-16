@@ -12,7 +12,9 @@ Versi di bawah MIN_VERSION, versi tak terbaca, atau garam tak bisa dibuat -> git
 jalur --redact lama: 8.21.2 ke bawah juga melewatkan secret di file sekarang tanpa pesan apa pun."""
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import secrets as _rand
 import subprocess
@@ -80,25 +82,62 @@ def too_old(gitleaks: str) -> str | None:
             "(perbarui gitleaks, mis. `brew upgrade gitleaks`); secret TIDAK dicek")
 
 
+def _read_salt(path: Path) -> str | None:
+    try:
+        salt = path.read_bytes().decode("ascii").strip()
+    except (FileNotFoundError, UnicodeDecodeError):   # BOM / byte aneh = tak sah, dibuat ulang
+        return None
+    return salt if re.fullmatch(r"[0-9a-f]{32}", salt) else None
+
+
 def _salt() -> str:
     """Garam acak per laptop di folder riwayat: hash di laporan tak bisa dicocokkan dengan daftar password umum.
-    Hilang/terhapus = semua ID secret berganti (muncul sebagai baru, tanda lama tak terbawa): arah gagal yang aman."""
+    Hilang/terhapus = semua ID secret berganti (muncul sebagai baru, tanda lama tak terbawa): arah gagal yang aman.
+    Dibuat atomik: file baru dengan O_EXCL (dua scan pertama bersamaan memakai garam yang sama); file rusak
+    diganti lewat tmp + os.replace."""
     import history
     path = history.history_dir() / "secret-salt"
     try:
-        salt = path.read_text(encoding="ascii").strip() if path.exists() else ""
-        if not re.fullmatch(r"[0-9a-f]{32}", salt):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            salt = _rand.token_hex(16)
-            path.write_text(salt, encoding="ascii")
-            try:   # hanya pemilik; gagal (mis. FAT/Windows) tak menggagalkan scan, folder profil sudah privat
-                path.chmod(0o600)
-            except OSError:
-                pass
-        return salt
+        salt = _read_salt(path)
+        if salt:
+            return salt
+        path.parent.mkdir(parents=True, exist_ok=True)
+        new = _rand.token_hex(16)
+        if path.exists():   # ada tapi rusak
+            tmp = path.with_name(f"secret-salt.{_rand.token_hex(4)}.tmp")
+            tmp.write_text(new, encoding="ascii")
+            os.replace(tmp, path)
+        else:
+            try:
+                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            except FileExistsError:   # scan lain baru saja membuatnya: pakai milik dia
+                return _read_salt(path) or _salt()
+            with os.fdopen(fd, "w", encoding="ascii") as fh:
+                fh.write(new)
+        try:   # hanya pemilik; gagal (mis. FAT/Windows) tak menggagalkan scan, folder profil sudah privat
+            path.chmod(0o600)
+        except OSError:
+            pass
+        return _read_salt(path) or new
     except OSError as e:
         raise Unavailable(f"garam hash secret tak bisa dibuat di {path.parent} ({type(e).__name__}); "
                           "secret TIDAK dicek") from None
+
+
+def value_digest(value: str) -> str:
+    """Hash bergaram satu nilai secret yang ditemukan plugin sendiri (string libapp.so), setara SecretHash
+    gitleaks. Garam gagal -> acak: ID tak pernah stabil, tanda dicek aman tak pernah diwariskan (arah aman)."""
+    try:
+        salt = _salt()
+    except Unavailable:
+        return _rand.token_hex(HASH_HEX // 2)
+    return hashlib.sha256((salt + value).encode()).hexdigest()[:HASH_HEX]
+
+
+def values_content(digests) -> str | None:
+    """Satu `content` untuk temuan yang menggabungkan beberapa secret: nilai berganti = ID berganti."""
+    ds = sorted(d for d in digests if d)
+    return hashlib.sha256("|".join(ds).encode()).hexdigest()[:HASH_HEX] if ds else None
 
 
 def build_cmd(gitleaks: str, args: list[str], report: Path, template: Path) -> list[str]:
@@ -189,10 +228,12 @@ def _selfcheck(gitleaks: str | None) -> None:
         assert h["a/.env"] == h["b/.env"] != h["a/k.txt"], "nilai sama = hash sama, nilai beda = hash beda"
         import hashlib
         assert h["a/.env"] != hashlib.sha256(raw_values[0]).hexdigest()[:HASH_HEX], "hash harus bergaram"
+        sp = history.history_dir() / "secret-salt"
+        sp.write_bytes(b"\xef\xbb\xbf" + sp.read_bytes())   # BOM: dulu UnicodeDecodeError -> scan gagal
+        assert run(gitleaks, ["dir", "."], cwd=d) and _read_salt(sp), "garam rusak dibuat ulang, scan tetap jalan"
     print(f"gitleaks_run selfcheck OK (gitleaks {version(gitleaks)}, tes kanari lolos)")
 
 
 if __name__ == "__main__":
-    import os
     import shutil
     _selfcheck(os.environ.get("FLUTTERSCAN_GITLEAKS") or shutil.which("gitleaks"))

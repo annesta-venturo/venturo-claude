@@ -211,13 +211,18 @@ def record(e: dict) -> dict:
         # SETELAH last.json berhasil (kalau tidak, perbandingan berikutnya memakai basis yang salah)
         tmp.write_text(json.dumps(e, indent=1, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, last)
-        if old is not None:
-            (d / "prev.json.tmp").write_bytes(old)
-            os.replace(d / "prev.json.tmp", d / "prev.json")
     except OSError as err:
         tmp.unlink(missing_ok=True)
         print(f"  (riwayat scan tak tersimpan di {d}: {err}; perbandingan dilewati)", file=sys.stderr)
         return {**compare(None, e), "error": str(err)}
+    if old is not None:   # last.json sudah tersimpan: perbandingan tetap dilaporkan walau prev.json gagal
+        prev_tmp = d / "prev.json.tmp"
+        try:
+            prev_tmp.write_bytes(old)
+            os.replace(prev_tmp, d / "prev.json")
+        except OSError as err:
+            prev_tmp.unlink(missing_ok=True)
+            print(f"  (prev.json tak tersimpan di {d}: {err}; tanda (baru) di status bisa kurang tepat)", file=sys.stderr)
     return compare(prev, e)
 
 
@@ -504,6 +509,15 @@ def _selfcheck_review27b() -> None:
     with mock.patch("os.replace", side_effect=fail_on_last):
         assert record(entry("apk", "com.digits", "Digits", 90, [digits], "/d.html")).get("error")
     after = {n: (d / n).read_bytes() for n in ("last.json", "prev.json")}
+    other = {"id": "F-0ther1", "severity": "low", "title": "O2"}
+
+    def fail_on_prev(src, dst):   # last.json boleh, prev.json gagal (mis. file terkunci di Windows)
+        if str(dst).endswith("prev.json"):
+            raise OSError("terkunci")
+        return real_replace(src, dst)
+    with mock.patch("os.replace", side_effect=fail_on_prev):
+        diff = record(entry("apk", "com.digits", "Digits", 90, [digits, other], "/d.html"))
+    assert [f["id"] for f in diff["new"]] == ["F-0ther1"] and not (d / "prev.json.tmp").exists(), diff
     assert after == before and not (d / "last.json.tmp").exists(), "gagal di tengah: last/prev utuh, tanpa sisa .tmp"
 
 

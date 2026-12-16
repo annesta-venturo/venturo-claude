@@ -286,10 +286,14 @@ def scan(repo: Path, gitleaks: Path | None) -> dict:
                 "credential_files": [], "gitleaks": {"ran": False, "reason": NO_GIT_REASON}}
     rel = repo.resolve().relative_to(root.resolve()).as_posix()
     prefix = "" if rel == "." else rel + "/"
+    def shipped(path: str) -> bool:
+        """Ikut build rilis: lib/, asset pubspec, dan file native (res, kotlin, ios/Runner) - tracked maupun tidak."""
+        return path.startswith(prefix) and _ships(path[len(prefix):], assets, prefix)
+
     def tag(fs: list[dict]) -> list[dict]:
         out = []
         for f in fs:
-            ships = ships_in_apk(f["File"], assets, prefix) or bool(f.get("gitignored"))
+            ships = shipped(f["File"]) or bool(f.get("gitignored"))
             out.append({**f, "ships_in_apk": ships, **rate_secret(f.get("RuleID", ""), ships)})
         return out
 
@@ -299,7 +303,7 @@ def scan(repo: Path, gitleaks: Path | None) -> dict:
         "app_dir": prefix or ".",
         "pubspec_assets": assets,
         "credential_files": [{"path": p, "template": bool(TEMPLATE_RX.search(p)),
-                              "ships_in_apk": ships_in_apk(p, assets, prefix)} for p in cred],
+                              "ships_in_apk": shipped(p)} for p in cred],
     }
     if not gitleaks or not gitleaks.is_file():
         report["gitleaks"] = {"ran": False, "reason": f"biner gitleaks tak ditemukan ({gitleaks}); "
@@ -381,6 +385,9 @@ def _selfcheck(gitleaks: Path | None) -> None:
         (repo / "link.env").symlink_to(outside / "s.env")
         # audit: file di-gitignore tapi ikut APK (asset) tetap dipindai; build/ yang di-ignore tidak
         (repo / ".gitignore").write_text("assets/secret.env\nbuild/\nlib/secrets/\n")
+        (repo / "android/app/src/main/res/values").mkdir(parents=True)
+        (repo / "android/app/src/main/res/values/strings.xml").write_text(
+            "<resources><string name='k'>" + "AKIA" + "H7GFDSA2QWERTYUP" + "</string></resources>\n")
         (repo / "lib" / "secrets").mkdir(parents=True)
         (repo / "lib" / "secrets" / "keys.dart").write_text("const k = '" + "AKIA" + "P5LKJHGF4DSAQWER" + "';\n")
         (repo / "assets").mkdir(exist_ok=True)
@@ -421,6 +428,8 @@ def _selfcheck(gitleaks: Path | None) -> None:
         assert all("Name" not in f for f in rep["working_tree"] + rep["history"]), "isi file tak dibaca: tanpa Name"
         shipped = [f for f in rep["working_tree"] if f["File"] == "assets/secret.env"]
         assert shipped and shipped[0]["gitignored"] and shipped[0]["ships_in_apk"], "di-gitignore tapi ikut APK: dipindai"
+        res = [f for f in rep["working_tree"] if f["File"] == "android/app/src/main/res/values/strings.xml"]
+        assert res and res[0]["ships_in_apk"] and not res[0].get("gitignored"), "res ter-track ikut APK (review ke-3)"
         assert any(f["File"] == "lib/secrets/keys.dart" and f["gitignored"] for f in rep["working_tree"]), \
             "folder lib/ yang di-gitignore (ikut libapp.so) tetap dipindai"
         assert not any(f["File"].startswith("build/") for f in rep["working_tree"]), "build/ yang di-ignore tak dipindai"
