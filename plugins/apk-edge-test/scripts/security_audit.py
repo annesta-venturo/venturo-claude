@@ -21,6 +21,8 @@ from pathlib import Path
 
 from common import PNG_MAGIC, Gagal, Sesi, aapt_path, main, mask_password, now_wib, run
 
+WADAH_APK = "APK"  # sebutan file yang diaudit di judul temuan (ios.py: "app iOS")
+
 # ---------- manifest ----------
 
 RE_ELEMENT = re.compile(r"^\s*E: ([\w-]+)")
@@ -254,7 +256,7 @@ def limit_per_kind(found):
     return out
 
 
-def secret_issues(secrets):
+def secret_issues(secrets, wadah=WADAH_APK):
     by_kind = {}
     for s in secrets:
         by_kind.setdefault(s["kind"], []).append(s)
@@ -264,8 +266,8 @@ def secret_issues(secrets):
         advice = ("Wajar untuk app Firebase, tetapi pastikan key dibatasi (application restriction + API restriction) di Google Cloud Console."
                   if sev == "info" else
                   "Jangan simpan secret di app: pindahkan ke server, ganti (rotate) nilai yang terlanjur ada di APK, dan pakai HTTPS untuk semua endpoint.")
-        out.append(issue(sev, f"{kind} ditemukan di dalam APK", "; ".join(f"{s['value']} ({s['file']})" for s in items),
-                         advice, ["Ekstrak APK (unzip) lalu cari nilai di file yang disebut"]))
+        out.append(issue(sev, f"{kind} ditemukan di dalam {wadah}", "; ".join(f"{s['value']} ({s['file']})" for s in items),
+                         advice, [f"Ekstrak {wadah} (unzip) lalu cari nilai di file yang disebut"]))
     return out
 
 
@@ -281,10 +283,11 @@ def has_password(text, password):
     return bool(password) and any(mask_password(text, pw) != text for pw in {password, escape(password)})
 
 
-def storage_issues(prefs, password, readable):
+def storage_issues(prefs, password, readable, steps=None):
+    """steps = langkah cek ulang (default Android shared_prefs; ios.py memberi langkah NSUserDefaults)."""
     if not readable:
         return []
-    steps = ["Login di app", "adb shell run-as <package> cat shared_prefs/*.xml"]
+    steps = steps or ["Login di app", "adb shell run-as <package> cat shared_prefs/*.xml"]
     out = []
     if has_password(prefs, password):
         out.append(issue("high", "Password akun tersimpan polos di penyimpanan app",
@@ -450,7 +453,11 @@ def cli(argv):
         print(json.dumps(static_issues(a.statis), indent=2, ensure_ascii=False))
         return
     sesi = Sesi.aktif()
-    issues = static_issues(sesi.data["apk"]) + runtime_issues(sesi)
+    simpan_audit(sesi, static_issues(sesi.data["apk"]) + runtime_issues(sesi))
+
+
+def simpan_audit(sesi, issues):
+    """Tulis <sesi>/audit.json (password akun uji disamarkan) dan cetak ringkasannya; dipakai juga oleh ios.py."""
     text = json.dumps({"waktu": now_wib().isoformat(timespec="seconds"), "issues": issues}, indent=2, ensure_ascii=False)
     pw = sesi.account().get("password", "")
     for form in (pw, json.dumps(pw, ensure_ascii=False)[1:-1]):  # bentuk asli dan ter-escape JSON (" dan \\)

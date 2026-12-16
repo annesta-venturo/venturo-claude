@@ -1,6 +1,6 @@
 # apk-edge-test
 
-Plugin Claude Code untuk menguji APK Android milik tim: Claude memakai app di HP sungguhan dan mencari bug lewat kondisi tak wajar (negative/destructive test), mengaudit keamanan APK (OWASP MASVS), lalu membuat laporan PDF.
+Plugin Claude Code untuk menguji APK Android (dan app iOS di iOS Simulator, lihat [Uji app iOS](#uji-app-ios-macos)) milik tim: Claude memakai app di HP sungguhan dan mencari bug lewat kondisi tak wajar (negative/destructive test), mengaudit keamanan APK (OWASP MASVS), lalu membuat laporan PDF.
 
 Semua berjalan di sesi Claude Code milik user: tidak perlu server, database, maupun MCP server.
 
@@ -144,11 +144,55 @@ Opsi lain yang sudah diriset (2026-12-15):
 - `shared_prefs` (hanya bila APK debuggable) dan logcat app: password akun uji / JWT / Bearer tersimpan atau tercetak.
 - FLAG_SECURE: screenshot layar pertama tidak hitam.
 
+## Uji app iOS (macOS)
+
+Skrip `scripts/ios.py` menjalankan alur yang sama di iOS Simulator. Instalasi, buka/tutup app, screenshot, dan izin lewat `xcrun simctl`. Tap, ketik, swipe, dan daftar elemen lewat [AXe](https://github.com/cameroncooke/AXe), atau [idb](https://fbidb.io) bila AXe tidak ada. Laporan, akun uji, uji ulang, dan regresi sama dengan Android; laporan menampilkan mis. "iPhone 15 (Simulator), iOS 17.2".
+
+### Syarat (sekali)
+
+1. macOS dengan Xcode dan Python 3.9+.
+2. Simulator menyala: `open -a Simulator` (pilih iPhone di menu File > Open Simulator). Cek: `xcrun simctl list devices booted`.
+3. AXe: `brew install cameroncooke/axe/axe`. Alternatif idb: `brew tap facebook/fb && brew install idb-companion`, lalu `pip3 install fb-idb`.
+4. Build app untuk Simulator (bukan `.ipa`). Flutter: `flutter build ios --simulator` menghasilkan `build/ios/iphonesimulator/Runner.app`. Untuk dikirim: `cd build/ios/iphonesimulator && zip -r Runner.zip Runner.app`.
+
+### Jalankan
+
+```
+/apk-edge-test:apk-edge-test Runner.zip
+```
+
+Claude memakai `ios.py` untuk semua aksi. Biarkan Simulator tetap terbuka selama tes; bila ditutup, waktu kategori dijeda (`SIMULATOR TERPUTUS`) sampai Simulator dibuka lagi.
+
+### Uji coba pertama (checklist penguji iOS)
+
+Jalankan dari folder kerja, dengan `S=<folder plugin>/scripts`. Catat hasil tiap baris (berhasil, atau pesan GAGAL-nya) di komentar task FEI-112.
+
+| No | Perintah | Yang diharapkan |
+|---|---|---|
+| 1 | `python3 $S/ios.py cek` | nama Simulator, versi iOS, tool UI (axe/idb) |
+| 2 | `python3 $S/ios.py setup Runner.zip --lingkungan staging` | app terpasang dan terbuka, `app hidup` |
+| 3 | `python3 $S/ios.py layar` | screenshot + daftar elemen `#n ... (x,y)` |
+| 4 | `python3 $S/ios.py tap <n>` lalu `layar` | elemen ter-tap |
+| 5 | tap field, `python3 $S/ios.py ketik "tes 123"`, lalu `hapus-teks` | teks terketik lalu terhapus |
+| 6 | `python3 $S/ios.py swipe up`, lalu `back` | daftar ter-scroll, kembali ke layar sebelumnya |
+| 7 | `python3 $S/record.py mulai edge-siklus`, `ios.py background 3`, `ios.py kill`, `ios.py deny-permissions` | app dibuka lagi tanpa `CRASH TERDETEKSI` |
+| 8 | `python3 $S/record.py case edge-siklus pass "Kill lalu buka" --langkah "Kill app" --expected "Kembali normal" --actual "Normal"`, lalu `record.py selesai edge-siklus "uji coba"` | case tercatat |
+| 9 | `python3 $S/ios.py audit` | temuan audit (ATS, URL scheme, secret, NSUserDefaults) |
+| 10 | `python3 $S/report.py`, lalu `python3 $S/ios.py reset` | PDF di `./hasil/`, app tertutup |
+
+### Riset opsi iOS (2026-12-15)
+
+| Opsi | Hasil |
+|---|---|
+| iOS Simulator + `simctl` + AXe/idb (dipakai) | Tanpa server. Install/launch/screenshot/izin bawaan Xcode; tap/ketik/swipe/daftar elemen lewat API aksesibilitas Simulator. Tidak bisa putus jaringan, rotasi, kamera. |
+| iPhone fisik (`xcrun devicectl` + WebDriverAgent/Appium) | `devicectl` bisa install/launch/terminate, tapi tap/ketik/daftar elemen butuh WebDriverAgent (server XCUITest di iPhone, perlu signing Apple Developer). Ditunda. |
+| Maestro | Mendukung Simulator, tapi membawa runtime sendiri (JVM, driver XCTest) dan alur YAML; lebih berat dari skrip tipis yang sama dengan versi Android. |
+
 ## Batasan
 
-- Android saja; iOS belum.
+- iOS hanya di iOS Simulator (macOS + Xcode); iPhone fisik belum. Di Simulator tidak bisa: putus jaringan, monkey, rotasi, scan QR (tanpa kamera), ketik emoji/non-ASCII, dan deteksi Unhandled Exception Flutter yang tidak mematikan app.
 - Belum ada inspeksi trafik HTTPS (proxy/sertifikat).
-- Scan QR/kamera fisik tidak didukung: langkah itu dicatat `blocked`.
+- Scan QR butuh isi QR uji dari user (ditampilkan di layar laptop, kamera HP diarahkan user); tanpa itu langkah scan dicatat `blocked`.
 - Emoji/karakter non-ASCII dan urutan `%s` tidak bisa lewat `adb input text`; `ketik` mengirimnya lewat [ADB Keyboard](https://github.com/senzhk/ADBKeyBoard) (pasang sekali: `device.py pasang-keyboard ADBKeyboard.apk`). Keyboard HP dikembalikan setelah tiap ketikan dan saat `reset`. Tanpa ADB Keyboard, case seperti ini dicatat `blocked`. Baris baru/tab tetap tidak bisa diketik.
 - APK production tanpa izin destruktif diuji baca-saja. Skrip menolak monkey, kill, dan kategori edge-destruktif; larangan menekan Simpan/Kirim/Hapus adalah instruksi untuk Claude, bukan blok di kode (skrip tidak tahu arti tombol yang di-tap). Skrip juga tidak mendeteksi lingkungan APK: APK production yang dijawab "staging" diuji tanpa proteksi ini.
 - `hapus-teks` di Android < 13 menghapus maksimal 500 karakter (tanpa `input keycombination`).

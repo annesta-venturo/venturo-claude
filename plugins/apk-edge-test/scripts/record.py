@@ -98,7 +98,7 @@ def cmd_lanjut(sesi, a):
     sesi.jeda(sesi.aktivitas_terakhir())  # terhenti tanpa HP terputus (Esc, Claude mati): jeda sejak aksi terakhir
     prog = sesi.progress()
     p = prog[a.kategori]
-    sesi.device().shell("true")  # HP masih terputus = GAGAL di sini, jeda tetap berjalan
+    sesi.device().ping()  # HP masih terputus = GAGAL di sini, jeda tetap berjalan
     normal_hp(sesi)
     jeda = tutup_jeda(p)
     sesi.save_progress(prog)

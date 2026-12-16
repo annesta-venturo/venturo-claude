@@ -27,7 +27,8 @@ WIB = datetime.timezone(datetime.timedelta(hours=7))
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 CRASH_GREP = "AndroidRuntime|ANR in |Fatal signal|flutter"  # disaring di HP: yang dikirim lewat USB sedikit
 RE_FLUTTER_ERROR = re.compile(r"Unhandled Exception|EXCEPTION CAUGHT BY|overflowed by")
-RE_CRASH_BERAT = re.compile(r"FATAL EXCEPTION|ANR in |Fatal signal|Unhandled Exception")  # memicu CRASH TERDETEKSI
+RE_CRASH_BERAT = re.compile(r"FATAL EXCEPTION|ANR in |Fatal signal|Unhandled Exception|iOS crash")  # memicu CRASH TERDETEKSI
+PLATFORM_IOS = "ios"  # session.json "platform"; tanpa key = Android
 LOGCAT_WAKTU = slice(0, len("12-15 08:04:01.123"))  # awal baris `logcat -v time`
 RE_LOGCAT_WAKTU = re.compile(r"\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}")
 RE_LOGCAT_PID = re.compile(r"^\S+ \S+ \w/[^(]*\(\s*(\d+)\)")  # PID di baris `logcat -v time`
@@ -214,6 +215,24 @@ class Device:
 
     def screen_size(self):
         return parse_wm_size(self.shell("wm size"))
+
+    def ping(self):
+        """HP masih tersambung (adb putus = Terputus)."""
+        self.shell("true")
+
+    def info(self):
+        """Keterangan HP untuk session.json dan laporan."""
+        w, h = self.screen_size()
+        return {"model": self.shell("getprop ro.product.model"), "android": self.shell("getprop ro.build.version.release"),
+                "width": w, "height": h}
+
+    def terpasang(self, pkg):
+        return bool(self.shell(f"pm path {shlex.quote(pkg)}", check=False))
+
+    def grant(self, pkg, perms):
+        """Berikan lagi izin runtime yang dicabut `deny-permissions`."""
+        q = shlex.quote(pkg)
+        self.shell("; ".join(f"pm grant {q} {shlex.quote(p)}" for p in perms) + "; true")  # adb putus = GAGAL, daftar tetap
 
     def screenshot(self, dst):
         png = self.run("exec-out", "screencap", "-p")
@@ -406,6 +425,7 @@ RE_ACT = re.compile(r"^launchable-activity: name='([^']+)'", re.M)
 RE_LABEL = re.compile(r"^application-label(?:-[a-zA-Z_]+)?:'([^']*)'", re.M)
 RE_VER = re.compile(r"versionName='([^']*)'")
 RE_JAVA_NAME = re.compile(r"[A-Za-z0-9_.$]+")
+RE_NAMA_APP = re.compile(r"[A-Za-z0-9_.$-]+")  # package Android atau bundle id iOS (boleh '-')
 
 
 def parse_badging(out):
@@ -424,7 +444,7 @@ def parse_badging(out):
 
 def akun_path(pkg):
     """File akun uji per app, di luar folder hasil (diisi lewat akun.py)."""
-    if not RE_JAVA_NAME.fullmatch(pkg or ""):
+    if not RE_NAMA_APP.fullmatch(pkg or ""):
         raise Gagal(f"nama package tidak wajar: {pkg!r}")
     return Path.home() / ".apk-edge-test" / "akun" / f"{pkg}.json"
 
@@ -467,8 +487,8 @@ def mask_password(text, pw):
 
 
 def pointer_path():
-    """Pointer sesi aktif per HP (ANDROID_SERIAL) agar dua HP bisa dipakai bersamaan."""
-    serial = os.environ.get("ANDROID_SERIAL")
+    """Pointer sesi aktif per HP/Simulator (ANDROID_SERIAL / IOS_UDID) agar dua device bisa dipakai bersamaan."""
+    serial = os.environ.get("ANDROID_SERIAL") or os.environ.get("IOS_UDID")
     return SESI_DIR / (f".sesi-aktif-{slug(serial)}" if serial else ".sesi-aktif")
 
 
@@ -497,6 +517,9 @@ class Sesi:
         return self.data["package"]
 
     def device(self):
+        if self.data.get("platform") == PLATFORM_IOS:
+            from ios import IosDevice  # impor di sini: ios.py memakai common.py
+            return IosDevice(self.data["serial"])
         return Device(self.data["serial"])
 
     def account(self):
@@ -519,8 +542,7 @@ class Sesi:
         """Izin runtime yang dicabut `deny-permissions` diberikan lagi (antar kategori dan saat reset)."""
         perms = self.data.get("izin_dicabut", [])
         if perms:
-            q = shlex.quote(self.pkg)
-            dev.shell("; ".join(f"pm grant {q} {shlex.quote(p)}" for p in perms) + "; true")  # adb putus = GAGAL, daftar tetap
+            dev.grant(self.pkg, perms)
             self.data["izin_dicabut"] = []
             self.save()
         return len(perms)

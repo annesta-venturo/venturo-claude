@@ -1,11 +1,11 @@
 ---
 name: apk-edge-test
-description: Use when the user runs /apk-edge-test:apk-edge-test <file.apk>, or asks to edge-case test, negative/destructive test, stress test, or security-audit an Android APK on a USB-connected phone. Drives the app with adb scripts (no server, no MCP), records findings, runs an OWASP MASVS audit, and produces a PDF report.
+description: Use when the user runs /apk-edge-test:apk-edge-test <file.apk|App.app|App.zip>, or asks to edge-case test, negative/destructive test, stress test, or security-audit an Android APK on a USB-connected phone or an iOS app on the iOS Simulator (macOS). Drives the app with adb or simctl scripts (no server, no MCP), records findings, runs an OWASP MASVS audit, and produces a PDF report.
 ---
 
 # apk-edge-test — negative/destructive test + audit keamanan APK
 
-User cukup memberi file APK. Kamu (Claude) mengoperasikan app di HP Android lewat skrip, mencari bug lewat kondisi tak wajar (bukan happy path), mengaudit keamanan APK, lalu membuat laporan PDF.
+User cukup memberi file APK (Android) atau build Simulator iOS (`.app`/`.zip`, lihat bagian iOS). Kamu (Claude) mengoperasikan app di HP Android lewat skrip, mencari bug lewat kondisi tak wajar (bukan happy path), mengaudit keamanan APK, lalu membuat laporan PDF.
 
 Skrip: `${CLAUDE_PLUGIN_ROOT}/scripts/` (dev checkout: dua tingkat di atas file ini). Kategori: `${CLAUDE_PLUGIN_ROOT}/charters/edge-*.md`. Di bawah, `S/device.py ...` berarti `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/device.py" ...` (Windows: `python` bila `python3` tidak ada); nama skrip tanpa `S/` di tabel juga begitu. Jalankan semua skrip dari folder kerja yang sama: laporan PDF + HTML ditulis ke `./hasil/`; data kerja (log, temuan, screenshot) ke `~/.apk-edge-test/sesi/<package>-v<versi>-<staging|production>-<tanggal>/`. Jangan menulis file lain ke folder kerja user.
 
@@ -55,6 +55,19 @@ Pakai bila user bilang APK ini build perbaikan / minta cek apakah temuan lama su
 2. `S/record.py mulai uji-ulang` (batas 3 menit per temuan, maks 25 menit). Charter tidak perlu dibaca.
 3. Tiap temuan lama: ulangi langkahnya persis, lalu `S/record.py case uji-ulang pass|fail|blocked "<judul temuan>" --ulang T-xx --langkah .. --expected .. --actual ..`. Masih terjadi → catat `temuan` dulu (`--kategori` = kategori asli temuan itu) lalu case `fail --temuan T-yy --ulang T-xx`. Tidak bisa dijalankan (mis. butuh QR fisik) → `blocked`. Jangan eksplorasi kasus baru; masalah baru yang kebetulan terlihat tetap dicatat sebagai temuan.
 4. `S/record.py selesai uji-ulang "<ringkasan>"`, lalu audit keamanan (status temuan S ikut terbarui), `kesimpulan`, `report.py`, `reset` seperti alur biasa. Laporan bernama `Laporan-Uji-Ulang-...`: isi utamanya status tiap temuan lama (Masih ada / Sudah diperbaiki / Tidak bisa diuji ulang).
+
+## iOS (Simulator, macOS)
+
+Input `.app`/`.zip` berisi `.app` = app iOS. Hanya iOS Simulator di macOS + Xcode (iPhone fisik belum didukung). Alur, batasan, akun uji, kategori, `record.py`, dan `report.py` sama dengan Android, dengan perbedaan:
+
+- `S/ios.py` menggantikan `S/device.py` DAN `S/destruct.py` (subperintah sama: `setup`, `layar`, `tap`, `ketik`, `hapus-teks`, `swipe`, `back`, `buka`, `crash`, `kill`, `background`, `deny-permissions`, `reset`). Audit keamanan: `S/ios.py audit` (bukan `security_audit.py`).
+- Sebelum `setup`: `S/ios.py cek`. `GAGAL` karena Simulator belum menyala atau AXe/idb belum terpasang → sampaikan perintah dari pesannya ke user, berhenti.
+- `.ipa` (build iPhone) ditolak `setup`: minta user build Simulator (`flutter build ios --simulator`, lalu zip `Runner.app`). `.ipa` tetap bisa diaudit statis: `S/ios.py audit --statis App.ipa`.
+- Koordinat `tap x y`/`swipe` dalam point (sama dengan daftar elemen `layar`), bukan piksel screenshot. `back` = swipe dari tepi kiri; app tanpa gesture kembali tetap di layar yang sama (bukan bug).
+- Tidak bisa di Simulator (skrip menjawab `GAGAL` atau tidak tersedia; catat case `blocked`): `network` (Simulator memakai jaringan Mac), `monkey`, `rotate`, `tap-rekam`, scan QR (Simulator tanpa kamera), `ketik` emoji/non-ASCII.
+- Crash terdeteksi dari laporan crash Simulator (`~/Library/Logs/DiagnosticReports/*.ips`) dengan peringatan `CRASH TERDETEKSI` yang sama. Error Flutter yang tidak mematikan app (Unhandled Exception) tidak terdeteksi otomatis: perhatikan layar.
+- `SIMULATOR TERPUTUS` = Simulator ditutup: minta user membukanya lagi, lalu `record.py lanjut <kategori>`.
+- `reset` di akhir sesi mengembalikan izin dan menutup app.
 
 ## Perintah
 

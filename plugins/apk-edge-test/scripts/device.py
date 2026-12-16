@@ -125,21 +125,21 @@ def cek_terpasang(dev, pkg, a, baru):
     """APK production menimpa app yang sudah ada di HP = tes jalan di data asli; wajib konfirmasi user."""
     if not baru or a.lingkungan != "production" or a.timpa_app_terpasang:
         return
-    if dev.shell(f"pm path {shlex.quote(pkg)}", check=False):
+    if dev.terpasang(pkg):
         raise Gagal(f"{pkg} sudah terpasang di HP dan akan ditimpa (data/login asli di HP ikut terpakai). "
                     "Minta konfirmasi user, lalu ulangi dengan --timpa-app-terpasang.")
 
 
 def tulis_sesi(a, apk, info, dev):
-    """Buat/lanjutkan folder sesi; setelan asli HP disimpan untuk `device.py reset`."""
+    """Buat/lanjutkan folder sesi (Android dan iOS: dev cukup punya serial, info(), terpasang())."""
     folder = sesi_folder(info, a.lingkungan, a.uji_ulang)
     session = folder / "session.json"
     baru = not session.exists()
     cek_terpasang(dev, info["package"], a, baru)
     (folder / "shots").mkdir(parents=True, exist_ok=True)
     data = {"mulai": now_wib().isoformat()} if baru else json.loads(session.read_text("utf-8"))
-    data.update(info, apk=str(apk), serial=dev.serial, out_dir=str(HASIL_DIR.resolve()), model=dev.shell("getprop ro.product.model"),
-                android=dev.shell("getprop ro.build.version.release"), lingkungan=a.lingkungan, izin_destruktif=a.izin_destruktif)
+    data.update(info, apk=str(apk), serial=dev.serial, out_dir=str(HASIL_DIR.resolve()), lingkungan=a.lingkungan,
+                izin_destruktif=a.izin_destruktif, **dev.info())
     if a.akun:  # tanpa --akun: sesi lanjutan tetap memakai file akun sebelumnya
         akun_file = Path(a.akun).resolve()
         if not akun_file.is_file():
@@ -148,8 +148,6 @@ def tulis_sesi(a, apk, info, dev):
     if a.uji_ulang:  # Gagal sebelum session.json ditulis: sesi kosong tidak jadi "sesi sebelumnya"
         prev, temuan = regresi.temuan_uji_ulang(info["package"], data["mulai"], folder, lingkungan=a.lingkungan)
         data.update(mode=regresi.UJI_ULANG, uji_ulang={"dari": prev.dir.name, "temuan": [f.get("kode") for f in temuan]})
-    w, h = dev.screen_size()
-    data.update(width=w, height=h)
     session.write_text(json.dumps(data, indent=2, ensure_ascii=False), "utf-8")
     pointer_path().write_text(str(folder.resolve()), "utf-8")
     return Sesi(folder)
@@ -188,6 +186,11 @@ def cmd_setup(a):
         raise Gagal(f"{e}\nSetelan HP sudah diubah untuk tes; kembalikan dengan `device.py reset`.") from None
     print(f"Sesi: {sesi.dir}\nApp: {info['app']} ({info['package']})\nHP: {data['model']} Android "
           f"{data['android']}, layar {data['width']}x{data['height']}\nScreenshot: {sesi.shot_path('000-buka')}\n{sesi.alive_note(dev)}")
+    cetak_akun_dan_lanjutan(sesi)
+
+
+def cetak_akun_dan_lanjutan(sesi):
+    """Bagian akhir output setup (Android dan iOS): akun uji, mode baca-saja, kategori yang dilanjutkan, uji ulang."""
     akun = sesi.account()
     print(f"Akun uji: {samar(akun.get('email'))} (login: ketik --akun email / --akun password)" if akun
           else "Akun uji: BELUM ADA. Tanya user di chat, lalu simpan via stdin: printf '%s' '<password>' | akun.py --email .. "
@@ -391,17 +394,21 @@ def cmd_tap_rekam(a):
           f"{lines}\nPakai sebagai bukti: record.py temuan ... --shot <path>")
 
 
-def cmd_ketik(a):
-    sesi = Sesi.aktif()
+def teks_ketik(sesi, a):
+    """(teks, label log) dari argumen `ketik`: teks biasa atau field akun uji (password tidak masuk label)."""
     if a.akun:
         text = sesi.account().get(a.akun)
         if not isinstance(text, str) or not text:
             raise Gagal(f"field {a.akun} tidak ada/bukan teks di file akun uji (setup --akun)")
-        label = f"ketik <{a.akun} akun uji>"
-    else:
-        text, label = a.teks, f"ketik '{a.teks}'"  # bukan repr: backslash ganda lolos dari masking password
-    if not text:
+        return text, f"ketik <{a.akun} akun uji>"
+    if not a.teks:
         raise Gagal("teks kosong")
+    return a.teks, f"ketik '{a.teks}'"  # bukan repr: backslash ganda lolos dari masking password
+
+
+def cmd_ketik(a):
+    sesi = Sesi.aktif()
+    text, label = teks_ketik(sesi, a)
     if perlu_ime(text):
         ketik_ime(sesi, label, text)
     else:
@@ -490,17 +497,21 @@ def swipe_coords(direction, w, h):
     return dict(zip(DIRECTIONS, coords))[direction]
 
 
+def koordinat_swipe(sesi, args):
+    """x1, y1, x2, y2 dari `swipe up|down|left|right` (terskala ukuran layar terakhir) atau `swipe x1 y1 x2 y2`."""
+    if len(args) == 1 and args[0] in DIRECTIONS:
+        if "layar_wh" not in sesi.data:
+            raise Gagal("ukuran layar belum diketahui (layar baru diputar); jalankan `layar` dulu")
+        w, h = sesi.data["layar_wh"]
+        return swipe_coords(args[0], w, h)
+    if len(args) == SWIPE_COORDS:
+        return tuple(to_int(v, "koordinat") for v in args)
+    raise Gagal("pakai: swipe up|down|left|right atau swipe x1 y1 x2 y2")
+
+
 def cmd_swipe(a):
     sesi = Sesi.aktif()
-    if len(a.args) == 1 and a.args[0] in DIRECTIONS:
-        if "layar_wh" not in sesi.data:
-            raise Gagal("ukuran layar belum diketahui (layar baru diputar); jalankan `device.py layar` dulu")
-        w, h = sesi.data["layar_wh"]
-        x1, y1, x2, y2 = swipe_coords(a.args[0], w, h)
-    elif len(a.args) == SWIPE_COORDS:
-        x1, y1, x2, y2 = (to_int(v, "koordinat") for v in a.args)
-    else:
-        raise Gagal("pakai: swipe up|down|left|right atau swipe x1 y1 x2 y2")
+    x1, y1, x2, y2 = koordinat_swipe(sesi, a.args)
     act(sesi, f"swipe {x1},{y1}->{x2},{y2}", f"input swipe {x1} {y1} {x2} {y2} {SWIPE_MS}")
 
 

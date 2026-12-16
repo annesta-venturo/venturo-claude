@@ -21,7 +21,7 @@ from html import escape
 from pathlib import Path
 
 import regresi
-from common import PNG_MAGIC, WIB, Gagal, Sesi, main, mask_password, now_wib
+from common import PLATFORM_IOS, PNG_MAGIC, WIB, Gagal, Sesi, main, mask_password, now_wib
 from record import KATEGORI
 
 SEMUA_KATEGORI = KATEGORI + [regresi.UJI_ULANG]
@@ -53,7 +53,8 @@ BROWSERS = [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
 CSS = (Path(__file__).parent / "report.css").read_text("utf-8")
 FONT = ('<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
         '<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..800&display=swap" rel="stylesheet">')
-LEDE_TEMUAN = ("diurutkan dari yang paling berat. T adalah temuan saat memakai app di HP. S adalah temuan dari audit keamanan APK. "
+WADAH_APK, WADAH_IOS = "APK", "app iOS"  # sebutan file yang diaudit per platform
+LEDE_TEMUAN = ("diurutkan dari yang paling berat. T adalah temuan saat memakai app di HP. S adalah temuan dari audit keamanan {wadah}. "
                "Temuan berstatus perlu verifikasi harus dicek orang dulu sebelum jadi tiket.")
 LEDE_KATEGORI = ("Setiap kategori berisi ringkasan dari agen AI, lalu semua kasus yang dicoba, termasuk yang aman. "
                  "Baris merah adalah kasus bermasalah.")
@@ -158,12 +159,27 @@ def uji_ulang(s):
     return s.get("mode") == regresi.UJI_ULANG
 
 
+def ios(s):
+    return s.get("platform") == PLATFORM_IOS
+
+
+def wadah(s):
+    """Sebutan file yang diaudit: APK (Android) atau app iOS."""
+    return WADAH_IOS if ios(s) else WADAH_APK
+
+
+def label_hp(s, pemisah=", "):
+    """'Infinix X6728, Android 15' atau 'iPhone 15 (Simulator), iOS 17.2' (pemisah model dan sistem operasi)."""
+    os_ = f"iOS {s.get('ios', '-')}" if ios(s) else f"Android {s.get('android', '-')}"
+    return f"{s.get('model', '-')}{pemisah}{os_}"
+
+
 def masthead(s):
     env = ENV_LABEL.get(s.get("lingkungan"), "")
     versi = f" <span>{e(s.get('versi'))}</span>" if s.get("versi") else ""
     badge = f'<span class="env">{env}</span>' if env else ""
     kind = "Laporan uji ulang temuan sebelumnya" if uji_ulang(s) else "Laporan pengujian edge case"
-    return (f'<header class="mast"><p class="kind">{kind} dan audit keamanan APK</p>'
+    return (f'<header class="mast"><p class="kind">{kind} dan audit keamanan {wadah(s)}</p>'
             f"<h1>{e(s['app'])}{versi}</h1>{badge}</header>")
 
 
@@ -219,8 +235,7 @@ def meta(s, progress, items):
     sev = {k: sum(1 for f in items if f["sev"] == k) for k, _ in SEVERITY}
     temuan = ", ".join(f"{n} {lbl.lower()}" for (k, lbl), n in zip(SEVERITY, sev.values()) if n) or "Tidak ada"
     selesai = sum(1 for p in progress.values() if p.get("selesai"))
-    rows = [("Package", s["package"]), ("File APK", Path(s["apk"]).name),
-            ("HP uji", f"{s.get('model', '-')}, Android {s.get('android', '-')}"), ("Mulai", tgl_jam(waktu_wib(s.get("mulai")))),
+    rows = [("Package", s["package"]), (f"File {wadah(s)}", Path(s["apk"]).name), ("HP uji", label_hp(s)), ("Mulai", tgl_jam(waktu_wib(s.get("mulai")))),
             ("Kategori", f"{selesai} selesai dari {len(progress)}"),
             ("Durasi aktif", f"{sum(p.get('menit', 0) for p in progress.values()):.0f} menit"),
             ("Temuan", temuan), ("Laporan dibuat", tgl_jam(now_wib()))]
@@ -249,7 +264,7 @@ def regresi_section(reg, mode_uji_ulang=False):
     prev, rows = reg
     status, lede = (regresi.STATUS_UJI_ULANG, LEDE_UJI_ULANG) if mode_uji_ulang else (regresi.STATUS, LEDE_REGRESI)
     d = prev.data
-    lama = f"{tgl_jam(waktu_wib(d.get('mulai')))}, versi {d.get('versi') or '-'}, {d.get('model', '-')} Android {d.get('android', '-')}"
+    lama = f"{tgl_jam(waktu_wib(d.get('mulai')))}, versi {d.get('versi') or '-'}, {label_hp(d, ' ')}"
     counts = "".join(f'<span><span class="res {RG_CLASS[st]}">{st}</span> {sum(1 for r in rows if r["status"] == st)}</span>'
                      for st in status_tampil(status, rows, mode_uji_ulang))
     body = "".join(f'<tr>{rg_cell(r["lama"], False)}{rg_cell(r["baru"], True)}<td><span class="res {RG_CLASS[r["status"]]}">'
@@ -285,10 +300,10 @@ def item_app(f, shots_dir, tc_links):
             "shot": img_data(f.get("screenshot"), shots_dir)}
 
 
-def item_audit(n, i):
+def item_audit(n, i, sumber="Audit keamanan APK"):
     body = (f"{pair(('Bukti', i['evidence']), ('Yang perlu dilakukan', i['recommendation']))}"
             f"<h4>Cara cek ulang</h4>{steps_html(i['steps'], perintah=True)}")
-    return {"kode": f"S-{n:02d}", "sev": i["severity"], "src": "Audit keamanan APK", "judul": i["title"],
+    return {"kode": f"S-{n:02d}", "sev": i["severity"], "src": sumber, "judul": i["title"],
             "status": STATUS_S, "body": body, "shot": ""}
 
 
@@ -308,11 +323,11 @@ def urut_temuan(items):
     return sorted(items, key=lambda f: (SEV_RANK.get(f["sev"], len(SEVERITY)), not f["kode"].startswith("S")))
 
 
-def findings_section(items):
+def findings_section(items, sebutan=WADAH_APK):
     if not items:
         return '<section class="findings-sec"><h2 id="h-findings">Temuan</h2><p class="lede">Tidak ada temuan.</p></section>'
     return (f'<section class="findings-sec" aria-labelledby="h-findings"><h2 id="h-findings">Temuan</h2>'
-            f'<p class="lede">{angka(len(items)).capitalize()} temuan, {LEDE_TEMUAN}</p>'
+            f'<p class="lede">{angka(len(items)).capitalize()} temuan, {LEDE_TEMUAN.format(wadah=sebutan)}</p>'
             + "".join(finding_html(f) for f in urut_temuan(items)) + "</section>")
 
 
@@ -368,7 +383,7 @@ def build_items(sesi, cases, audit):
         for t in temuan_of(c):
             tc_links.setdefault(t, []).append(c["kode"])
     app = [item_app(f, sesi.dir / "shots", tc_links) for f in sesi.read_jsonl("findings.jsonl")]
-    return app + [item_audit(n, i) for n, i in enumerate(audit, 1)]
+    return app + [item_audit(n, i, f"Audit keamanan {wadah(sesi.data)}") for n, i in enumerate(audit, 1)]
 
 
 def catatan_jeda(progress):
@@ -397,7 +412,7 @@ def isi_utama(sesi, s, cases, progress):
         head = f"{verdict_uji_ulang(s, reg, audit)}\n{regresi_section(reg, True)}\n{ringkas}"
     else:
         head = f"{verdict(s, cases, audit)}\n{ringkas}{regresi_section(reg)}"
-    return f"{head}{findings_section(items)}\n{kategori_section(groups, progress)}"
+    return f"{head}{findings_section(items, wadah(s))}\n{kategori_section(groups, progress)}"
 
 
 def render(sesi):
