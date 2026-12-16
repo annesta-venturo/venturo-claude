@@ -362,6 +362,8 @@ def scan_ipa(
             app_dirs = [path for path in (unpack_dir / "Payload").glob("*.app") if path.is_dir()]
             if not app_dirs:
                 raise ValueError("Struktur Payload/*.app tidak ditemukan.")
+            if len(app_dirs) > 1:
+                raise ValueError("Target scan ambigu: ditemukan lebih dari satu bundle Payload/*.app.")
 
             app_dir = app_dirs[0]
             app_framework_bin = app_dir / "Frameworks" / "App.framework" / "App"

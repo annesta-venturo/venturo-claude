@@ -621,6 +621,17 @@ def _selfcheck_ios_cli() -> None:
         code, out, err = invoke(invalid)
         assert code == 2 and not out and "Payload/*.app" in err, (code, err)
 
+        write_fixture(plistlib.dumps(info))
+        with zipfile.ZipFile(ipa, "a") as archive:
+            archive.writestr("Payload/Fixture.app/PlugIns/Extension.appex/Info.plist", plistlib.dumps(info))
+        code, out, err = invoke(ipa, "--no-gitleaks")
+        assert code == 0 and json.loads(out)["target"]["package"] == info["CFBundleIdentifier"], (code, err)
+
+        with zipfile.ZipFile(ipa, "a") as archive:
+            archive.writestr("Payload/Other.app/Info.plist", plistlib.dumps(info))
+        code, out, err = invoke(ipa, "--no-gitleaks")
+        assert code == 2 and not out and "Target scan ambigu" in err, (code, err)
+
 
 # ---------- entrypoint ----------
 
