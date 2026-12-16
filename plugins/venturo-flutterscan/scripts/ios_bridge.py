@@ -351,7 +351,8 @@ def _gitleaks_status(summary: ScanSummary, *, use_gitleaks: bool) -> dict:
     if not use_gitleaks:
         return {"requested": False, "ran": False, "reason": "dinonaktifkan (--no-gitleaks)"}
     if "gitleaks" in summary.tools_used:
-        return {"requested": True, "ran": True, "reason": None}
+        import gitleaks_run
+        return {"requested": True, "ran": True, "reason": None, "not_scanned": list(gitleaks_run.NOT_SCANNED)}
     if "gitleaks" in summary.tools_missing:
         return {"requested": True, "ran": False,
                 "reason": summary.metadata.get("gitleaks_reason") or "gitleaks tak ditemukan atau gagal"}

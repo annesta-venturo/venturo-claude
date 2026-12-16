@@ -39,7 +39,8 @@ def _canaries() -> dict[str, str]:
     payload = base64.urlsafe_b64encode(json.dumps({"role": "service_role", "iss": "supabase"}).encode()).decode()
     return {"aws": "AKIA" + _rand(16, b32), "aws2": "AKIA" + _rand(16, b32), "ghp": "ghp_" + _rand(36),
             "pw": "pw" + _rand(22), "dsn": _rand(32, "0123456789abcdef"), "aiza": "AIza" + _rand(35),
-            "sb": "sb_secret_" + _rand(32), "pem": _rand(64),
+            "sb": "sb_secret_" + _rand(32), "pem": _rand(64), "low": _rand(24, string.ascii_lowercase + string.digits),
+            "fb": _rand(28), "cm": _rand(10) + "_" + _rand(10) + "-" + _rand(8),
             "jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9." + payload.rstrip("=") + "." + _rand(43)}
 
 
@@ -54,7 +55,8 @@ def _apk(path: Path, c: dict[str, str]) -> None:
         f"Sentry.init dsn https://{c['dsn']}@o1.ingest.sentry.io/1", f"Sentry.setUser {c['pw']}",
         f"Hmac key {c['pw']}", f"AES_GCM iv {c['pw']}", f"WebView token {c['ghp']}", f"freeRASP {c['pw']}",
         c["aws"], c["ghp"], c["jwt"], c["sb"], c["aiza"], f"http://u:{c['pw']}@api.leak.id/x?token={c['pw']}",
-        f"getPositionStream {c['pw']}", f"CertificatePinning {c['pw']}"])
+        f"getPositionStream {c['pw']}", f"CertificatePinning {c['pw']}",
+        f'SharedPreferences "refresh_{c["low"]}" "session_token"'])
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("lib/arm64-v8a/libapp.so", dart.encode())
         z.writestr("lib/arm64-v8a/libflutter.so", b"flutter")
@@ -64,6 +66,7 @@ def _apk(path: Path, c: dict[str, str]) -> None:
 
 def _ipa(path: Path, c: dict[str, str]) -> None:
     info = {"CFBundleIdentifier": "com.leak.ios", "CFBundleExecutable": "Leak", "LeakApiKey": c["aws"],
+            "MinimumOSVersion": "12.0 " + c["cm"], "CFBundleShortVersionString": "1." + c["aws2"],
             "NSAppTransportSecurity": {"NSAllowsArbitraryLoads": True}}
     pem = f"-----BEGIN RSA PRIVATE KEY-----\n{c['pem']}\n-----END RSA PRIVATE KEY-----\n"
     b = "Payload/Leak.app"
@@ -107,21 +110,26 @@ def fixture_facts(c: dict[str, str]) -> dict:
     from facts import nsc_facts, parse_components
     ns = "{http://schemas.android.com/apk/res/android}"
     comps = parse_components(etree.fromstring(_manifest(c).encode()).find("application"), ns)
-    return {**FIXTURE_FACTS, **comps, "nsc": nsc_facts(_nsc(c)), "cleartext_attr": None}
+    return {**FIXTURE_FACTS, **comps, "nsc": nsc_facts(_nsc(c)), "cleartext_attr": None,
+            # nilai mentah seperti yang bisa datang dari resources.arsc: rules wajib menyaringnya lagi
+            "res_keys": ["firebase_database_url"], "firebase_url": f"https://leakdb-x.firebaseio.com/?auth={c['fb']}",
+            "version_name": "1.0." + c["aws2"]}
 
 
 def _repo(root: Path, c: dict[str, str]) -> None:
     (root / "lib").mkdir(parents=True)
     (root / "android" / "app").mkdir(parents=True)
     (root / "ios" / "Runner").mkdir(parents=True)
-    (root / "pubspec.yaml").write_text("name: leak\nversion: 1.0.0\nflutter:\n  assets:\n    - .env\n")
+    (root / "pubspec.yaml").write_text(f"name: leak\nversion: 1.0.{c['cm']}\nflutter:\n  assets:\n    - .env\n")
+    (root / ".gitattributes").write_text(f"*.lock -diff merge={c['aws']}\n{c['cm']}.bin binary\n")
     (root / ".gitignore").write_text(".env\nandroid/app/src/main/res/values/secrets.xml\n")
     (root / ".env").write_text(f"AWS_KEY={c['aws']}\nDB_PASSWORD={c['pw']}\n")
     (root / "lib" / "main.dart").write_text(
         f'const dsn = "https://{c["dsn"]}@o1.ingest.sentry.io/1";\nfinal key{c["pw"]} = "{c["ghp"]}";\n'
         f'const jwt = "{c["jwt"]}";\n')
     (root / "android" / "app" / "build.gradle").write_text(
-        f'android {{ signingConfigs {{ release {{ storePassword "{c["pw"]}" }} }}\n  minSdk = {c["aws"]}\n}}\n')
+        f'android {{ signingConfigs {{ release {{ storePassword "{c["pw"]}" }} }}\n  minSdk = {c["aws"]}\n'
+        f'  targetSdk = 34 // {c["cm"]}\n}}\n')
     res = root / "android" / "app" / "src" / "main" / "res"
     (res / "xml").mkdir(parents=True)
     (res / "xml" / "network_security_config.xml").write_text(_nsc(c))

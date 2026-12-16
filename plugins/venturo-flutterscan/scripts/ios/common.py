@@ -86,6 +86,22 @@ def load_patterns(rules_path: Path = RULES_PATH) -> dict:
         return json.load(fh)
 
 
+# ---------- teks dari file yang dipindai: hanya bentuk yang dikenal boleh masuk laporan ----------
+
+HIDDEN = "(tidak ditampilkan)"
+
+
+def looks_random(text: str) -> bool:
+    """Ada deretan 12+ karakter huruf+angka bercampur (bentuk key/token), walau dipisah `_`/`-`."""
+    return any(re.search(r"\d", w) and re.search(r"[A-Za-z]", w) for w in re.findall(r"[A-Za-z0-9_-]{12,}", text))
+
+
+def safe_version(value) -> str:
+    """Nomor versi (`1.2.3`, `2.0.11+13`, `1.0.0-rc1`); bentuk lain tidak ditampilkan."""
+    v = str(value or "")
+    return v if not v or (re.fullmatch(r"[0-9][\w.+-]{0,29}", v) and not looks_random(v)) else HIDDEN
+
+
 def format_app_version(version_name: str, version_code: str) -> str:
     """Format version string without stripping closing parenthesis."""
     name = version_name.strip()

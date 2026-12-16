@@ -25,6 +25,9 @@ def _notices(rep: dict, resolved: list[dict] | None = None) -> str:
         out.append('<div class="notice strong"><b>Riwayat git TIDAK dipindai penuh.</b>Aturan atribut git ini membuat '
                    'isi file tak terbaca di riwayat, jadi secret di file itu (di commit lama) tak terdeteksi:<ul>'
                    + "".join(f"<li><code>{esc(b)}</code></li>" for b in gl["history_blind"]) + "</ul></div>")
+    if gl.get("ran") and gl.get("not_scanned"):
+        out.append('<div class="notice"><b>Tidak terbaca oleh scan secret.</b>"0 secret" hanya berlaku untuk '
+                   'file yang bisa dibaca gitleaks. Yang tidak terbaca: ' + "; ".join(esc(x) for x in gl["not_scanned"]) + ".</div>")
     if gl.get("ran") and gl.get("submodules_skipped"):
         out.append('<div class="notice strong"><b>Submodule TIDAK dipindai.</b>Isi folder ini repo lain dan tidak '
                    'ikut dicek secret-nya: ' + ", ".join(f"<code>{esc(x)}</code>" for x in gl["submodules_skipped"]) + "</div>")

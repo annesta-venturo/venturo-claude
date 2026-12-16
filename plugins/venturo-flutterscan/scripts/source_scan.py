@@ -18,6 +18,7 @@ import tempfile
 from pathlib import Path
 
 import gitleaks_run
+from findings import looks_random, safe_version
 
 SAFE_FIELDS = ("RuleID", "File", "StartLine", "Commit", "Date", "SecretHash")
 CRED_FILE_RX = re.compile(
@@ -104,7 +105,7 @@ def version_check(repo: Path, apk_version: str | None) -> dict:
     """Apakah repo = versi APK? Git tag versi APK (kuat) lalu `version:` pubspec (lemah). Hanya baca git lokal."""
     pub = repo / "pubspec.yaml"
     m = re.search(r"^version:\s*([^\s#]+)", pub.read_text(errors="replace"), re.M) if pub.is_file() else None
-    pub_name = m.group(1).strip("'\"").split("+")[0] if m else None
+    pub_name = safe_version(m.group(1).strip("'\"").split("+")[0]) if m else None
     out = {"apk": apk_version, "pubspec": pub_name, "tag": None, "ahead": None, "behind": None}
     try:
         tag, ahead, behind = _tag_distance(repo, apk_version)
@@ -195,8 +196,15 @@ def history_blind(root: Path) -> list[str]:
         except OSError:
             continue
         where = f.relative_to(root).as_posix() if f.is_relative_to(root) else str(f)
-        out += [f"{where}: {ln.strip()}" for ln in lines
-                if not ln.lstrip().startswith("#") and ATTR_BLIND_RX.search(ln)]
+        for ln in lines:
+            m = ATTR_BLIND_RX.search(ln)
+            if ln.lstrip().startswith("#") or not m:
+                continue
+            # pola glob + nama atributnya saja; teks lain di baris itu (bisa apa saja) tak ditampilkan
+            pat = ln.split()[0]
+            pat = pat if len(pat) <= 80 and not looks_random(pat) else "(pola tidak ditampilkan)"
+            attr = m.group(2) if not m.group(2).startswith("diff=") else "diff=<driver>"
+            out.append(f"{where}: {pat} {attr}")
     return out
 
 
@@ -232,8 +240,8 @@ def _ignored_but_shipped(root: Path, assets: list[str], prefix: str) -> list[str
 
 
 # Selain lib/ dan asset Flutter, file native ini juga ikut ke build rilis (resources / bundle).
-NATIVE_SHIPPED = ("android/app/src/main/res/", "android/app/src/main/assets/", "android/app/google-services.json",
-                  "ios/Runner/GoogleService-Info.plist")
+NATIVE_SHIPPED = ("android/app/src/main/res/", "android/app/src/main/assets/", "android/app/src/main/kotlin/",
+                  "android/app/src/main/java/", "android/app/google-services.json", "ios/Runner/")
 
 
 def _ships(rel_app: str, assets: list[str], prefix: str) -> bool:
@@ -302,7 +310,8 @@ def scan(repo: Path, gitleaks: Path | None) -> dict:
     except gitleaks_run.Unavailable as e:   # versi lama / garam gagal: tidak dicek, BUKAN 0 secret
         report["gitleaks"] = {"ran": False, "reason": str(e)}
         return report
-    report["gitleaks"] = {"ran": True, "reason": None, "values_read": False}
+    report["gitleaks"] = {"ran": True, "reason": None, "values_read": False,
+                          "not_scanned": list(gitleaks_run.NOT_SCANNED_REPO)}
     if blind := history_blind(root):
         report["gitleaks"]["history_blind"] = blind
     report["gitleaks"].update(scan_gaps(root))

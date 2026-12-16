@@ -201,6 +201,8 @@ Isi `source-<repo>.json`:
   ikut APK = critical; yang hanya di repo/riwayat = high (terbaca pemegang akses repo); jenis
   generik = medium. Sebut severity ini apa adanya.
 - `gitleaks.ran=false` = tidak dicek, **bukan** bersih.
+- `gitleaks.not_scanned` (juga `scan_meta.gitleaks.not_scanned` di APK/IPA) = jenis file yang tidak bisa
+  dibaca gitleaks. "0 secret" hanya berlaku untuk sisanya: sebut batas ini saat melaporkan hasil secret.
 - `gitleaks.submodules_skipped` / `gitleaks.history_shallow` ada = isi submodule tersebut / riwayat git
   lama (clone dangkal) **tidak dipindai**. Sebutkan ke user; jangan menyimpulkan bersih untuk bagian itu.
 - `gitleaks.history_blind` ada = aturan atribut git (`-diff`, `binary`, driver diff) membuat isi file

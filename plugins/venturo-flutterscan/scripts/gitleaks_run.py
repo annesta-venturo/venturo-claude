@@ -33,6 +33,13 @@ ALLOWED_FLAGS = ("--source", "--no-git", "--follow-symlinks")
 # dibaca gitleaks (tak ada flag untuk mematikannya): pemanggil membuangnya (IGNORE_FILE).
 CONFIG = "[extend]\nuseDefault = true\n"
 IGNORE_FILE = ".gitleaksignore"
+# Batas gitleaks yang TIDAK bisa ditutup plugin: wajib tertulis di laporan saat scan secret jalan,
+# supaya "0 secret" tidak terbaca sebagai bersih.
+NOT_SCANNED = ("file biner (classes.dex, resources.arsc, library .so selain kode Dart, framework iOS native)",
+               "arsip di dalam app (zip, jar, aar)",
+               "file yang dilewati gitleaks bawaan (gambar, svg, pdf, font, node_modules)",
+               "file teks UTF-16 (mis. disimpan Notepad Windows)")
+NOT_SCANNED_REPO = NOT_SCANNED[2:] + ("git stash dan submodule",)
 _STR = ("RuleID", "Description", "File", "SymlinkFile", "Commit", "Date")
 TEMPLATE = ("[{{- range $i, $f := . }}{{ if $i }},{{ end }}{"
             + ",".join(f'"{k}":{{{{ $f.{k} | toJson }}}}' for k in _STR)

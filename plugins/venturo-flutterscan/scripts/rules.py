@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 from facts import LOOPBACK_HOSTS, WEBVIEW_PLUGINS
-from findings import DANGEROUS, Findings
+from findings import DANGEROUS, Findings, host_only
 
 # Dart tanpa --obfuscate: low (bukan info) supaya skor turun & masuk rencana perbaikan;
 # info gampang diabaikan user awam, padahal perbaikannya murah (satu flag build).
@@ -462,7 +462,7 @@ def apply_rules(facts: dict, re_facts: dict, secrets: list[dict], F: Findings) -
                                                   "diganti app lain sebelum app memakainya."}),
               detail="\n".join(all_perms), highlight=["android.permission.WRITE_EXTERNAL_STORAGE"])
     if "firebase_database_url" in facts.get("res_keys", []):
-        url = facts.get("firebase_url") or ""
+        url = host_only(facts.get("firebase_url") or "")   # host saja, juga bila fakta datang dari luar facts.py
         F.add(B if re_facts else A, "medium", "needs-dynamic", "MSTG-NETWORK-1",
               "Database Firebase dipakai: WAJIB cek aturan aksesnya", "resources / libapp.so",
               "firebase_database_url hadir" + (f": {url}" if url else ""),

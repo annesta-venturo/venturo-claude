@@ -13,6 +13,7 @@ from typing import List, Optional, Set, Tuple
 from xml.parsers.expat import ExpatError
 
 from .common import (
+    safe_version,
     Finding,
     ScanSummary,
     ats_global_loads_ignored,
@@ -191,14 +192,14 @@ def _read_info_plist(path: Path) -> dict:
 
 
 def _analyze_info_plist(info: dict, summary: ScanSummary) -> None:
-    ver = str(info.get("CFBundleShortVersionString", ""))
-    build = str(info.get("CFBundleVersion", ""))
+    ver = safe_version(info.get("CFBundleShortVersionString", ""))
+    build = safe_version(info.get("CFBundleVersion", ""))
     summary.package_name = info["CFBundleIdentifier"]
     summary.app_name = str(
         info.get("CFBundleDisplayName") or info.get("CFBundleName") or ""
     ).strip()
     summary.version = format_app_version(ver, build)
-    min_os = info.get("MinimumOSVersion")
+    min_os = safe_version(info.get("MinimumOSVersion")) or None
     summary.metadata["MinimumOSVersion"] = min_os
     summary.metadata["CFBundleExecutable"] = info.get("CFBundleExecutable")
 

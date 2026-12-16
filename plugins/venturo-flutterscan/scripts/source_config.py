@@ -19,7 +19,7 @@ import shutil
 from pathlib import Path
 
 from facts import nsc_facts, parse_components
-from findings import Findings
+from findings import HIDDEN, Findings, looks_random
 from rules import apply_rules
 
 NS = "{http://schemas.android.com/apk/res/android}"
@@ -77,13 +77,14 @@ def _gradle_sdk(app: Path) -> dict:
     return out
 
 
-SHOWN_RX = re.compile(r"[\w.$?:<>=!&|(){}@/ -]{1,60}")
+# bentuk nilai config yang boleh tampil apa adanya; selain ini (komentar, teks bebas) tidak ditampilkan
+SHOWN_FORMS = (r"\d+", r"flutter\.\w+", r"\$\{\w+\}", r"@xml/(\w+|\$\{\w+\})", r"[\w.]+\s*\?\s*\d+\s*:\s*\d+")
 
 
 def _shown(text: str) -> str:
-    """Teks dari file repo yang boleh masuk laporan: hanya ekspresi pendek berkarakter wajar
-    (`flutter.minSdkVersion`, `cond ? 24 : 23`, `${usesCleartext}`); selain itu tidak ditampilkan."""
-    return text if SHOWN_RX.fullmatch(text) and not re.search(r"[A-Za-z0-9]{16,}", text) else "(tidak ditampilkan)"
+    """Teks dari file repo yang boleh masuk laporan: hanya bentuk di SHOWN_FORMS."""
+    ok = any(re.fullmatch(f, text) for f in SHOWN_FORMS) and not looks_random(text)
+    return text if ok else HIDDEN
 
 
 def _parse_manifest(app: Path):

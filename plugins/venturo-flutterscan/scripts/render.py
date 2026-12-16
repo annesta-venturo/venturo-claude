@@ -361,6 +361,11 @@ def _notices(data, t, artifact, tool_list):
                    f'gitleaks diminta tapi tak jalan ({esc(gl.get("reason") or "alasan tak diketahui")}). '
                    'Temuan secret kosong karena scanner tak jalan, <b>BUKAN</b> berarti tak ada secret.</div>')
 
+    if gl.get("ran") and gl.get("not_scanned"):
+        notice += ('<div class="notice"><b>Tidak terbaca oleh scan secret.</b>"0 secret" hanya berlaku untuk '
+                   'file yang bisa dibaca gitleaks. Yang tidak terbaca: '
+                   + "; ".join(esc(x) for x in gl["not_scanned"]) + ".</div>")
+
     mc = data.get("must_check") or []
     if mc:   # aturan akses backend: tak terlihat dari APK, dampaknya seluruh data -> tampil paling atas
         notice += ('<div class="notice strong"><b>Wajib dicek: aturan akses backend.</b>'

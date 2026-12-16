@@ -104,6 +104,10 @@ ke nomor baris: secret yang dirotasi atau diganti muncul lagi sebagai temuan bar
 perlu diulang kalau file garam itu terhapus, atau kalau gitleaks di-update dan aturan yang mendeteksi
 secret itu berganti nama. Kalau gitleaks tidak jalan (tidak terpasang / terlalu lama), secret dari scan
 sebelumnya ditandai "belum dicek ulang", bukan beres.
+
+Batas scan secret: gitleaks tidak membaca file biner (`classes.dex`, `resources.arsc`, framework native),
+arsip di dalam app, gambar/svg/pdf/`node_modules`, file teks UTF-16, git stash, dan submodule. Laporan
+menyebut daftar ini, jadi "0 secret" berarti tidak ada secret di file yang terbaca, bukan bersih total.
 Tanda ini hanya mengubah checklist, bukan skor atau laporan.
 `belum di-scan` berarti tidak ada data, bukan aman; hasil lebih dari 7 hari ditandai sudah lama.
 

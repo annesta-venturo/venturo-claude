@@ -109,6 +109,8 @@ def run_scan(apk: Path, use_gitleaks: bool, quiet: bool) -> dict:
     F = fscan.Findings()
     fscan.apply_rules(facts, re_facts, secrets, F)
     report = fscan.build(str(apk), facts, re_facts, F)
+    if gl_status.get("ran"):
+        gl_status = {**gl_status, "not_scanned": list(gitleaks_run.NOT_SCANNED)}
     report.setdefault("scan_meta", {})["gitleaks"] = gl_status
     return report
 
@@ -599,7 +601,8 @@ def _selfcheck_ios_cli() -> None:
 
             code, out, err = invoke(ipa, quiet=False)
             assert code == 0, err
-            assert json.loads(out)["scan_meta"]["gitleaks"] == gitleaks_status(True, True)
+            gl_meta = json.loads(out)["scan_meta"]["gitleaks"]
+            assert gl_meta == {**gitleaks_status(True, True), "not_scanned": list(gitleaks_run.NOT_SCANNED)}, gl_meta
             for stage in ("Ekstraksi IPA", "Info.plist, Mach-O, dan entitlements",
                           "Analisis aset dan string Dart", "Gitleaks pada aset IPA"):
                 assert re.search(rf"{re.escape(stage)} \([\d.]+ dtk\)", err), err

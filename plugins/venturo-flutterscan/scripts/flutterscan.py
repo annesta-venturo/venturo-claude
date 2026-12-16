@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 
 from facts import (_facts_from_text, nsc_facts, android_plugins, _loc_stream, _nsc_cleartext_domains, apk_facts, detect_security_libs, mine_strings,
                    parse_components, run_gitleaks, GitleaksSkipped, scan_backend_keys, scan_embedded_secrets)
-from findings import CONF_FACTOR, DANGEROUS, HIGH_FLOOR, HIGH_SOFT_CAP, SEV_PENALTY, Findings, compute_score
+from findings import safe_version, CONF_FACTOR, DANGEROUS, HIGH_FLOOR, HIGH_SOFT_CAP, SEV_PENALTY, Findings, compute_score
 from rules import NOT_OBF_TITLE, _backend_key_findings, apply_rules, cleartext_policy, rasp_view
 
 # dipakai cli.py lewat `import flutterscan as fscan`
@@ -106,7 +106,7 @@ def build(apk_path, facts, re_facts, F) -> dict:
         "tool": "flutterscan", "schema": "0.1",
         "target": {
             "app_name": facts.get("app_label") or facts.get("package", "?"), "package": facts.get("package"),
-            "version_name": facts.get("version_name"), "flutter": facts.get("is_flutter"),
+            "version_name": safe_version(facts.get("version_name")), "flutter": facts.get("is_flutter"),
             "min_sdk": facts.get("min_sdk"), "target_sdk": facts.get("target_sdk"),
             "libapp_too_large": bool(facts.get("libapp_too_large")),
             # nilai flag manifest apa adanya (None = absen); dipakai menjawab placeholder ${...} di source

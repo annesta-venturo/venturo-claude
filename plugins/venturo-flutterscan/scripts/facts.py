@@ -13,6 +13,7 @@ import zipfile
 from pathlib import Path
 
 import gitleaks_run
+from findings import host_only, looks_random, safe_version
 
 try:  # androguard 4.x membanjiri log via loguru — bungkam
     from loguru import logger
@@ -157,7 +158,8 @@ def apk_facts(apk_path: str) -> dict:
                 if val:
                     res_keys.append(key)
                     if key == "firebase_database_url":  # URL bukan rahasia -> boleh tampil
-                        firebase_url = val[-1] if isinstance(val, (list, tuple)) else val
+                        # host saja: URL bisa membawa ?auth=<token> / userinfo
+                        firebase_url = host_only(val[-1] if isinstance(val, (list, tuple)) else val)
     except Exception:
         pass
 
@@ -189,7 +191,7 @@ def apk_facts(apk_path: str) -> dict:
     return {
         "package": a.get_package(),
         "app_label": _safe(a.get_app_name),                # nama yang tampil di HP (judul laporan)
-        "version_name": _safe(a.get_androidversion_name),
+        "version_name": safe_version(_safe(a.get_androidversion_name)),
         "min_sdk": int(a.get_min_sdk_version() or 0),
         "target_sdk": int(a.get_target_sdk_version() or 0),
         "permissions": sorted(a.get_permissions()),
@@ -432,9 +434,11 @@ def _facts_from_text(txt: str) -> dict:
         # indikasi data sensitif disimpan plaintext (bukan di secure storage).
         # Key = lowercase snake_case di dalam quote → hindari FP dari label UI.
         "shared_prefs": bool(re.search(r"SharedPreferences(?!<)", txt)),
-        "sensitive_pref_keys": sorted(set(re.findall(
-            r'"([a-z0-9_]*(?:token|password|passwd|secret|api_?key|credential|jwt|refresh|session)[a-z0-9_]*)"',
-            txt)))[:10],  # TANPA re.I: key storage = snake_case; hindari FP simbol CamelCase framework
+        # nama key saja; yang berbentuk acak (bisa nilai token) atau terlalu panjang tidak ditampilkan
+        "sensitive_pref_keys": sorted(
+            k for k in set(re.findall(
+                r'"([a-z0-9_]*(?:token|password|passwd|secret|api_?key|credential|jwt|refresh|session)[a-z0-9_]*)"', txt))
+            if len(k) <= 40 and not looks_random(k))[:10],  # TANPA re.I: key storage = snake_case; hindari FP simbol CamelCase framework
         # RASP/anti-tamper runtime (freeRASP/Talsec/RootBeer/anti-frida)
         "rasp": bool(re.search(_RASP_RX, txt)),
         "rasp_signals": sorted({m.lower() for m in re.findall(_RASP_RX, txt)})[:8],
