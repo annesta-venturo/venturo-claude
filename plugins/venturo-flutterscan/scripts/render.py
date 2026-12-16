@@ -19,6 +19,7 @@ from pathlib import Path
 from ios.common import public
 
 SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+UNKNOWN_SEV_RANK = 9   # severity tak dikenal diurutkan paling akhir
 SEV_LABEL = {"critical": "Critical", "high": "High", "medium": "Medium", "low": "Low", "info": "Info"}
 SOURCE_LABEL = {"androguard": "androguard", "libapp-strings": "string libapp.so",
                 "gitleaks": "gitleaks"}
@@ -380,79 +381,110 @@ def _notices(data, t, artifact, tool_list):
     return notice + html_block(data.get("previous_scan"))   # perbandingan dengan scan sebelumnya (riwayat lokal)
 
 
-def render(data):
-    data = public(data)   # jaring pengaman: teks berbentuk key/token tak sampai ke HTML
-    t = data.get("target", {})
-    scan = data.get("scan", {})
-    allf = data.get("findings", [])
+def _split_findings(allf):
+    """(temuan masalah urut severity lalu ID, temuan postur baik)."""
     vulns = sorted((f for f in allf if not f.get("positive")),
-                   key=lambda f: (SEV_ORDER.get(f.get("severity", "info"), 9), f.get("id", "")))
+                   key=lambda f: (SEV_ORDER.get(f.get("severity", "info"), UNKNOWN_SEV_RANK), f.get("id", "")))
     goods = [f for f in allf if f.get("positive")]
-    counts = data.get("summary", {}).get("counts") or _counts(vulns)
-    summary = data.get("summary", {})
-    in_scope = summary.get("in_scope", True) and t.get("flutter", True)
-    raw_score = summary.get("score")
-    if not in_scope or raw_score is None:   # native / di luar cakupan → tak ada angka /100
-        score_display, score_cap = "—", "Di luar cakupan"
-    else:
-        score_display, score_cap = str(raw_score), "Skor keamanan"
-    tool_list = scan.get("static_tools", [])
-    # platform_label/sdk_label: diisi bridge iOS supaya meta tak ketulis "SDK min/target" ala Android
-    platform = t.get("platform_label") or ("Flutter" if t.get("flutter") else "Native (non-Flutter)")
+    return vulns, goods
+
+
+def _score_labels(in_scope, raw_score, code_limited):
+    """(angka skor, keterangan, satuan /100). Native / di luar cakupan → tak ada angka /100."""
+    if not in_scope or raw_score is None:
+        return "—", "Di luar cakupan", ""
+    return str(raw_score), "Skor cakupan terbatas" if code_limited else "Skor keamanan", "<small>/100</small>"
+
+
+def _report_view(data, t):
+    """Nilai turunan yang dipakai beberapa bagian laporan."""
+    in_scope = data.get("summary", {}).get("in_scope", True) and t.get("flutter", True)
     ios = t.get("platform") == "ios"
     code_limited = ios and (data.get("scan_meta") or {}).get("encrypted_binaries")
-    if code_limited and in_scope and raw_score is not None:
-        score_cap = "Skor cakupan terbatas"
     artifact = "IPA" if ios else "APK"
-    app = esc(t.get("app_name") or t.get("package") or artifact)
+    display, cap, unit = _score_labels(in_scope, data.get("summary", {}).get("score"), code_limited)
+    return {"in_scope": in_scope, "ios": ios, "code_limited": code_limited, "artifact": artifact,
+            "score_display": display, "score_cap": cap, "score_unit": unit,
+            "app": esc(t.get("app_name") or t.get("package") or artifact)}
 
-    has_posture = bool(data.get("context"))
+
+def _posture_html(data, v, counts):
+    """(ringkasan eksekutif, konteks sensitivitas + kontrol, daftar endpoint); kosong bila tak ada konteks."""
     context = data.get("context") or {"level": "low", "signals": []}
     controls = data.get("controls") or []
-    posture = in_scope and has_posture
-    execsum = _exec_summary(score_display, in_scope, counts, context, controls) if posture else ""
+    posture = v["in_scope"] and bool(data.get("context"))
+    execsum = _exec_summary(v["score_display"], v["in_scope"], counts, context, controls) if posture else ""
     ctx = _context_section(_sensitivity_block(context) if posture else "",
-                           _controls_block(controls, artifact) if posture else "")
-    endpoints_html = _endpoints_block(data) if in_scope else ""
+                           _controls_block(controls, v["artifact"]) if posture else "")
+    return execsum, ctx, _endpoints_block(data) if v["in_scope"] else ""
 
-    score_unit = "<small>/100</small>" if in_scope and raw_score is not None else ""
-    right = (f'<div class="score"><span class="n">{esc(score_display)}{score_unit}</span>'
-             f'<span class="cap">{score_cap}</span>{_high_flag(counts) if in_scope else ""}</div>')
-    head = masthead(f"Laporan pindai keamanan statis {artifact} · flutterscan", app,
+
+def _head_html(t, v, counts):
+    right = (f'<div class="score"><span class="n">{esc(v["score_display"])}{v["score_unit"]}</span>'
+             f'<span class="cap">{v["score_cap"]}</span>{_high_flag(counts) if v["in_scope"] else ""}</div>')
+    return masthead(f"Laporan pindai keamanan statis {v['artifact']} · flutterscan", v["app"],
                     esc(t.get("version_name") or ""), right)
-    n_vuln = len(vulns)
-    temuan = ", ".join(f"{counts.get(s, 0)} {SEV_LABEL[s].lower()}" for s in SEV_ORDER if counts.get(s, 0)) or "Tidak ada"
-    meta = meta_dl([
+
+
+def _counts_text(counts):
+    return ", ".join(f"{counts.get(s, 0)} {SEV_LABEL[s].lower()}" for s in SEV_ORDER if counts.get(s, 0)) or "Tidak ada"
+
+
+def _meta_html(t, scan, v, counts):
+    # platform_label/sdk_label: diisi bridge iOS supaya meta tak ketulis "SDK min/target" ala Android
+    platform = t.get("platform_label") or ("Flutter" if t.get("flutter") else "Native (non-Flutter)")
+    return meta_dl([
         ("Paket", esc(t.get("package", "")), True),
         ("Versi", esc(t.get("version_name") or "—"), False),
         ("SDK", esc(t.get("sdk_label") or f'min {t.get("min_sdk", "?")} / target {t.get("target_sdk", "?")}'), False),
         ("Platform", esc(platform), False),
-        ("Tools", esc(", ".join(tool_list) or "—"), False),
+        ("Tools", esc(", ".join(scan.get("static_tools", [])) or "—"), False),
         ("Tanggal", esc(tgl_jam(scan.get("timestamp", ""))), False),
-        ("Temuan", esc(temuan), False),
-        ("Skor", f"{esc(score_display)}{'/100' if score_unit else ''}", False),
+        ("Temuan", esc(_counts_text(counts)), False),
+        ("Skor", f"{esc(v['score_display'])}{'/100' if v['score_unit'] else ''}", False),
     ])
-    lede = (f"{n_vuln} temuan, diurutkan dari yang paling berat. Status menunjukkan keyakinan: terkonfirmasi, "
+
+
+def _findings_html(vulns, code_limited):
+    lede = (f"{len(vulns)} temuan, diurutkan dari yang paling berat. Status menunjukkan keyakinan: terkonfirmasi, "
             "dugaan, atau perlu uji dinamis. Temuan dugaan dan perlu uji dinamis harus dicek orang dulu sebelum jadi tiket.")
     cards = "".join(_card(f) for f in vulns) if vulns else ""
     empty_findings = "Tidak ada temuan pada bagian yang diperiksa." if code_limited else "Tidak ada temuan."
-    findings = (f'<section class="findings-sec" aria-labelledby="h-findings"><h2 id="h-findings">Temuan</h2>'
-                f'<p class="lede">{lede if vulns else empty_findings}</p>{cards}</section>')
-    good_html = ('<section class="good-sec" aria-labelledby="h-good"><h2 id="h-good">Postur baik, sudah benar</h2>'
-                 '<p class="lede">Hal yang sudah dikerjakan dengan benar. Pertahankan di rilis berikutnya.</p>'
-                 + "".join(_card(f) for f in goods) + "</section>") if goods else ""
+    return (f'<section class="findings-sec" aria-labelledby="h-findings"><h2 id="h-findings">Temuan</h2>'
+            f'<p class="lede">{lede if vulns else empty_findings}</p>{cards}</section>')
+
+
+def _good_html(goods):
+    return ('<section class="good-sec" aria-labelledby="h-good"><h2 id="h-good">Postur baik, sudah benar</h2>'
+            '<p class="lede">Hal yang sudah dikerjakan dengan benar. Pertahankan di rilis berikutnya.</p>'
+            + "".join(_card(f) for f in goods) + "</section>") if goods else ""
+
+
+def _scope_html(data, t, ios):
     scope_items = IOS_SCOPE + _ios_coverage_items(data.get("scan_meta") or {}) if ios else ANDROID_SCOPE
-    scope = f"""<section class="scope" aria-labelledby="h-scope"><h2 id="h-scope">Cakupan dan batasan</h2>
+    return f"""<section class="scope" aria-labelledby="h-scope"><h2 id="h-scope">Cakupan dan batasan</h2>
   <ul>
     <li><b>Statis saja</b>: aplikasi tidak dijalankan; perilaku runtime &amp; sisi server tidak diuji.</li>
     {scope_items}
     {DART_SCOPE if t.get("flutter") else ""}
   </ul></section>"""
-    body = (f"{head}\n<main>\n{execsum}\n{_matrix(vulns, goods, counts)}\n{meta}\n"
-            f"{_notices(data, t, artifact, tool_list)}\n{ctx}\n{endpoints_html}\n{findings}\n{good_html}\n{scope}\n</main>\n"
-            f"{_footer(bool(score_unit))}")
+
+
+def render(data):
+    data = public(data)   # jaring pengaman: teks berbentuk key/token tak sampai ke HTML
+    t = data.get("target", {})
+    scan = data.get("scan", {})
+    vulns, goods = _split_findings(data.get("findings", []))
+    counts = data.get("summary", {}).get("counts") or _counts(vulns)
+    v = _report_view(data, t)
+    execsum, ctx, endpoints_html = _posture_html(data, v, counts)
+    body = (f"{_head_html(t, v, counts)}\n<main>\n{execsum}\n{_matrix(vulns, goods, counts)}\n{_meta_html(t, scan, v, counts)}\n"
+            f"{_notices(data, t, v['artifact'], scan.get('static_tools', []))}\n{ctx}\n{endpoints_html}\n"
+            f"{_findings_html(vulns, v['code_limited'])}\n{_good_html(goods)}\n{_scope_html(data, t, v['ios'])}\n</main>\n"
+            f"{_footer(bool(v['score_unit']))}")
+    artifact = v["artifact"]
     foot = f"{t.get('app_name') or t.get('package') or artifact} {t.get('version_name') or ''}, laporan pindai statis {artifact}"
-    return page(f"flutterscan · {app}", foot, body)
+    return page(f"flutterscan · {v['app']}", foot, body)
 
 
 def _selfcheck():

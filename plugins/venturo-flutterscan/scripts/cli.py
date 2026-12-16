@@ -28,6 +28,7 @@ import flutterscan as fscan  # noqa: E402  (classifier)
 import gitleaks_run  # noqa: E402
 from ios.common import public  # noqa: E402
 import render as rnd         # noqa: E402  (renderer)
+from doctor import check_python, doctor, ios_ready  # noqa: E402  (cek tool di mesin)
 
 VERSION = "0.3"
 # gitleaks: env eksplisit menang, selain itu cari di PATH (instalasi normal brew/distro)
@@ -196,74 +197,7 @@ def print_summary(report: dict, paths: dict) -> None:
         print("  -> buka di browser; Ctrl-P → Save as PDF")
 
 
-# ---------- doctor: tool apa yang ada → kemampuan apa yang terbuka ----------
-
 SOURCE_DEFAULT_FORMAT = "json"   # keputusan 14 Des: laporan HTML/PDF source hanya bila user memintanya
-REQUIRED_PY = ("androguard", "lxml", "loguru", "cvss")
-MIN_PY = (3, 9)
-
-
-def _tool_version(cmd: list[str]) -> str:
-    try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=10).stdout.strip()
-        return out.splitlines()[0] if out else "?"
-    except (OSError, subprocess.SubprocessError):
-        return "?"
-
-
-def _check_python() -> tuple[bool, str, str]:
-    import importlib.metadata as md
-    import importlib.util as iu
-    missing = [m for m in REQUIRED_PY if iu.find_spec(m) is None]
-    py = ".".join(map(str, sys.version_info[:3]))
-    if sys.version_info[:2] < MIN_PY or missing:
-        why = f"Python {py}" + (f", kurang: {', '.join(missing)}" if missing else " (butuh >= 3.9)")
-        return False, why, ('python3 -m venv ~/.venturo/flutterscan-venv && ~/.venturo/flutterscan-venv/bin/pip '
-                            'install "androguard==4.1.4" lxml loguru "cvss==3.6"  (path ini dipakai otomatis; lokasi lain: set FLUTTERSCAN_PY)')
-    return True, f"Python {py}, androguard {md.version('androguard')}, lxml, loguru, cvss {md.version('cvss')}", ""
-
-
-IOS_REQUIRED_PY = ("cvss",)   # severity secret iOS dihitung CVSS; lief opsional
-IOS_INSTALL_HINT = ('pasang venv yang sama dengan scan APK: python3 -m venv ~/.venturo/flutterscan-venv && '
-                    '~/.venturo/flutterscan-venv/bin/pip install "cvss==3.6"  (lief opsional: pip install "lief>=0.15.0")')
-
-
-def _ios_ready() -> tuple[bool, str, str]:
-    """Kemampuan scan IPA: (ok, detail, cara). Tanpa lib cvss, scan error begitu ketemu secret."""
-    import importlib.util as iu
-    missing = [m for m in IOS_REQUIRED_PY if iu.find_spec(m) is None]
-    if missing:
-        return False, f"kurang: {', '.join(missing)}", IOS_INSTALL_HINT
-    lief_ok = iu.find_spec("lief") is not None
-    return (True, "cvss, parser Mach-O bawaan (pure-Python)" + (" + LIEF (lebih teliti)" if lief_ok else ""),
-            "" if lief_ok else 'LIEF opsional untuk parsing Mach-O lebih teliti: pip install "lief>=0.15.0"')
-
-
-def doctor() -> int:
-    """Seperti `flutter doctor`: cek tool, tampilkan kemampuan yang terbuka. Exit 1 hanya
-    kalau yang WAJIB kurang; tool opsional yang absen cuma menutup kemampuan terkait."""
-    gl_ok = GITLEAKS.is_file()
-    gl_old = gitleaks_run.too_old(str(GITLEAKS)) if gl_ok else None
-    need = ".".join(map(str, gitleaks_run.MIN_VERSION))
-    checks = [
-        ("wajib", "scan APK statik", _check_python()),
-        ("opsional", "secret di APK + scan kebocoran source/riwayat git",
-         (gl_ok and not gl_old and bool(shutil.which("git")),
-          gl_old or (f"gitleaks {_tool_version([str(GITLEAKS), 'version'])}, git" if gl_ok
-                     else "gitleaks tidak ditemukan"), "" if gl_ok and not gl_old else
-          f"pasang gitleaks {need} atau lebih baru (brew/paket distro/rilis GitHub); dicari di PATH atau "
-          "FLUTTERSCAN_GITLEAKS")),
-        ("opsional", "scan IPA iOS statik (Info.plist, entitlements, Mach-O, string Dart)", _ios_ready()),
-    ]
-    print("\nflutterscan doctor")
-    for level, unlocks, (ok, detail, hint) in checks:
-        print(f"[{'✓' if ok else '✗' if level == 'wajib' else '!'}] {unlocks}  ({level})")
-        print(f"    {detail}")
-        if hint:
-            print(f"    cara: {hint}")
-    active = sum(1 for _, _, (ok, _, _) in checks if ok)
-    print(f"{active} dari {len(checks)} kemampuan aktif.")
-    return 0 if checks[0][2][0] else 1
 
 
 # ---------- mode interaktif ----------
@@ -513,7 +447,7 @@ def run_ios(ipa: Path, a: argparse.Namespace) -> int:
     if a.source is not None:
         status("Scan IPA tidak mendukung --source. Jalankan scan IPA dan scan --source secara terpisah.")
         return 2
-    ok, detail, hint = _ios_ready()
+    ok, detail, hint = ios_ready()
     if not ok:   # cek di depan: tanpa cvss scan baru error di tengah, begitu ketemu secret
         print(f"Scan IPA iOS butuh lib Python yang belum terpasang ({detail}).\ncara: {hint}", file=sys.stderr)
         return 2
@@ -529,19 +463,29 @@ def run_ios(ipa: Path, a: argparse.Namespace) -> int:
         print(f"IPA tak bisa dipindai: {ipa} ({e}). Pastikan file .ipa utuh dan hasil export Xcode.",
               file=sys.stderr)
         return 2
-    out_dir = Path(a.out_dir).expanduser() if a.out_dir else ipa.parent
-    remember_app("ipa", report, ipa, "(stdout)" if a.stdout else report_path(ipa, out_dir, a.format or "both"))
-    if a.stdout:
-        fmt = a.format if a.format in ("json", "html") else "json"
-        out = rnd.render(report) if fmt == "html" else to_json(report)
-        sys.stdout.write(out + ("\n" if not out.endswith("\n") else ""))
-    else:
-        paths = write_outputs(report, ipa, out_dir, a.format or "both")
-        if not a.quiet:
-            print_summary(report, paths)
-        if a.open:
-            open_in_browser(paths.get("html"))
+    deliver("ipa", report, ipa, a)
     return fail_under_gate(report["summary"]["score"], a.fail_under, ipa.name)
+
+
+def deliver(kind: str, report: dict, artifact: Path, a: argparse.Namespace) -> None:
+    """Hasil scan APK/IPA: catat di riwayat, lalu ke stdout (pipeline) atau ke file laporan + ringkasan."""
+    out_dir = Path(a.out_dir).expanduser() if a.out_dir else artifact.parent
+    remember_app(kind, report, artifact, "(stdout)" if a.stdout else report_path(artifact, out_dir, a.format or "both"))
+    if a.stdout:
+        write_stdout(report, a.format)
+        return
+    paths = write_outputs(report, artifact, out_dir, a.format or "both")
+    if not a.quiet:
+        print_summary(report, paths)
+    if a.open:
+        open_in_browser(paths.get("html"))
+
+
+def write_stdout(report: dict, fmt_arg: str | None) -> None:
+    """--stdout: JSON (bawaan) atau HTML; selalu diakhiri baris baru."""
+    fmt = fmt_arg if fmt_arg in ("json", "html") else "json"
+    out = rnd.render(report) if fmt == "html" else to_json(report)
+    sys.stdout.write(out + ("\n" if not out.endswith("\n") else ""))
 
 
 def _selfcheck_ios_cli() -> None:
@@ -749,9 +693,7 @@ def _check_remember() -> None:
 
 # ---------- entrypoint ----------
 
-def main() -> int:
-    import history
-    history.utf8_console()   # Windows: ringkasan berisi karakter non-ASCII (→, nama app) tak boleh crash
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="flutterscan", description="Scan statis APK Flutter (non-AI) → findings.json + report.html.",
         epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -773,124 +715,139 @@ def main() -> int:
                     help="unduh database celah library Dart (OSV, ~25 KB) ke ~/.venturo; hanya bila user setuju")
     ap.add_argument("--selfcheck", action="store_true", help="tes aturan classifier + renderer, tanpa APK")
     ap.add_argument("-V", "--version", action="version", version=f"flutterscan {VERSION}")
-    a = ap.parse_args()
+    return ap
 
-    if a.selfcheck:
-        if not _check_python()[0]:   # tes aturan butuh lib wajib (cvss); tanpa itu tampilkan `cara:` saja
-            return doctor()
-        fscan._selfcheck()
-        rnd._selfcheck()
-        # gitleaks_status JUJUR: diminta tapi biner absen → ran=False (bukan "0 secret = aman")
-        assert gitleaks_status(True, False)["ran"] is False, "gitleaks absen harus ran=False"
-        assert gitleaks_status(True, False)["reason"], "alasan skip harus ada"
-        assert gitleaks_status(True, True) == {"requested": True, "ran": True, "reason": None}, "ada biner harus ran"
-        assert gitleaks_status(False, True)["ran"] is False, "--no-gitleaks harus ran=False"
-        import source_scan
-        source_scan._selfcheck(GITLEAKS)
-        gitleaks_run._selfcheck(str(GITLEAKS) if GITLEAKS.is_file() else None)
-        import source_config
-        source_config._selfcheck()
-        import osv
-        osv._selfcheck()
-        import render_source
-        render_source._selfcheck()
-        import ios_bridge
-        ios_bridge._selfcheck()
-        assert _ios_ready()[0], "lib wajib scan iOS (cvss) ada -> kemampuan iOS aktif"
-        _selfcheck_ios_cli()
-        import merge
-        merge._selfcheck()
-        _check_stable_ids()
-        import history
-        history._selfcheck()
-        history._selfcheck_unchecked()
-        _check_remember()
-        _check_skipped_gitleaks_history()
-        import leak_selfcheck
-        leak_selfcheck.run(sys.modules[__name__])
-        assert "SecretHash" not in to_json({"a": [{"SecretHash": "abc", "File": "x"}]}), "hash tak boleh ke laporan"
-        import merge as _mg
-        rs = report_set(_mg.merge(*_mg._fixture()))
-        assert sorted(rs) == ["apk", "gabungan", "source"] and all("<html" in h for h in rs.values()), "3 laporan"
-        assert "lib/k.dart" not in rs["apk"] and "lib/k.dart" in rs["gabungan"], "laporan APK tak boleh memuat isi repo"
-        assert _slug({"apk": {"target": {"app_name": "Todo App!"}}}) == "todo-app"
-        import io
-        import tempfile
-        from contextlib import redirect_stdout
-        with tempfile.TemporaryDirectory() as td:   # review: nama berversi tak boleh terpotong
-            with redirect_stdout(io.StringIO()):
-                write_report({}, "<p>", Path(td) / "combined-app-1.2.0", "both", False)
-            assert sorted(p.name for p in Path(td).iterdir()) == ["combined-app-1.2.0.html", "combined-app-1.2.0.json"]
-        assert _slug({"apk": {"target": {"app_name": "待办"}}, "package": "com.x.todo"}) == "com-x-todo", "non-Latin -> paket"
-        assert [fail_under_gate(60, 70, "a"), fail_under_gate(80, 70, "a"), fail_under_gate(None, 70, "a"),
-                fail_under_gate(10, None, "a")] == [1, 0, 0, 0], "gate --fail-under"
-        assert [scan_mode("a.apk", "repo"), scan_mode(None, "repo"), scan_mode("a.apk", None)] == [
-            "combined", "source", "apk"], "APK + repo wajib jadi satu laporan"
-        assert SOURCE_DEFAULT_FORMAT == "json", "laporan HTML source tidak boleh dibuat tanpa diminta"
-        assert ap.get_default("format") is None, "--format tanpa default supaya --source jatuh ke json"
-        print("cli selfcheck OK")
-        return doctor()
 
-    if a.update_osv:
-        import osv
-        res = osv.update_db()
-        print(f"database OSV: {res['advisories']} advisory -> {res['path']}" if res["ok"]
-              else f"database OSV gagal diunduh: {res['reason']}", file=sys.stderr if not res["ok"] else sys.stdout)
-        return 0 if res["ok"] else 2
+def run_selfcheck(ap: argparse.ArgumentParser) -> int:
+    """--selfcheck: tes aturan, renderer, dan modul lain tanpa APK, lalu tampilkan doctor."""
+    if not check_python()[0]:   # tes aturan butuh lib wajib (cvss); tanpa itu tampilkan `cara:` saja
+        return doctor(GITLEAKS)
+    fscan._selfcheck()
+    rnd._selfcheck()
+    # gitleaks_status JUJUR: diminta tapi biner absen → ran=False (bukan "0 secret = aman")
+    assert gitleaks_status(True, False)["ran"] is False, "gitleaks absen harus ran=False"
+    assert gitleaks_status(True, False)["reason"], "alasan skip harus ada"
+    assert gitleaks_status(True, True) == {"requested": True, "ran": True, "reason": None}, "ada biner harus ran"
+    assert gitleaks_status(False, True)["ran"] is False, "--no-gitleaks harus ran=False"
+    import source_scan
+    source_scan._selfcheck(GITLEAKS)
+    gitleaks_run._selfcheck(str(GITLEAKS) if GITLEAKS.is_file() else None)
+    import source_config
+    source_config._selfcheck()
+    import osv
+    osv._selfcheck()
+    import render_source
+    render_source._selfcheck()
+    import ios_bridge
+    ios_bridge._selfcheck()
+    assert ios_ready()[0], "lib wajib scan iOS (cvss) ada -> kemampuan iOS aktif"
+    _selfcheck_ios_cli()
+    import merge
+    merge._selfcheck()
+    _check_stable_ids()
+    import history
+    history._selfcheck()
+    history._selfcheck_unchecked()
+    _check_remember()
+    _check_skipped_gitleaks_history()
+    import leak_selfcheck
+    leak_selfcheck.run(sys.modules[__name__])
+    assert "SecretHash" not in to_json({"a": [{"SecretHash": "abc", "File": "x"}]}), "hash tak boleh ke laporan"
+    _check_cli_helpers(ap)
+    print("cli selfcheck OK")
+    return doctor(GITLEAKS)
 
-    mode = scan_mode(a.apk, a.source)
-    if mode == "source":
-        return run_source(Path(a.source).expanduser(), a)
 
-    if not a.apk:
-        if sys.stdin.isatty():
-            return wizard()
-        ap.error("APK wajib di mode non-interaktif. Contoh: flutterscan app.apk  (lihat --help)")
+def _check_cli_helpers(ap: argparse.ArgumentParser) -> None:
+    """Laporan gabungan, nama file, gate --fail-under, mode scan, dan default --format."""
+    import merge as _mg
+    rs = report_set(_mg.merge(*_mg._fixture()))
+    assert sorted(rs) == ["apk", "gabungan", "source"] and all("<html" in h for h in rs.values()), "3 laporan"
+    assert "lib/k.dart" not in rs["apk"] and "lib/k.dart" in rs["gabungan"], "laporan APK tak boleh memuat isi repo"
+    assert _slug({"apk": {"target": {"app_name": "Todo App!"}}}) == "todo-app"
+    import io
+    import tempfile
+    from contextlib import redirect_stdout
+    with tempfile.TemporaryDirectory() as td:   # review: nama berversi tak boleh terpotong
+        with redirect_stdout(io.StringIO()):
+            write_report({}, "<p>", Path(td) / "combined-app-1.2.0", "both", False)
+        assert sorted(p.name for p in Path(td).iterdir()) == ["combined-app-1.2.0.html", "combined-app-1.2.0.json"]
+    assert _slug({"apk": {"target": {"app_name": "待办"}}, "package": "com.x.todo"}) == "com-x-todo", "non-Latin -> paket"
+    assert [fail_under_gate(60, 70, "a"), fail_under_gate(80, 70, "a"), fail_under_gate(None, 70, "a"),
+            fail_under_gate(10, None, "a")] == [1, 0, 0, 0], "gate --fail-under"
+    assert [scan_mode("a.apk", "repo"), scan_mode(None, "repo"), scan_mode("a.apk", None)] == [
+        "combined", "source", "apk"], "APK + repo wajib jadi satu laporan"
+    assert SOURCE_DEFAULT_FORMAT == "json", "laporan HTML source tidak boleh dibuat tanpa diminta"
+    assert ap.get_default("format") is None, "--format tanpa default supaya --source jatuh ke json"
 
-    # arg bisa file APK, IPA (iOS), atau folder berisi APK
-    target = Path(a.apk).expanduser()
-    if target.is_file() and target.suffix.lower() == ".ipa":
-        return run_ios(target, a)   # iOS = jalur tersendiri (bukan combined dengan --source)
+
+def update_osv() -> int:
+    import osv
+    res = osv.update_db()
+    print(f"database OSV: {res['advisories']} advisory -> {res['path']}" if res["ok"]
+          else f"database OSV gagal diunduh: {res['reason']}", file=sys.stderr if not res["ok"] else sys.stdout)
+    return 0 if res["ok"] else 2
+
+
+def resolve_apk_arg(target: Path) -> Path | None:
+    """Argumen APK: file APK, atau folder yang berisi tepat satu APK. None = sudah dilaporkan ke stderr."""
+    apk = target
     if target.is_dir():
         found = find_apks(target, depth=2)
         if not found:
             print(f"Tak ada .apk di folder: {target}", file=sys.stderr)
-            return 2
+            return None
         if len(found) > 1:
             print(f"Ada {len(found)} APK di {target} — sebutkan salah satu:", file=sys.stderr)
             for p in found:
                 print(f"  {p}", file=sys.stderr)
-            return 2
+            return None
         apk = found[0]
-    else:
-        apk = target
     if not apk.is_file():
         print(f"APK tak ditemukan: {apk}  (cek path; folder lain pun boleh asal path benar)", file=sys.stderr)
-        return 2
+        return None
+    return apk
 
+
+def main() -> int:
+    import history
+    history.utf8_console()   # Windows: ringkasan berisi karakter non-ASCII (→, nama app) tak boleh crash
+    ap = build_parser()
+    a = ap.parse_args()
+    if a.selfcheck:
+        return run_selfcheck(ap)
+    if a.update_osv:
+        return update_osv()
+    mode = scan_mode(a.apk, a.source)
+    if mode == "source":
+        return run_source(Path(a.source).expanduser(), a)
+    if not a.apk:
+        if sys.stdin.isatty():
+            return wizard()
+        ap.error("APK wajib di mode non-interaktif. Contoh: flutterscan app.apk  (lihat --help)")
+    return run_target(Path(a.apk).expanduser(), mode, a)
+
+
+def run_target(target: Path, mode: str, a: argparse.Namespace) -> int:
+    """Argumen scan bisa file APK, IPA (iOS), atau folder berisi APK."""
+    if target.is_file() and target.suffix.lower() == ".ipa":
+        return run_ios(target, a)   # iOS = jalur tersendiri (bukan combined dengan --source)
+    apk = resolve_apk_arg(target)
+    if apk is None:
+        return 2
     report = run_scan(apk, not a.no_gitleaks, a.quiet)
     if mode == "combined":   # APK + repo tersedia -> satu laporan gabungan
         return run_combined(report, apk, Path(a.source).expanduser(), a)
-
-    out_dir = Path(a.out_dir).expanduser() if a.out_dir else apk.parent
-    remember_app("apk", report, apk, "(stdout)" if a.stdout else report_path(apk, out_dir, a.format or "both"))
-    if a.stdout:  # pipeline: hasil ke stdout, ringkasan ke stderr
-        fmt = a.format if a.format in ("json", "html") else "json"
-        out = (to_json(report) if fmt == "json"
-               else rnd.render(report))
-        sys.stdout.write(out + ("\n" if not out.endswith("\n") else ""))
-        if not a.quiet:
-            s = report["summary"]
-            sc = f"skor {s['score']}/100" if s.get("score") is not None else "di luar cakupan (native)"
-            print(f"[flutterscan] {report['target'].get('package','?')} {sc}", file=sys.stderr)
-    else:
-        paths = write_outputs(report, apk, out_dir, a.format or "both")
-        if not a.quiet:
-            print_summary(report, paths)
-        if a.open:
-            open_in_browser(paths.get("html"))
-
+    deliver("apk", report, apk, a)
+    if a.stdout and not a.quiet:   # pipeline: hasil ke stdout, ringkasan ke stderr
+        print_pipeline_summary(report)
     return fail_under_gate(report["summary"]["score"], a.fail_under, apk.name)
+
+
+def print_pipeline_summary(report: dict) -> None:
+    s = report["summary"]
+    sc = f"skor {s['score']}/100" if s.get("score") is not None else "di luar cakupan (native)"
+    print(f"[flutterscan] {report['target'].get('package','?')} {sc}", file=sys.stderr)
 
 
 if __name__ == "__main__":
