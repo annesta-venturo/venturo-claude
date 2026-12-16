@@ -95,34 +95,18 @@ def format_app_version(version_name: str, version_code: str) -> str:
     return name or code
 
 
-def redact_secret(value: str, keep_prefix: int = 6, keep_suffix: int = 4) -> str:
-    """Mask sensitive tokens before writing evidence into reports."""
-    cleaned = value.strip()
-    if len(cleaned) <= keep_prefix + keep_suffix + 2:
-        if len(cleaned) <= 4:
-            return "****"
-        return cleaned[:2] + "*" * (len(cleaned) - 4) + cleaned[-2:]
-    return f"{cleaned[:keep_prefix]}...{cleaned[-keep_suffix:]}"
+def redact_secret(value: str, keep_prefix: int = 0, keep_suffix: int = 0) -> str:
+    """Ganti nilai sensitif dengan panjangnya saja: TIDAK ada karakter asli yang keluar (juga awal/akhir).
+    keep_prefix/keep_suffix diabaikan; dipertahankan supaya pemanggil lama tetap jalan."""
+    return f"(disembunyikan, {len(value.strip())} karakter)"
 
 
 def redact_env_preview(raw_bytes: bytes, max_lines: int = 6) -> str:
-    """Render a masked preview of .env file contents without leaking raw secret values."""
+    """Ringkasan .env TANPA isi: hanya jumlah baris berisi. Nama kunci pun tak ditampilkan (bisa saja
+    berupa secret, dan baris tanpa `=` bisa isi private key)."""
     lines = raw_bytes.decode("utf-8", errors="ignore").splitlines()
-    out: List[str] = []
-    for idx, line in enumerate(lines, start=1):
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        if "=" in stripped:
-            k, v = stripped.split("=", 1)
-            v_clean = v.strip().strip("\"'")
-            masked_v = redact_secret(v_clean) if len(v_clean) > 4 else "****"
-            out.append(f"> {idx} | {k.strip()}={masked_v}")
-        else:
-            out.append(f"> {idx} | {stripped[:80]}")
-        if len(out) >= max_lines:
-            break
-    return "\n".join(out)
+    n = sum(1 for ln in lines if ln.strip() and not ln.strip().startswith("#"))
+    return f"{n} baris berisi (isi disembunyikan)"
 
 
 def shannon_entropy(text: str) -> float:
@@ -271,26 +255,9 @@ def extract_line_context(
     show_line_numbers: bool = True,
     max_line_len: int = 140,
 ) -> str:
-    """Format a small, redacted code snippet centered around target_line_1based."""
-    if not lines or target_line_1based < 1 or target_line_1based > len(lines):
-        return ""
-    start = max(1, target_line_1based - radius)
-    end = min(len(lines), target_line_1based + radius)
-    formatted: List[str] = []
-    width = len(str(end))
-    for ln in range(start, end + 1):
-        text_line = lines[ln - 1].rstrip("\r\n")
-        for raw, masked in mask_pairs:
-            if raw and raw in text_line:
-                text_line = text_line.replace(raw, masked)
-        if len(text_line) > max_line_len:
-            text_line = text_line[: max_line_len - 3] + "..."
-        if show_line_numbers:
-            marker = ">" if ln == target_line_1based else " "
-            formatted.append(f"{marker} {ln:>{width}} | {text_line}")
-        else:
-            formatted.append(text_line)
-    return "\n".join(formatted)
+    """Dulu: potongan kode di sekitar temuan. Sekarang selalu kosong: baris sekitar (dan baris temuan
+    sendiri) bisa memuat secret lain yang tak tertangkap pola. Lokasi file:baris tetap ada di temuan."""
+    return ""
 
 
 def scan_text_with_rules(

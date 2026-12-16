@@ -806,6 +806,8 @@ def main() -> int:
         history._selfcheck_unchecked()
         _check_remember()
         _check_skipped_gitleaks_history()
+        import leak_selfcheck
+        leak_selfcheck.run(sys.modules[__name__])
         assert "SecretHash" not in to_json({"a": [{"SecretHash": "abc", "File": "x"}]}), "hash tak boleh ke laporan"
         import merge as _mg
         rs = report_set(_mg.merge(*_mg._fixture()))

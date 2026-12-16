@@ -186,16 +186,12 @@ def apk_facts(apk_path: str) -> dict:
 
 
 def _grep(txt: str, pattern: str, limit: int = 10) -> list[str]:
-    rx = re.compile(pattern)
-    seen, out = set(), []
-    for ln in txt.splitlines():
-        s = ln.strip()
-        if s and rx.search(s) and s not in seen:
-            seen.add(s)
-            out.append(s)
-            if len(out) >= limit:
-                break
-    return out
+    """Bukti dari string libapp.so: HANYA teks yang cocok pola (mis. `setUser`) + jumlahnya, bukan baris
+    utuh. Baris utuh bisa memuat token (mis. DSN Sentry `https://TOKEN@...`) yang lalu tampil di laporan."""
+    hits: dict[str, int] = {}
+    for m in re.finditer(pattern, txt):
+        hits[m.group(0)] = hits.get(m.group(0), 0) + 1
+    return [f"{k} ({n}x)" for k, n in sorted(hits.items())][:limit]
 
 
 # domain library/dokumentasi/infra yang BUKAN backend app (buang dari daftar host).
@@ -296,7 +292,7 @@ _JWT_RX = re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_
 
 def _mask(s: str) -> str:
     # hanya awalan (jenis key / header JWT) + panjang; ekor nilai tak pernah ditampilkan
-    return f"{s[:10]}… ({len(s)} karakter)" if len(s) > 10 else "…"
+    return f"(nilai disembunyikan, {len(s)} karakter)"
 
 
 def _jwt_role(token: str) -> str | None:

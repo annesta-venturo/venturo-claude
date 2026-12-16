@@ -25,6 +25,12 @@ def _notices(rep: dict, resolved: list[dict] | None = None) -> str:
         out.append('<div class="notice strong"><b>Riwayat git TIDAK dipindai penuh.</b>Aturan atribut git ini membuat '
                    'isi file tak terbaca di riwayat, jadi secret di file itu (di commit lama) tak terdeteksi:<ul>'
                    + "".join(f"<li><code>{esc(b)}</code></li>" for b in gl["history_blind"]) + "</ul></div>")
+    if gl.get("ran") and gl.get("submodules_skipped"):
+        out.append('<div class="notice strong"><b>Submodule TIDAK dipindai.</b>Isi folder ini repo lain dan tidak '
+                   'ikut dicek secret-nya: ' + ", ".join(f"<code>{esc(x)}</code>" for x in gl["submodules_skipped"]) + "</div>")
+    if gl.get("ran") and gl.get("history_shallow"):
+        out.append('<div class="notice strong"><b>Riwayat git terpotong (clone dangkal).</b>Commit lama tidak ada di '
+                   'repo ini, jadi secret di riwayat lama tidak dicek. Scan dari clone penuh untuk hasil lengkap.</div>')
     if gl.get("ran") and gl.get("repo_ignore_file"):
         out.append(f'<div class="notice"><b>Repo punya {esc(gl["repo_ignore_file"])}.</b>Secret yang tercantum di '
                    'file itu tidak dilaporkan dari riwayat git (file sekarang tetap dipindai tanpa file itu).</div>')

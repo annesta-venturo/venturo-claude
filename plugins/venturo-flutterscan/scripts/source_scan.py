@@ -200,6 +200,14 @@ def history_blind(root: Path) -> list[str]:
     return out
 
 
+def scan_gaps(root: Path) -> dict:
+    """Bagian repo yang TIDAK terpindai walau gitleaks jalan; wajib disebut di laporan, bukan diam:
+    submodule (isinya repo lain, tak ikut dipindai) dan clone dangkal (riwayat git terpotong)."""
+    subs = [ln.split("\t", 1)[1] for ln in _git(root, "ls-files", "-s").splitlines() if ln.startswith("160000 ")]
+    shallow = _git(root, "rev-parse", "--is-shallow-repository").strip() == "true"
+    return {**({"submodules_skipped": subs} if subs else {}), **({"history_shallow": True} if shallow else {})}
+
+
 def _ignored_but_shipped(root: Path, assets: list[str], prefix: str) -> list[str]:
     """File yang di-gitignore TAPI ikut dibundel ke APK (pola umum: `.env` untuk flutter_dotenv).
     Tidak ter-commit bukan berarti aman: siapa pun yang membongkar APK bisa membacanya.
@@ -281,6 +289,7 @@ def scan(repo: Path, gitleaks: Path | None) -> dict:
     report["gitleaks"] = {"ran": True, "reason": None, "values_read": False}
     if blind := history_blind(root):
         report["gitleaks"]["history_blind"] = blind
+    report["gitleaks"].update(scan_gaps(root))
     if (root / gitleaks_run.IGNORE_FILE).is_file():   # riwayat git tetap mematuhinya (tak bisa dimatikan)
         report["gitleaks"]["repo_ignore_file"] = gitleaks_run.IGNORE_FILE
     report["history"] = tag(history)
@@ -386,6 +395,13 @@ def _selfcheck(gitleaks: Path | None) -> None:
         shipped = [f for f in rep["working_tree"] if f["File"] == "assets/secret.env"]
         assert shipped and shipped[0]["gitignored"] and shipped[0]["ships_in_apk"], "di-gitignore tapi ikut APK: dipindai"
         assert not any(f["File"].startswith("build/") for f in rep["working_tree"]), "build/ yang di-ignore tak dipindai"
+        subprocess.run(["git", "-C", str(repo), "update-index", "--add", "--cacheinfo",
+                        "160000,1111111111111111111111111111111111111111,lib/sub"], check=True)
+        assert scan_gaps(repo) == {"submodules_skipped": ["lib/sub"]}, scan_gaps(repo)
+        shallow = Path(tempfile.mkdtemp()) / "c"
+        subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{repo}", str(shallow)], check=True)
+        assert scan_gaps(shallow) == {"history_shallow": True}, scan_gaps(shallow)
+        shutil.rmtree(shallow.parent)
         blind = [b for b in rep["gitleaks"].get("history_blind", []) if b.startswith(".gitattributes")]
         assert blind == [".gitattributes: *.lock -diff", ".gitattributes: *.png binary"], rep["gitleaks"]
         assert {"path": ".env", "template": False, "ships_in_apk": True} in rep["credential_files"], rep
@@ -395,8 +411,6 @@ def _selfcheck(gitleaks: Path | None) -> None:
 
 
 if __name__ == "__main__":
-    import os
-    import shutil
     import sys
     gl = os.environ.get("FLUTTERSCAN_GITLEAKS") or shutil.which("gitleaks")
     if sys.argv[1:] == ["--selfcheck"]:

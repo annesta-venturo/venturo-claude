@@ -348,7 +348,7 @@ def _selfcheck() -> None:
     kinds = sorted((k["type"], k["kind"]) for k in bk)
     assert kinds == [("JWT", "public"), ("JWT", "secret"), ("JWT", "token"),
                      ("Supabase key", "public"), ("Supabase key", "secret")], f"backend key classes: {kinds}"
-    assert all("…" in k["masked"] and "q" * 20 not in k["masked"] for k in bk), "backend key must be masked"
+    assert all("disembunyikan" in k["masked"] and "q" * 3 not in k["masked"] for k in bk), "backend key must be masked"
     assert all(k["masked"].endswith("karakter)") for k in bk), "masking tanpa ekor nilai"
     assert scan_backend_keys('prefix only "sb_secret_" "sb_publishable_"') == [], "SDK prefix literal is not a key"
     Fk = Findings(); _backend_key_findings([k for k in bk if k["kind"] == "public"], "t", Fk)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import plistlib
 import re
+import shutil
 import tempfile
 import zipfile
 from pathlib import Path
@@ -435,7 +436,14 @@ def scan_ipa(
                     continue
                 rel = str(fpath.relative_to(app_dir))
                 base_lower = fpath.name.lower()
-                if fpath.suffix.lower() in text_exts or ".env" in base_lower:
+                is_text = fpath.suffix.lower() in text_exts or ".env" in base_lower
+                if use_gitleaks and not is_text:
+                    # gitleaks memindai SEMUA file bundle (seperti scan APK), bukan hanya ekstensi teks:
+                    # secret di .xml/.pem/tanpa ekstensi tak boleh lolos dengan status "ran: true"
+                    staged_file = assets_stage_dir / rel
+                    staged_file.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(fpath, staged_file)
+                if is_text:
                     raw = fpath.read_bytes()
                     if fpath.suffix.lower() == ".plist" and raw.startswith(b"bplist"):
                         text = _plist_bytes_to_text(raw)

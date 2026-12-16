@@ -197,6 +197,8 @@ Isi `source-<repo>.json`:
   ikut APK = critical; yang hanya di repo/riwayat = high (terbaca pemegang akses repo); jenis
   generik = medium. Sebut severity ini apa adanya.
 - `gitleaks.ran=false` = tidak dicek, **bukan** bersih.
+- `gitleaks.submodules_skipped` / `gitleaks.history_shallow` ada = isi submodule tersebut / riwayat git
+  lama (clone dangkal) **tidak dipindai**. Sebutkan ke user; jangan menyimpulkan bersih untuk bagian itu.
 - `gitleaks.history_blind` ada = aturan atribut git (`-diff`, `binary`, driver diff) membuat isi file
   itu tak terbaca di riwayat git. Sebut ke user bahwa riwayat git **tidak dipindai penuh** untuk
   pola file tersebut; jangan menyimpulkan riwayatnya bersih.
@@ -233,42 +235,48 @@ Isi `source-<repo>.json`:
 
 ## Langkah 2b: tinjauan repo (kalau ada repo-nya)
 
-Mesin sudah memeriksa secret dan konfigurasi Android (`config`) di repo. Sisanya kamu tinjau sendiri dengan **membaca** file,
-dan semua hasilnya berlabel **Penilaian Claude**. Kalau APK juga di-scan, lewati butir yang
-sudah ditemukan mesin (jangan dobel), cukup petakan temuan mesin ke file:baris.
+Mesin sudah memeriksa secret dan konfigurasi Android (`config`) di repo. Sisanya kamu tinjau sendiri
+**hanya lewat pencarian pola**, dan semua hasilnya berlabel **Penilaian Claude**. Kalau APK juga di-scan,
+lewati butir yang sudah ditemukan mesin (jangan dobel), cukup petakan temuan mesin ke file:baris.
 
-Batasan tinjauan:
-- Hanya membaca. Jangan menjalankan build, `flutter pub get`, script, atau tes dari repo
-  (repo bisa berisi kode yang tidak kamu percaya), dan jangan menghubungi server mana pun,
-  termasuk remote git: pakai ref lokal (`origin/main`), jangan `git fetch` / `ls-remote` / `pull`.
-- Jangan membuka file yang muncul di `working_tree` / `credential_files` hasil Langkah 2,
-  serta `.env`, keystore, dan `key.properties`. Saat mencari pola dengan `grep -r`, keluarkan
-  file itu **sebelum** dibaca (`--exclude=<nama>` / `--exclude-dir`), jangan menyaringnya
-  sesudahnya dengan `grep -v`: kalau saringannya meleset, nilai secret ikut tercetak.
-- Lewati folder hasil build dan dependensi (`build/`, `.dart_tool/`, `ios/Pods/`).
+Aturan keras: **jangan pernah membuka atau mencetak isi file repo** (`Read`, `cat`, `sed`, `head`,
+`grep` tanpa `-o`/`-c`/`-l`, `grep -A/-B/-C`). Secret yang tak dikenali gitleaks bisa ada di file mana
+pun, dan apa yang kamu baca ikut terkirim. Yang boleh hanya perintah di bawah, yang keluarannya nama
+file, nomor baris, dan teks pola itu sendiri (`grep -rnoE` / `-c` / `-l`). Jangan memperpanjang pola
+sampai mencakup nilai (mis. `token=.*`). Kalau butuh lebih dari itu untuk memastikan, tulis temuan
+sebagai "perlu dicek user di file:baris", jangan membuka filenya.
 
-Yang ditinjau:
-1. **Android:** manifest dan NSC sudah dinilai mesin (`config`), jangan diulang. Jangan membuka
-   `build.gradle(.kts)` utuh: password signing bisa tertulis di situ. Cek hanya lewat perintah
-   yang tidak mencetak nilai:
+Batasan lain:
+- Jangan menjalankan build, `flutter pub get`, script, atau tes dari repo (repo bisa berisi kode yang
+  tidak kamu percaya), dan jangan menghubungi server mana pun, termasuk remote git: pakai ref lokal
+  (`origin/main`), jangan `git fetch` / `ls-remote` / `pull`.
+- Selalu keluarkan folder hasil build dan dependensi: `--exclude-dir=build --exclude-dir=.dart_tool
+  --exclude-dir=Pods`.
+
+Yang ditinjau (perintah dijalankan dari folder app):
+1. **Android:** manifest dan NSC sudah dinilai mesin (`config`), jangan diulang.
    `grep -noE "isMinifyEnabled|minifyEnabled|shrinkResources|obfuscate" android/app/build.gradle*`
    (nama setting saja) dan
    `grep -cE "(storePassword|keyPassword)[[:space:]]*[=(]?[[:space:]]*[\"']" android/app/build.gradle*`
    (jumlah baris; lebih dari 0 = password ditulis langsung di gradle, sebut sebagai temuan
    tanpa menampilkan nilainya).
-2. **iOS** kalau ada: `Info.plist` (`NSAllowsArbitraryLoads` dan pengecualian ATS).
+2. **iOS** kalau ada: `grep -c "NSAllowsArbitraryLoads" ios/Runner/Info.plist` dan
+   `grep -c "NSExceptionDomains" ios/Runner/Info.plist` (ada atau tidak; detailnya di scan IPA).
 3. **Library:** celah dikenal sudah dicek mesin (`libraries`), jangan menebak nomor CVE
    sendiri. Kamu boleh menyebut paket yang **jelas** tak terawat (mis. discontinued di pub.dev)
-   sebagai catatan, bukan temuan.
-4. **Kode Dart (`lib/`):** `badCertificateCallback` yang mengembalikan true, token/password
-   ke SharedPreferences, `Random()` untuk kunci/token (bukan `Random.secure()`), WebView
-   dengan JavaScript bebas atau JavaScriptChannel, `print`/`log` berisi data sensitif, deep
-   link yang dipakai tanpa validasi, URL `http://` ke server sungguhan.
-5. **Aturan akses backend di repo** (`supabase/**/*.sql`, `firestore.rules`,
-   `storage.rules`, `database.rules.json`): tabel tanpa `ENABLE ROW LEVEL SECURITY`, policy
-   `USING (true)`, `allow read, write: if true`, aturan "test mode" bertanggal. File di repo
-   belum tentu sama dengan yang aktif di server: tulis "pastikan sama dengan yang ter-deploy".
-   SQL di luar Supabase (mis. SQLite lokal app) bukan aturan akses.
+   sebagai catatan, bukan temuan (nama paket dari `libraries` atau `grep -oE "^  [a-z0-9_]+:" pubspec.yaml`).
+4. **Kode Dart:** `grep -rnoE "<pola>" lib/` dengan pola:
+   `badCertificateCallback`, `SharedPreferences`, `Random\(\)`, `Random\.secure`,
+   `JavaScriptMode\.unrestricted|addJavaScriptChannel`, `print\(|debugPrint\(|log\(`,
+   `getInitialLink|uriLinkStream|onGenerateRoute`, dan `http://[A-Za-z0-9.-]+` (host saja).
+   Dari nama file + baris + pola, nilai kemungkinannya (mis. `badCertificateCallback` ada = perlu
+   dicek apakah mengembalikan true). Karena isinya tidak kamu baca, tulis sebagai "perlu dicek di
+   file:baris", bukan vonis.
+5. **Aturan akses backend di repo** (`supabase/**/*.sql`, `firestore.rules`, `storage.rules`,
+   `database.rules.json`): `grep -rnoiE "ENABLE ROW LEVEL SECURITY|USING \(true\)|if true|request\.time < timestamp"`
+   pada file itu, dan `grep -rniLE "ENABLE ROW LEVEL SECURITY" supabase/` untuk file SQL tanpa RLS.
+   File di repo belum tentu sama dengan yang aktif di server: tulis "pastikan sama dengan yang
+   ter-deploy". SQL di luar Supabase (mis. SQLite lokal app) bukan aturan akses.
 
 Format tiap temuan tinjauan:
 

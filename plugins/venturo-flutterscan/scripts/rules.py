@@ -580,7 +580,7 @@ def apply_rules(facts: dict, re_facts: dict, secrets: list[dict], F: Findings) -
               highlight=buckets)
     dart_keys = re_facts.get("dart_api_keys", [])
     if dart_keys and "google_api_key" not in facts.get("res_keys", []):
-        masked = [f"{k[:10]}…{k[-4:]}" for k in dart_keys]
+        masked = [f"key AIza #{i} (nilai disembunyikan, {len(k)} karakter)" for i, k in enumerate(dart_keys, 1)]
         F.add(B, "medium", "suspected", "MSTG-PLATFORM-1", "API key Google tertanam di snapshot Dart — tak terbukti dibatasi",
               "libapp.so (Dart)", f"{len(dart_keys)} key AIza… di object pool (tak terlihat di resources)",
               "Batasi API key (Application+API restrictions di Google Cloud).", cwe="CWE-312", tags=["config"],
@@ -595,8 +595,7 @@ def apply_rules(facts: dict, re_facts: dict, secrets: list[dict], F: Findings) -
     # melewati biner .so jadi ini kelewat total walau nilainya ada di snapshot Dart.
     secs = re_facts.get("embedded_secrets") or []
     if secs:
-        def _mask(s): return s if len(s) <= 10 else f"{s[:6]}…{s[-4:]}"
-        masked_s = [f"{s['type']}: {_mask(s['match'])}" for s in secs]
+        masked_s = [f"{s['type']} #{i} (nilai disembunyikan, {len(s['match'])} karakter)" for i, s in enumerate(secs, 1)]
         types = sorted({s["type"] for s in secs})
         F.add(B, "critical", "suspected", "MSTG-STORAGE-1",
               "Secret/kredensial tertanam di snapshot Dart (libapp.so)",
@@ -609,7 +608,7 @@ def apply_rules(facts: dict, re_facts: dict, secrets: list[dict], F: Findings) -
               impact="Siapa pun yang mengunduh APK bisa menarik nilai ini (mis. `strings libapp.so`) dan memakainya untuk mengakses "
                      "sumber daya cloud/repo/pembayaran atas nama proyek — biaya atau kebocoran data.",
               detail="\n".join(masked_s),
-              highlight=[_mask(s["match"]) for s in secs])
+              highlight=types)
     _backend_key_findings(re_facts.get("backend_keys") or [], B, F)
     urls = re_facts.get("cleartext_urls") or []
     if nsc_loopback_only:   # URL localhost sudah dijelaskan temuan NSC info; jangan dihitung backend
