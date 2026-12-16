@@ -21,7 +21,11 @@ def _notices(rep: dict, resolved: list[dict] | None = None) -> str:
     if not gl.get("ran"):
         out.append(f'<div class="notice strong"><b>Scan secret TIDAK dijalankan.</b>{esc(gl.get("reason"))}. '
                    'Daftar secret kosong karena scanner tak jalan, BUKAN berarti tak ada secret.</div>')
-    elif gl.get("repo_ignore_file"):
+    if gl.get("ran") and gl.get("history_blind"):
+        out.append('<div class="notice strong"><b>Riwayat git TIDAK dipindai penuh.</b>Aturan atribut git ini membuat '
+                   'isi file tak terbaca di riwayat, jadi secret di file itu (di commit lama) tak terdeteksi:<ul>'
+                   + "".join(f"<li><code>{esc(b)}</code></li>" for b in gl["history_blind"]) + "</ul></div>")
+    if gl.get("ran") and gl.get("repo_ignore_file"):
         out.append(f'<div class="notice"><b>Repo punya {esc(gl["repo_ignore_file"])}.</b>Secret yang tercantum di '
                    'file itu tidak dilaporkan dari riwayat git (file sekarang tetap dipindai tanpa file itu).</div>')
     if not lib.get("ran"):
@@ -145,7 +149,7 @@ def _selfcheck() -> None:
     s = {"RuleID": "aws-access-token", "File": "lib/k.dart", "StartLine": 3, "ships_in_apk": True,
          "severity": "critical", "cvss": cv}
     rep = {"repo": "/x/app", "app_dir": ".", "credential_files": [{"path": ".env.example", "template": True, "ships_in_apk": False}],
-           "gitleaks": {"ran": True}, "working_tree": [{**s, "Name": "awsKey"}],
+           "gitleaks": {"ran": True}, "working_tree": [s],
            "history": [{**s, "Commit": "abc1234def"}, {**s, "Commit": "bbb2222ccc"}],
            "config": {"found": True, "sdk": {"min": 24, "target": 36}, "findings": [],
                       "uncertain": [{"what": "android:allowBackup", "value": "${allowBackup}", "why": "placeholder"}]},
@@ -154,7 +158,7 @@ def _selfcheck() -> None:
                 "cvss": {"score": 7.5, "vector": "CVSS:3.1/AV:N", "version": "CVSS_V3"}, "fixed": ["5.0.0"], "url": "u"}]}}
     page = render_source(rep)
     assert page.count('<article class="finding sev-critical"') == 1, "file sekarang + 2 commit = satu kartu"
-    for needle in ("2 commit", "IKUT ke APK", "awsKey", "Naikkan ke versi 5.0.0", "${allowBackup}", "1</b> Critical"):
+    for needle in ("2 commit", "IKUT ke APK", "Naikkan ke versi 5.0.0", "${allowBackup}", "1</b> Critical"):
         assert needle in page, f"HTML tanpa '{needle}'"
     off = render_source({**rep, "gitleaks": {"ran": False, "reason": "biner tak ada"}, "working_tree": [], "history": []})
     assert "Scan secret TIDAK dijalankan" in off, "gitleaks tak jalan harus diberi tahu, bukan dianggap bersih"

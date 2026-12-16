@@ -10,16 +10,16 @@ Aturan keras: nilai secret TIDAK PERNAH keluar dari modul ini.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
 import tempfile
-from collections import Counter
 from pathlib import Path
 
 import gitleaks_run
 
-SAFE_FIELDS = ("RuleID", "File", "StartLine", "Commit", "Date", "SecretHash")  # + "Name" (lihat _var_name)
+SAFE_FIELDS = ("RuleID", "File", "StartLine", "Commit", "Date", "SecretHash")
 CRED_FILE_RX = re.compile(
     r"\.(jks|keystore|p12|pem|key)$|(^|/)key\.properties$|(^|/)google-services\.json$"
     r"|(^|/)GoogleService-Info\.plist$|(^|/)\.env(\.[^/]*)?$", re.I)
@@ -164,54 +164,66 @@ def _safe(finding: dict) -> dict:
 def _gitleaks(gitleaks: Path, mode: str, target: Path) -> list[dict]:
     args = [mode, "."] + (["--follow-symlinks"] if mode == "dir" else [])
     raw = gitleaks_run.run(str(gitleaks), args, cwd=target, timeout=GITLEAKS_TIMEOUT)
-    # baris dengan >1 secret: secret lain bisa berada di posisi nama (AKIA..=AKIA..) -> jangan keluarkan nama
-    per_line = Counter((f["File"], f.get("StartLine")) for f in raw)
+    # isi file TIDAK dibuka di sini (juga bukan untuk nama variabel): token di posisi nama tak bisa
+    # dibedakan dari nama biasa, jadi satu-satunya cara aman adalah tidak membacanya.
+    return [_safe({**f, "File": f.get("SymlinkFile") or f["File"]}) for f in raw]
+
+
+ATTR_BLIND_RX = re.compile(r"(^|\s)(-diff|binary|diff=\S+)(\s|$)")
+
+
+def _attr_files(root: Path) -> list[Path]:
+    """Semua file atribut git yang berlaku: .gitattributes di pohon kerja, .git/info/attributes, global."""
+    tree = [root / f for f in _git(root, "ls-files", "-co", "--exclude-standard", "-z").split("\0")
+            if f == ".gitattributes" or f.endswith("/.gitattributes")]
+    local = Path(_git(root, "rev-parse", "--git-path", "info/attributes").strip())
+    glob_cfg = subprocess.run(["git", "-C", str(root), "config", "--get", "core.attributesFile"],
+                              capture_output=True, text=True).stdout.strip()
+    xdg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "git" / "attributes"
+    glob = Path(glob_cfg).expanduser() if glob_cfg else xdg
+    return tree + [local if local.is_absolute() else root / local, glob]
+
+
+def history_blind(root: Path) -> list[str]:
+    """Aturan atribut git yang membuat `git log -p` (dipakai gitleaks) tak menampilkan isi file:
+    -diff, binary, atau driver diff kustom. Secret di file itu tak terbaca di riwayat git, jadi
+    laporan wajib menyebutnya (bukan diam-diam "0 secret"). File atribut berisi pola, bukan secret."""
     out = []
-    for f in raw:
-        safe = _safe({**f, "File": f.get("SymlinkFile") or f["File"]})
-        if mode == "dir" and per_line[(f["File"], f.get("StartLine"))] == 1:  # File = path asli absolut
-            name = _var_name(Path(f["File"]), f.get("StartLine", 0), f.get("EndColumn", 0))
-            if name:
-                safe["Name"] = name
-        out.append(safe)
+    for f in _attr_files(root):
+        try:
+            lines = f.read_text(errors="replace").splitlines()
+        except OSError:
+            continue
+        where = f.relative_to(root).as_posix() if f.is_relative_to(root) else str(f)
+        out += [f"{where}: {ln.strip()}" for ln in lines
+                if not ln.lstrip().startswith("#") and ATTR_BLIND_RX.search(ln)]
     return out
 
 
-NAME_WORD_RX = re.compile(
-    r"key|token|secret|pass|pwd|auth|api|anon|cred|private|access|bearer|jwt|dsn|client|session|sign|salt|header", re.I)
-NAME_RX = re.compile(
-    r"""^\s*(?:(?:static|const|final|late|var|val|let|export|private|public)\s+)*"""
-    r"""(?:[\w<>?,\[\]]+\s+)?["']?([A-Za-z_][\w.-]{0,63})["']?\s*[:=]""")
+def _ignored_but_shipped(root: Path, assets: list[str], prefix: str) -> list[str]:
+    """File yang di-gitignore TAPI ikut dibundel ke APK (pola umum: `.env` untuk flutter_dotenv).
+    Tidak ter-commit bukan berarti aman: siapa pun yang membongkar APK bisa membacanya.
+    Folder yang di-ignore hanya dibuka bila bisa memuat asset (build/ dan .dart_tool/ tak disentuh)."""
+    out = []
+    for e in filter(None, _git(root, "ls-files", "-o", "-i", "--exclude-standard", "--directory", "-z").split("\0")):
+        if not e.endswith("/"):
+            out += [e] if ships_in_apk(e, assets, prefix) else []
+            continue
+        rel = e[len(prefix):] if e.startswith(prefix) else None
+        if rel is None or not any(a.startswith(rel) or rel.startswith(a) for a in assets):
+            continue
+        for dp, _, names in os.walk(root / e):
+            out += [p for n in names if ships_in_apk(p := (Path(dp) / n).relative_to(root).as_posix(), assets, prefix)]
+    return out
 
 
-def _var_name(path: Path, line: int, end_col: int) -> str | None:
-    """Nama variabel/kunci di baris temuan (mis. supabaseAnonKey), TANPA nilainya, supaya
-    Claude bisa menilai jenis secret tanpa membuka file.
-    Pengaman: secret harus BERAKHIR setelah tanda = / : (artinya secret ada di sisi nilai).
-    Kalau secret berakhir sebelum tanda itu, secret ada di posisi nama (mis. kunci YAML)
-    -> None. (StartColumn tak bisa dipakai: aturan generic gitleaks mulai cocok dari nama.)
-    Baris lanjutan tanpa = / : (nilai multi-baris, ternary) -> None."""
-    try:
-        with path.open(errors="replace") as fh:
-            text = next((ln for i, ln in enumerate(fh, 1) if i == line), "")
-    except OSError:
-        return None
-    m = NAME_RX.match(text)
-    if not m or not end_col or end_col <= m.end():
-        return None
-    name = m.group(1)
-    # jaga-jaga: nama keluar HANYA bila memuat kata yang lazim untuk nama kredensial. Token acak di posisi
-    # nama (yang tak dikenali gitleaks) tak bisa dibedakan dari nama biasa lewat bentuknya saja.
-    if len(name) > 40 or sum(c.isdigit() for c in name) >= 4 or not NAME_WORD_RX.search(name):
-        return None
-    return name
-
-
-def _scan_tree(gitleaks: Path, root: Path) -> list[dict]:
-    """Pindai file sekarang yang TIDAK di-ignore git (tracked + untracked baru).
+def _scan_tree(gitleaks: Path, root: Path, assets: list[str], prefix: str) -> list[dict]:
+    """Pindai file sekarang yang TIDAK di-ignore git (tracked + untracked baru), ditambah file yang
+    di-ignore tapi ikut ke APK (ditandai `gitignored`).
     gitleaks dir tak paham .gitignore; tanpa ini build/.dart_tool (bisa GB-an) ikut dibaca lalu
     hasilnya cuma dibuang. Caranya: kebun symlink sementara berisi file yang relevan saja."""
-    files = _git(root, "ls-files", "-co", "--exclude-standard", "-z").split("\0")
+    ignored = set(_ignored_but_shipped(root, assets, prefix))
+    files = _git(root, "ls-files", "-co", "--exclude-standard", "-z").split("\0") + sorted(ignored)
     real_root = root.resolve()
     with tempfile.TemporaryDirectory() as farm:
         for f in filter(None, files):
@@ -224,7 +236,8 @@ def _scan_tree(gitleaks: Path, root: Path) -> list[dict]:
             if src.is_file() and src.resolve().is_relative_to(real_root):
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 dst.symlink_to(src)
-        return _gitleaks(gitleaks, "dir", Path(farm))
+        found = _gitleaks(gitleaks, "dir", Path(farm))
+    return [{**f, "gitignored": True} if f["File"] in ignored else f for f in found]
 
 
 NO_GIT_REASON = ("folder ini bukan repo git (atau git tak terpasang): secret di file, riwayat git, "
@@ -261,11 +274,13 @@ def scan(repo: Path, gitleaks: Path | None) -> dict:
                                                       "pasang gitleaks atau set FLUTTERSCAN_GITLEAKS"}
         return report
     try:
-        history, tree = _gitleaks(gitleaks, "git", root), _scan_tree(gitleaks, root)
+        history, tree = _gitleaks(gitleaks, "git", root), _scan_tree(gitleaks, root, assets, prefix)
     except gitleaks_run.Unavailable as e:   # versi lama / garam gagal: tidak dicek, BUKAN 0 secret
         report["gitleaks"] = {"ran": False, "reason": str(e)}
         return report
     report["gitleaks"] = {"ran": True, "reason": None, "values_read": False}
+    if blind := history_blind(root):
+        report["gitleaks"]["history_blind"] = blind
     if (root / gitleaks_run.IGNORE_FILE).is_file():   # riwayat git tetap mematuhinya (tak bisa dimatikan)
         report["gitleaks"]["repo_ignore_file"] = gitleaks_run.IGNORE_FILE
     report["history"] = tag(history)
@@ -330,6 +345,13 @@ def _selfcheck(gitleaks: Path | None) -> None:
         outside = Path(tempfile.mkdtemp())
         (outside / "s.env").write_text("AWS_KEY=" + "AKIA" + "Q8W2ERTY5UIOPLKJ" + "\n")
         (repo / "link.env").symlink_to(outside / "s.env")
+        # audit: file di-gitignore tapi ikut APK (asset) tetap dipindai; build/ yang di-ignore tidak
+        (repo / ".gitignore").write_text("assets/secret.env\nbuild/\n")
+        (repo / "assets").mkdir(exist_ok=True)
+        (repo / "assets" / "secret.env").write_text("AWS_KEY=" + "AKIA" + "W3RTYU7IOPLKJHGF" + "\n")
+        (repo / "build").mkdir()
+        (repo / "build" / "out.env").write_text("AWS_KEY=" + "AKIA" + "W3RTYU7IOPLKJHGF" + "\n")
+        (repo / ".gitattributes").write_text("# komentar -diff\n*.lock -diff\n*.png binary\n*.dart text\n")
         g = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
         subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
@@ -360,11 +382,12 @@ def _selfcheck(gitleaks: Path | None) -> None:
         assert any(f["File"] == "lib/k.dart" and f["ships_in_apk"] and f["severity"] == "critical"
                    for f in rep["history"]), rep
         assert all(f["severity"] == "high" for f in rep["working_tree"] if f["File"] == "k.yaml"), "repo saja = high"
-        assert any(f["File"] == "lib/k.dart" and f.get("Name") == "awsKey" for f in rep["working_tree"]), rep
-        multi = [f for f in rep["working_tree"] if f["File"] == "lib/m.dart"]
-        assert multi and all("Name" not in f for f in multi), rep
-        as_key = [f for f in rep["working_tree"] if f["File"] == "k.yaml"]
-        assert as_key and all("Name" not in f for f in as_key), rep
+        assert all("Name" not in f for f in rep["working_tree"] + rep["history"]), "isi file tak dibaca: tanpa Name"
+        shipped = [f for f in rep["working_tree"] if f["File"] == "assets/secret.env"]
+        assert shipped and shipped[0]["gitignored"] and shipped[0]["ships_in_apk"], "di-gitignore tapi ikut APK: dipindai"
+        assert not any(f["File"].startswith("build/") for f in rep["working_tree"]), "build/ yang di-ignore tak dipindai"
+        blind = [b for b in rep["gitleaks"].get("history_blind", []) if b.startswith(".gitattributes")]
+        assert blind == [".gitattributes: *.lock -diff", ".gitattributes: *.png binary"], rep["gitleaks"]
         assert {"path": ".env", "template": False, "ships_in_apk": True} in rep["credential_files"], rep
         hashes = {f["File"]: f["SecretHash"] for f in rep["working_tree"]}
         assert hashes["lib/k.dart"] == hashes[".env"], "nilai sama di dua file = hash sama (tanda ikut nilai)"

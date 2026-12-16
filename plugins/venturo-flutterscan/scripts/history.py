@@ -20,7 +20,6 @@ import io
 import json
 import os
 import re
-import shutil
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -147,23 +146,50 @@ def entry(kind: str, app: str, name: str | None, score: int | None, items: list[
             "report": report, "findings": found}
 
 
+def is_gitleaks(x: dict) -> bool:
+    """Temuan dari gitleaks: APK/source (`source`), IPA (`rule_id` GITLEAKS:...)."""
+    return x.get("source") == "gitleaks" or str(x.get("rule_id") or "").startswith("GITLEAKS:")
+
+
+def _mark_gitleaks(e: dict) -> dict:
+    """Tandai temuan dari gitleaks (`gitleaks_ids`, diisi pemanggil) supaya bisa dibawa bila gitleaks tak jalan."""
+    ids = set(e.get("gitleaks_ids") or [])
+    return {**{k: v for k, v in e.items() if k != "gitleaks_ids"},
+            "findings": [{**f, "from_gitleaks": True} if f["id"] in ids else f for f in e["findings"]]}
+
+
+def _carry_unchecked(e: dict, prev: dict | None) -> dict:
+    """Gitleaks tak jalan di scan ini: secret dari scan sebelumnya belum dicek ulang, jadi dibawa
+    (bukan beres) sampai ada scan yang menjalankan gitleaks lagi."""
+    if not e.get("gitleaks_skipped") or not prev:
+        return e
+    now = {f["id"] for f in e["findings"]}
+    carry = [{**f, "unchecked": True} for f in prev["findings"] if f.get("from_gitleaks") and f["id"] not in now]
+    return {**e, "findings": e["findings"] + carry}
+
+
 def compare(prev: dict | None, cur: dict) -> dict:
-    """baru = ada sekarang, tidak ada sebelumnya; beres = ada sebelumnya, hilang sekarang."""
+    """baru = ada sekarang, tidak ada sebelumnya; beres = ada sebelumnya, hilang sekarang;
+    belum dicek ulang = secret yang dibawa karena gitleaks tak jalan (dihitung masih ada)."""
     if not prev:
-        return {"previous": None, "new": [], "still": [], "fixed": []}
+        return {"previous": None, "new": [], "still": [], "fixed": [], "unchecked": []}
     old = {f["id"]: f for f in prev["findings"]}
     now = {f["id"] for f in cur["findings"]}
     return {"previous": prev["time"],
             "new": [f for f in cur["findings"] if f["id"] not in old],
             "still": [f["id"] for f in cur["findings"] if f["id"] in old],
-            "fixed": [f for i, f in old.items() if i not in now]}
+            "fixed": [f for i, f in old.items() if i not in now], "unchecked": _unchecked_ids(cur)}
+
+
+def _unchecked_ids(e: dict) -> list[str]:
+    return [f["id"] for f in e["findings"] if f.get("unchecked")]
 
 
 def _seen(e: dict | None) -> dict:
     """Semua temuan yang pernah muncul untuk app + jenis ini (id -> severity/judul); riwayat lama: temuannya saja."""
     if not e:
         return {}
-    return e.get("seen") or {f["id"]: {k: v for k, v in f.items() if k != "id"} for f in e["findings"]}
+    return e.get("seen") or {f["id"]: {k: v for k, v in f.items() if k not in ("id", "unchecked")} for f in e["findings"]}
 
 
 def record(e: dict) -> dict:
@@ -173,15 +199,21 @@ def record(e: dict) -> dict:
     d = history_dir() / _folder(e["app"]) / e["kind"]
     last = d / "last.json"
     prev = _entry(last)
+    e = _carry_unchecked(_mark_gitleaks(e), prev)
     e = {**e, "seen": {**_seen(prev), **_seen({"findings": e["findings"]})}}
+    tmp = d / "last.json.tmp"
     try:
         d.mkdir(parents=True, exist_ok=True)
-        tmp = d / "last.json.tmp"   # tulis dulu, baru tukar: proses mati di tengah tak menghapus last.json
+        old = last.read_bytes() if prev else None
+        # tulis dulu, baru tukar: gagal di mana pun tak menghapus last.json, dan prev.json baru diganti
+        # SETELAH last.json berhasil (kalau tidak, perbandingan berikutnya memakai basis yang salah)
         tmp.write_text(json.dumps(e, indent=1, ensure_ascii=False), encoding="utf-8")
-        if prev:   # salin, bukan pindah: gagal di tengah tak meninggalkan app tanpa last.json
-            shutil.copyfile(last, d / "prev.json")
         os.replace(tmp, last)
+        if old is not None:
+            (d / "prev.json.tmp").write_bytes(old)
+            os.replace(d / "prev.json.tmp", d / "prev.json")
     except OSError as err:
+        tmp.unlink(missing_ok=True)
         print(f"  (riwayat scan tak tersimpan di {d}: {err}; perbandingan dilewati)", file=sys.stderr)
         return {**compare(None, e), "error": str(err)}
     return compare(prev, e)
@@ -205,11 +237,12 @@ def checklist(e: dict, checked: dict, prev: dict | None) -> list[dict]:
     """Semua temuan yang pernah muncul: beres = hilang di scan terakhir (menang atas dicek aman),
     dicek = masih muncul tapi sudah dinyatakan aman oleh orang, belum = sisanya."""
     now = {f["id"] for f in e["findings"]}
+    unchecked = set(_unchecked_ids(e))
     old = set(_seen(prev)) if prev else now
     out = []
     for i, f in _seen(e).items():
         state = "beres" if i not in now else "dicek" if i in checked else "belum"
-        out.append({"id": i, **f, "state": state, "new": i not in old,
+        out.append({"id": i, **f, "state": state, "new": i not in old, "unchecked": i in unchecked,
                     "reason": checked.get(i, {}).get("reason") if state == "dicek" else None})
     order = {"belum": 0, "dicek": 1, "beres": 2}
     return sorted(out, key=lambda x: (order[x["state"]], SEV.index(x["severity"]) if x["severity"] in SEV else 9))
@@ -227,11 +260,13 @@ def status_row(e: dict, items: list[dict], now: datetime) -> str:
             f"{f' ({counts})' if counts else ''} | {n['beres']} beres, {n['dicek']} dicek aman | {age}")
 
 
+UNCHECKED_NOTE = " (belum dicek ulang: gitleaks tidak jalan)"
 MARK = {"belum": "[ ] belum      ", "dicek": "[v] dicek aman ", "beres": "[x] beres      "}
 
 
 def item_line(x: dict) -> str:
-    extra = " (baru)" if x["new"] and x["state"] == "belum" else f" (alasan: {x['reason']})" if x["reason"] else ""
+    extra = (" (baru)" if x["new"] and x["state"] == "belum" else f" (alasan: {x['reason']})" if x["reason"] else ""
+             ) + (UNCHECKED_NOTE if x.get("unchecked") and x["state"] == "belum" else "")
     where = f" [{x['location']}]" if x.get("location") else ""
     return f"    {MARK[x['state']]} {x['id']:<10} {x['severity']:<8} {x['title']}{where}{extra}"
 
@@ -315,6 +350,9 @@ def html_block(diff: dict | None) -> str:
         parts.append(f"<br>Baru:<ul>{items(diff['new'])}</ul>")
     if diff["fixed"]:
         parts.append(f"<br>Beres:<ul>{items(diff['fixed'])}</ul>")
+    if diff.get("unchecked"):
+        parts.append(f"<br>{len(diff['unchecked'])} secret belum dicek ulang: gitleaks tidak jalan di scan ini, "
+                     "jadi secret dari scan sebelumnya tetap dihitung masih ada.")
     return "".join(parts) + "</div>"
 
 
@@ -454,6 +492,8 @@ def _selfcheck_review27b() -> None:
         assert not any(r.startswith("Digits [APK]") for r in status_lines("digits")), f"seen rusak dilewati: {seen}"
     (d / "last.json").write_text(json.dumps(good), encoding="utf-8")
     real_replace = os.replace
+    record(entry("apk", "com.digits", "Digits", 90, [digits], "/d.html"))   # supaya prev.json ada
+    before = {n: (d / n).read_bytes() for n in ("last.json", "prev.json")}
 
     def fail_on_last(src, dst):   # pindah ke prev.json boleh, menulis last.json gagal
         if str(dst).endswith("prev.json"):
@@ -461,7 +501,30 @@ def _selfcheck_review27b() -> None:
         raise OSError("disk penuh")
     with mock.patch("os.replace", side_effect=fail_on_last):
         assert record(entry("apk", "com.digits", "Digits", 90, [digits], "/d.html")).get("error")
-    assert _entry(d / "last.json") and _entry(d / "prev.json"), "gagal di tengah: last.json tetap ada"
+    after = {n: (d / n).read_bytes() for n in ("last.json", "prev.json")}
+    assert after == before and not (d / "last.json.tmp").exists(), "gagal di tengah: last/prev utuh, tanpa sisa .tmp"
+
+
+def _selfcheck_unchecked() -> None:
+    """Gitleaks tak jalan (--no-gitleaks / biner tak ada): secret scan sebelumnya "belum dicek ulang", bukan beres."""
+    sec = {"id": "S-1", "severity": "high", "title": "Secret", "location": "lib/k.dart", "source": "gitleaks"}
+    ios = {"id": "F-i", "severity": "medium", "title": "Secret iOS", "rule_id": "GITLEAKS:generic-api-key"}
+    cfg = {"id": "F-1", "severity": "low", "title": "Config", "source": "androguard"}
+    gone = {"id": "F-2", "severity": "low", "title": "Config lama", "source": "androguard"}
+    first = [sec, ios, cfg, gone]
+    with temp_history_dir():
+        record({**entry("source", "com.x", "X", None, first, "/r"), "gitleaks_ids": [x["id"] for x in first if is_gitleaks(x)]})
+        diff = record({**entry("source", "com.x", "X", None, [cfg], "/r"), "gitleaks_skipped": True})
+        assert [f["id"] for f in diff["fixed"]] == ["F-2"], "hanya temuan non-gitleaks yang bisa beres"
+        assert sorted(diff["unchecked"]) == ["F-i", "S-1"] and "S-1" in diff["still"], diff
+        assert "belum dicek ulang" in html_block(diff), "laporan HTML menyebut yang belum dicek ulang"
+        lines = status_lines("com.x")
+        assert "sisa 3 dari 4" in lines[0] and any("S-1" in ln and "belum dicek ulang" in ln for ln in lines), lines
+        again = record({**entry("source", "com.x", "X", None, [cfg], "/r"), "gitleaks_skipped": True})
+        assert sorted(again["unchecked"]) == ["F-i", "S-1"] and not again["fixed"], "dibawa terus sampai dicek ulang"
+        full = record(entry("source", "com.x", "X", None, [cfg], "/r"))
+        assert sorted(f["id"] for f in full["fixed"]) == ["F-i", "S-1"] and not full["unchecked"], "dicek ulang: beres"
+    print("history unchecked OK")
 
 
 def _parse(argv: list[str]) -> argparse.Namespace:

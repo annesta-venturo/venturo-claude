@@ -291,7 +291,7 @@ def _selfcheck() -> None:
         Fg2 = Findings(); apply_rules({}, {}, secrets, Fg2)
         return [(x["location"], x["id"], None) for x in Fg2.items if x["source"] == "gitleaks"]
     got = _ids([_gl("assets/prod/.env", 4, "b" * 12), _gl("assets/dev/.env", 1, "a" * 12), _gl("assets/prod/.env", 1, "a" * 12)])
-    assert [loc for loc, _, _ in got] == ["assets/dev/.env", "assets/prod/.env", "assets/prod/.env"], got
+    assert [loc for loc, _, _ in got] == ["assets/dev/.env:1", "assets/prod/.env:1", "assets/prod/.env:4"], got
     assert len({i for _, i, _ in got}) == 3 and not any(i.endswith("-2") or nm for _, i, nm in got), got
     shifted = _ids([_gl("assets/prod/.env", 2, "a" * 12), _gl("assets/prod/.env", 9, "b" * 12)])
     assert {i for _, i, _ in shifted} == {i for loc, i, _ in got if "prod" in loc}, "baris geser: ID tetap"

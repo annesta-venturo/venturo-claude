@@ -69,6 +69,8 @@ Aturan saat menjelaskan hasil:
 - `belum di-scan` artinya tidak ada data, BUKAN aman. Tawarkan scan dengan skill flutterscan.
 - Baris bertanda `sudah lebih dari 7 hari` sudah lama: sebut bahwa hasilnya mungkin tidak mencerminkan
   build sekarang dan tawarkan scan ulang.
+- `(belum dicek ulang: gitleaks tidak jalan)` = secret dari scan sebelumnya yang tidak bisa dicek di scan
+  terakhir (gitleaks tidak terpasang atau terlalu lama). Jangan menyebutnya beres atau aman.
 - `(baru)` = muncul pertama kali di scan terakhir. Teks dalam `[...]` = lokasi temuan (file dan baris), pakai
   ini untuk memastikan ID mana yang dimaksud user sebelum menandai.
 - Jangan membuka atau membaca ulang laporan kecuali user memintanya; perintah ini untuk ringkasan cepat.

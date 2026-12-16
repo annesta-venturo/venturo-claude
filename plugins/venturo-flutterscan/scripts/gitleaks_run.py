@@ -62,8 +62,11 @@ def too_old(gitleaks: str) -> str | None:
     if v and v >= MIN_VERSION:
         return None
     need = ".".join(map(str, MIN_VERSION))
-    have = ".".join(map(str, v)) if v else "versi tak terbaca"
-    return f"gitleaks {have} terlalu lama, butuh {need} atau lebih baru (perbarui gitleaks); secret TIDAK dicek"
+    if not v:
+        return (f"versi gitleaks tak terbaca dari `gitleaks version` (build dev / rusak?); pasang rilis resmi "
+                f"{need} atau lebih baru; secret TIDAK dicek")
+    return (f"gitleaks {'.'.join(map(str, v))} terlalu lama, butuh {need} atau lebih baru "
+            "(perbarui gitleaks, mis. `brew upgrade gitleaks`); secret TIDAK dicek")
 
 
 def _salt() -> str:
@@ -77,7 +80,10 @@ def _salt() -> str:
             path.parent.mkdir(parents=True, exist_ok=True)
             salt = _rand.token_hex(16)
             path.write_text(salt, encoding="ascii")
-            path.chmod(0o600)   # hanya pemilik (di Windows tak berpengaruh, folder profil sudah privat)
+            try:   # hanya pemilik; gagal (mis. FAT/Windows) tak menggagalkan scan, folder profil sudah privat
+                path.chmod(0o600)
+            except OSError:
+                pass
         return salt
     except OSError as e:
         raise Unavailable(f"garam hash secret tak bisa dibuat di {path.parent} ({type(e).__name__}); "

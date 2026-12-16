@@ -127,9 +127,19 @@ def remember(kind: str, report: dict, items: list[dict], app: str | None, name: 
     """Catat scan di riwayat lokal (~/.venturo, bukan repo) + pasang perbandingannya di report["previous_scan"].
     Bukan report["history"]: key itu milik secret riwayat git di laporan source."""
     import history
-    report["previous_scan"] = history.record(history.entry(
-        kind, app or name or "app", name, (report.get("summary") or {}).get("score"), items, str(where)))
+    e = history.entry(kind, app or name or "app", name, (report.get("summary") or {}).get("score"), items, str(where))
+    report["previous_scan"] = history.record({**e, "gitleaks_skipped": gitleaks_skipped(report),
+                                              "gitleaks_ids": [x["id"] for x in items if history.is_gitleaks(x)]})
     return report["previous_scan"]
+
+
+def gitleaks_skipped(report: dict) -> bool:
+    """Gitleaks tak jalan di scan ini (APK/IPA: scan_meta, source: gitleaks, gabungan: salah satunya):
+    secret lama jadi "belum dicek ulang", BUKAN beres."""
+    src, apk = report.get("source") or {}, report.get("apk") or {}
+    states = (report.get("gitleaks"), (report.get("scan_meta") or {}).get("gitleaks"),
+              src.get("gitleaks"), (apk.get("scan_meta") or {}).get("gitleaks"))
+    return any(st is not None and not st.get("ran") for st in states)
 
 
 def remember_app(kind: str, report: dict, artifact: Path, where: Path | str) -> dict:
@@ -142,8 +152,10 @@ def remember_app(kind: str, report: dict, artifact: Path, where: Path | str) -> 
 def history_line(diff: dict | None) -> str | None:
     if not diff or not diff.get("previous"):
         return None
+    unchecked = (f" ({len(diff['unchecked'])} di antaranya belum dicek ulang, gitleaks tak jalan)"
+                 if diff.get("unchecked") else "")
     return (f"dibanding scan {diff['previous'][:16].replace('T', ' ')}: {len(diff['new'])} baru, "
-            f"{len(diff['fixed'])} beres, {len(diff['still'])} masih ada")
+            f"{len(diff['fixed'])} beres, {len(diff['still'])} masih ada{unchecked}")
 
 
 def write_outputs(report: dict, apk: Path, out_dir: Path, fmt: str) -> dict:
@@ -152,7 +164,7 @@ def write_outputs(report: dict, apk: Path, out_dir: Path, fmt: str) -> dict:
     paths = {}
     if fmt in ("json", "both"):
         p = out_dir / f"findings-{base}.json"
-        p.write_text(json.dumps(report, indent=1, ensure_ascii=False), encoding="utf-8")
+        p.write_text(to_json(report), encoding="utf-8")
         paths["json"] = p
     if fmt in ("html", "both"):
         p = out_dir / f"report-{base}.html"
@@ -348,16 +360,29 @@ def scan_source(repo: Path) -> dict | None:
     return rep
 
 
+def _public(x):
+    """Tanpa SecretHash: hash bergaram nilai secret cukup untuk ID di dalam program, tak perlu ada di
+    laporan (pemegang laporan + file garam di laptop yang sama bisa menebak secret lemah)."""
+    if isinstance(x, dict):
+        return {k: _public(v) for k, v in x.items() if k != "SecretHash"}
+    return [_public(v) for v in x] if isinstance(x, list) else x
+
+
+def to_json(data) -> str:
+    """Satu-satunya jalan laporan/riwayat jadi teks JSON."""
+    return json.dumps(_public(data), indent=1, ensure_ascii=False)
+
+
 def write_report(data: dict, html: str | None, stem: Path, fmt: str, stdout: bool) -> None:
     """Tulis JSON dan/atau HTML. HTML hanya bila fmt meminta (laporan atas permintaan user)."""
     if stdout:
-        sys.stdout.write(html if fmt == "html" and html else json.dumps(data, indent=1, ensure_ascii=False) + "\n")
+        sys.stdout.write(html if fmt == "html" and html else to_json(data) + "\n")
         return
     stem.parent.mkdir(parents=True, exist_ok=True)
     # bukan with_suffix: nama berversi (`combined-app-1.2.0`) akan terpotong jadi `combined-app-1.2`
     json_path, html_path = (stem.parent / (stem.name + ext) for ext in (".json", ".html"))
     if fmt in ("json", "both"):
-        json_path.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+        json_path.write_text(to_json(data), encoding="utf-8")
         print(f"json : {json_path}")
     if fmt in ("html", "both") and html:
         html_path.write_text(html, encoding="utf-8")
@@ -407,7 +432,7 @@ def run_combined(apk_report: dict, apk: Path, repo: Path, a: argparse.Namespace)
                                                     else f"combined-{apk.stem}.json"))
     if a.stdout:
         sys.stdout.write(render_source.render_combined(comb) if fmt == "html"
-                         else json.dumps(comb, indent=1, ensure_ascii=False) + "\n")
+                         else to_json(comb) + "\n")
         return fail_under_gate(comb["summary"]["score"], a.fail_under, apk.name)
     write_report(comb, None, out_dir / f"combined-{apk.stem}", "json", False)   # selalu: bahan olahan Claude
     if fmt in ("html", "both"):
@@ -509,7 +534,7 @@ def run_ios(ipa: Path, a: argparse.Namespace) -> int:
     remember_app("ipa", report, ipa, "(stdout)" if a.stdout else report_path(ipa, out_dir, a.format or "both"))
     if a.stdout:
         fmt = a.format if a.format in ("json", "html") else "json"
-        out = rnd.render(report) if fmt == "html" else json.dumps(report, indent=1, ensure_ascii=False)
+        out = rnd.render(report) if fmt == "html" else to_json(report)
         sys.stdout.write(out + ("\n" if not out.endswith("\n") else ""))
     else:
         paths = write_outputs(report, ipa, out_dir, a.format or "both")
@@ -679,6 +704,37 @@ def _check_stable_ids() -> None:
     assert len({x["id"] for x in F.items}) == 2, "temuan kembar tetap dapat ID unik"
 
 
+def _check_skipped_gitleaks_history() -> None:
+    """Scan penuh lalu gitleaks tak bisa jalan (versi lama): secret "belum dicek ulang", bukan "beres"."""
+    import io
+    import subprocess
+    import tempfile
+    from contextlib import redirect_stderr, redirect_stdout
+    from unittest.mock import patch
+
+    import history
+    if not GITLEAKS.is_file() or gitleaks_run.too_old(str(GITLEAKS)):
+        print("cli: tes riwayat gitleaks-tak-jalan DILEWATI (gitleaks tak ada / terlalu lama)")
+        return
+    with tempfile.TemporaryDirectory() as td, history.temp_history_dir():
+        repo = Path(td) / "app"
+        (repo / "lib").mkdir(parents=True)
+        (repo / "pubspec.yaml").write_text("name: x\n")
+        (repo / "lib" / "k.dart").write_text('const awsKey = "' + "AKIA" + 'Z7Q3LPKW4RHN2XVD";\n')
+        g = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+        for cmd in (["init", "-q"], ["add", "-A"], [*g, "commit", "-qm", "x"]):
+            subprocess.run(["git", "-C", str(repo), *cmd], check=True)
+        for old in (False, True):
+            out = io.StringIO()
+            with patch.object(sys, "argv", ["flutterscan", "--source", str(repo), "--stdout", "--quiet"]), \
+                    patch.object(gitleaks_run, "too_old", (lambda g: "terlalu lama") if old else gitleaks_run.too_old), \
+                    redirect_stdout(out), redirect_stderr(io.StringIO()):
+                assert main() == 0, old
+        diff = json.loads(out.getvalue())["previous_scan"]
+        assert not diff["fixed"] and len(diff["unchecked"]) == 1, diff
+        assert "belum dicek ulang" in history_line(diff), history_line(diff)
+
+
 def _check_remember() -> None:
     """Riwayat tak boleh menimpa data laporan: laporan source memakai key `history` untuk secret riwayat git."""
     import history
@@ -747,7 +803,10 @@ def main() -> int:
         _check_stable_ids()
         import history
         history._selfcheck()
+        history._selfcheck_unchecked()
         _check_remember()
+        _check_skipped_gitleaks_history()
+        assert "SecretHash" not in to_json({"a": [{"SecretHash": "abc", "File": "x"}]}), "hash tak boleh ke laporan"
         import merge as _mg
         rs = report_set(_mg.merge(*_mg._fixture()))
         assert sorted(rs) == ["apk", "gabungan", "source"] and all("<html" in h for h in rs.values()), "3 laporan"
@@ -815,7 +874,7 @@ def main() -> int:
     remember_app("apk", report, apk, "(stdout)" if a.stdout else report_path(apk, out_dir, a.format or "both"))
     if a.stdout:  # pipeline: hasil ke stdout, ringkasan ke stderr
         fmt = a.format if a.format in ("json", "html") else "json"
-        out = (json.dumps(report, indent=1, ensure_ascii=False) if fmt == "json"
+        out = (to_json(report) if fmt == "json"
                else rnd.render(report))
         sys.stdout.write(out + ("\n" if not out.endswith("\n") else ""))
         if not a.quiet:

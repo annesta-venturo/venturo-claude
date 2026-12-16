@@ -504,7 +504,7 @@ def apply_rules(facts: dict, re_facts: dict, secrets: list[dict], F: Findings) -
                   detail=det, highlight=[fname])
             continue
         F.add("gitleaks", "medium", "suspected", "MSTG-STORAGE-1", f"Kemungkinan secret tertanam ({rule})",
-              fpath, f"gitleaks: {rule} (nilai diredaksi)",
+              f"{fpath}:{s.get('StartLine', '?')}", f"gitleaks: {rule} (nilai diredaksi)",
               "Verifikasi; pindahkan secret ke backend / build-time config.", cwe="CWE-798", tags=["secret"],
               cvss="GENERIC_SECRET", content=s.get("SecretHash"),
               why=(f"Severity medium (suspected): gitleaks mencocokkan pola '{rule}' di file APK. "

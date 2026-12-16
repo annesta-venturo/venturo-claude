@@ -98,8 +98,12 @@ sudah diperiksa orang dan dinyatakan aman, dengan alasannya), `[x] beres` (hilan
 walau di-scan ulang). Minta Claude menandai temuan yang sudah kamu cek, atau langsung:
 `python3 scripts/history.py --cek F-3a9c1e "izin kamera hanya untuk scan QR"` (`--batal-cek` untuk membatalkan).
 Tanda berlaku untuk satu app; kalau ID yang sama ada di beberapa app, tambahkan `--app <nama app>`.
-Tanda pada secret menempel ke nilai secret-nya (hash), bukan ke nomor baris: secret yang dirotasi atau
-diganti muncul lagi sebagai temuan baru.
+Tanda pada secret menempel ke nilai secret-nya (hash bergaram, nilai aslinya tidak pernah dibaca), bukan
+ke nomor baris: secret yang dirotasi atau diganti muncul lagi sebagai temuan baru. Garamnya per laptop
+(`~/.venturo/flutterscan-history/secret-salt`), jadi ID secret berbeda antar laptop. Tanda pada secret
+perlu diulang kalau file garam itu terhapus, atau kalau gitleaks di-update dan aturan yang mendeteksi
+secret itu berganti nama. Kalau gitleaks tidak jalan (tidak terpasang / terlalu lama), secret dari scan
+sebelumnya ditandai "belum dicek ulang", bukan beres.
 Tanda ini hanya mengubah checklist, bukan skor atau laporan.
 `belum di-scan` berarti tidak ada data, bukan aman; hasil lebih dari 7 hari ditandai sudah lama.
 

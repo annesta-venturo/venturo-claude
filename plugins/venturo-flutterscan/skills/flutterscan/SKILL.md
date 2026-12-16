@@ -176,17 +176,19 @@ laporan milik plugin yang hanya menulis jenis, file, baris, commit, tanggal, dan
 secret (dihitung di dalam gitleaks; nilai aslinya tidak pernah ditulis). Butuh gitleaks 8.21.3 atau
 lebih baru; versi lebih lama tidak dijalankan sama sekali (`gitleaks.ran=false`, alasannya "terlalu
 lama"), jadi sampaikan ke user untuk memperbarui gitleaks, bukan "tidak ada secret". File kredensial cuma didaftar
-**namanya**. File yang di-ignore git (`build/`, `.dart_tool/`) tidak ikut dipindai.
+**namanya**. File yang di-ignore git (`build/`, `.dart_tool/`) tidak ikut dipindai, KECUALI file yang
+ikut dibundel ke APK sebagai asset (mis. `.env` untuk flutter_dotenv yang di-gitignore): itu tetap
+dipindai dan ditandai `gitignored: true`. Sampaikan ke user bahwa di-gitignore tidak membuatnya aman,
+karena file itu tetap ada di APK.
 Monorepo (app di subfolder) didukung: tunjuk folder app-nya.
 
 Isi `source-<repo>.json`:
 - `history`: secret di riwayat git (per commit). Tetap ada walau barisnya sudah dihapus.
-- `working_tree`: secret di file sekarang. `Name` = nama variabel/kunci di baris itu
-  (mis. `supabaseAnonKey`), tanpa nilainya. Pakai ini untuk menilai jenis secret (anon
-  vs service_role, publishable vs secret). Kalau `Name` tidak ada, katakan "jenis belum
-  bisa dipastikan" dan minta user mengecek sendiri. **Jangan** membuka file itu untuk
-  mencari tahu, termasuk lewat `sed`/`awk`/`cut` yang memotong nilainya: nilai yang
-  ditulis di beberapa baris akan lolos dari potongan itu.
+- `working_tree`: secret di file sekarang: jenis aturan, file, baris. Isi baris tidak pernah
+  dibaca (juga nama variabelnya), jadi jenis pastinya (anon vs service_role, publishable vs
+  secret) katakan "belum bisa dipastikan" dan minta user mengecek sendiri. **Jangan** membuka
+  file itu untuk mencari tahu, termasuk lewat `sed`/`awk`/`cut` yang memotong nilainya: nilai
+  yang ditulis di beberapa baris akan lolos dari potongan itu.
 - `credential_files`: file kredensial yang ter-commit (keystore, `key.properties`, `.env`,
   config Firebase, ...). `template: true` (mis. `.env.example`) biasanya aman, sebutkan saja.
 - `ships_in_apk` per item: `true` = ikut ke APK, bisa dibongkar siapa pun.
@@ -195,6 +197,9 @@ Isi `source-<repo>.json`:
   ikut APK = critical; yang hanya di repo/riwayat = high (terbaca pemegang akses repo); jenis
   generik = medium. Sebut severity ini apa adanya.
 - `gitleaks.ran=false` = tidak dicek, **bukan** bersih.
+- `gitleaks.history_blind` ada = aturan atribut git (`-diff`, `binary`, driver diff) membuat isi file
+  itu tak terbaca di riwayat git. Sebut ke user bahwa riwayat git **tidak dipindai penuh** untuk
+  pola file tersebut; jangan menyimpulkan riwayatnya bersih.
 - `gitleaks.repo_ignore_file` ada = repo punya `.gitleaksignore`; secret yang tercantum di situ tidak
   dilaporkan dari riwayat git. Sebutkan ini ke user (file sekarang tetap dipindai tanpa file itu).
 - `config`: konfigurasi Android dari source (manifest, network_security_config, gradle),
@@ -243,8 +248,14 @@ Batasan tinjauan:
 - Lewati folder hasil build dan dependensi (`build/`, `.dart_tool/`, `ios/Pods/`).
 
 Yang ditinjau:
-1. **Android:** manifest dan NSC sudah dinilai mesin (`config`), jangan diulang. Tinjau
-   `build.gradle(.kts)` saja: minify/obfuscate rilis dan password signing yang tertulis.
+1. **Android:** manifest dan NSC sudah dinilai mesin (`config`), jangan diulang. Jangan membuka
+   `build.gradle(.kts)` utuh: password signing bisa tertulis di situ. Cek hanya lewat perintah
+   yang tidak mencetak nilai:
+   `grep -noE "isMinifyEnabled|minifyEnabled|shrinkResources|obfuscate" android/app/build.gradle*`
+   (nama setting saja) dan
+   `grep -cE "(storePassword|keyPassword)[[:space:]]*[=(]?[[:space:]]*[\"']" android/app/build.gradle*`
+   (jumlah baris; lebih dari 0 = password ditulis langsung di gradle, sebut sebagai temuan
+   tanpa menampilkan nilainya).
 2. **iOS** kalau ada: `Info.plist` (`NSAllowsArbitraryLoads` dan pengecualian ATS).
 3. **Library:** celah dikenal sudah dicek mesin (`libraries`), jangan menebak nomor CVE
    sendiri. Kamu boleh menyebut paket yang **jelas** tak terawat (mis. discontinued di pub.dev)

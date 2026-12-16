@@ -46,25 +46,25 @@ def secret_items(rep: dict) -> list[dict]:
         s = g["s"]
         line = s.get("StartLine")
         where = "ada di file sekarang" if g["now"] else "sudah dihapus dari file, masih di riwayat git"
+        if s.get("gitignored"):
+            where = "ada di file yang di-gitignore (tidak ter-commit, tapi tetap ikut dibundel)"
         if g["commits"]:
             where += f"; tercatat di {len(g['commits'])} commit ({', '.join(sorted(g['commits'])[:5])})"
         out.append({
             "id": None, "severity": s["severity"], "confidence": "suspected", "category": "MSTG-STORAGE-1",
             "cwe": "CWE-798", "source": "gitleaks", "kind": "secret",
-            "title": f"Kemungkinan secret ({rule})" + (f": {s['Name']}" if s.get("Name") else ""),
+            "title": f"Kemungkinan secret ({rule})",
             "location": f"{path}:{line}", "in_working_tree": g["now"], "commits": sorted(g["commits"]),
             "ships_in_apk": s["ships_in_apk"],
             "evidence": where + ("; IKUT ke APK" if s["ships_in_apk"] else "; tidak ikut APK"),
             "remediation": FIX_SHIPPED if s["ships_in_apk"] else FIX_REPO,
             "cvss": {**s["cvss"], "band": s["severity"]},
-            "secret_hash": s.get("SecretHash"), "rule": rule,
+            "secret_hash": s.get("SecretHash"),
         })
     # ID tanpa nomor baris (baris bergeser != beres), dengan hash nilai: tanda tak pindah ke secret lain
-    # Judul untuk ID tanpa nama variabel: secret yang tinggal di riwayat git (nama tak terbaca) tetap ID-nya.
-    assign_ids(out, "S", lambda x: (x["category"], x["location"], f"secret ({x['rule']})", x.get("secret_hash")))
+    assign_ids(out, "S", lambda x: (x["category"], x["location"], x["title"], x.get("secret_hash")))
     for x in out:
         x.pop("secret_hash", None)
-        x.pop("rule", None)
     return out
 
 
@@ -267,9 +267,8 @@ def _selfcheck_secret_ids() -> None:
     one = secret_items({"working_tree": [sec(5, "f" * 12)], "history": [sec(2, "f" * 12, "abc1234def")]})
     assert len(one) == 1 and one[0]["commits"] == ["abc1234"], "nilai sama di riwayat git = satu temuan"
     assert all("secret_hash" not in x and "SecretHash" not in x for x in one), "hash tak ikut ke item laporan"
-    named = sec(5, "f" * 12)
-    gone = secret_items({"history": [{k: v for k, v in named.items() if k != "Name"}]})
-    assert gone[0]["id"] == ids((5, "f" * 12))[0], "tinggal di riwayat git (tanpa nama): ID tetap"
+    gone = secret_items({"history": [sec(5, "f" * 12, "abc1234def")]})
+    assert gone[0]["id"] == ids((5, "f" * 12))[0], "tinggal di riwayat git: ID tetap"
 
     def mids(*pairs: tuple[int, str]) -> list[str]:   # mode gabungan: M-ID juga ikut nilai secret
         m = merge({"findings": []}, {"working_tree": [sec(n, h) for n, h in pairs]})
