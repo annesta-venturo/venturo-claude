@@ -3,7 +3,7 @@
   report.py [--sesi <folder>]    tulis ./hasil/Laporan-Pengujian-<App>-v<versi>[-iOS]-<Staging|Production>-<tanggal>.html dan .pdf
 
 Isi: kesimpulan, matriks hasil test case per kategori, temuan (T = app di HP, S = audit APK) urut tingkat,
-lalu semua test case per kategori. Sesi --uji-ulang: Laporan-Uji-Ulang-..., bagian "Dibanding pengujian sebelumnya"
+lalu semua test case per kategori dengan screenshot bukti. Sesi --uji-ulang: Laporan-Uji-Ulang-..., bagian "Dibanding pengujian sebelumnya"
 menjadi isi utama. PDF dicetak Edge/Chrome headless (env REPORT_PDF_BROWSER untuk path lain).
 Tanpa browser, HTML tetap disimpan.
 """
@@ -340,16 +340,19 @@ def findings_section(items, sebutan=WADAH_APK):
 # ---------- Test case per kategori ----------
 
 def tc_row(c):
-    """Satu baris test case (tanpa screenshot: 40+ PNG penuh membuat HTML > 10 MB; screenshot ada di kartu temuan).
-    Case lama tanpa langkah/expected memakai catatan sebagai yang terjadi."""
+    """Satu baris test case; screenshot bukti (juga case pass) tampil sebagai thumbnail di kolom hasil.
+    Case lama tanpa langkah/expected/screenshot memakai catatan sebagai yang terjadi."""
     h = c["hasil"]
     layar = f'<span class="scr">Layar {e(c["layar"])}</span>' if c.get("layar") else ""
     exp = f'<span class="k">Seharusnya</span>{e(c["expected"])}' if c.get("expected") else ""
     ea = f'{exp}<span class="k">Yang terjadi</span>{e(c.get("actual") or c.get("catatan")) or "-"}'
     tofind = "".join(f'<a class="tofind" href="#{anchor(t)}">Lihat {e(t)}</a>' for t in temuan_of(c))
+    lebar, tinggi = png_size(c["shot"]) if c.get("shot") else (0, 0)
+    shot = (f'<img class="tshot" src="{c["shot"]}" alt="Screenshot {e(c["kode"])}" width="{lebar}" height="{tinggi}" '
+            'loading="lazy">' if c.get("shot") else "")
     return (f'<tr class="row-{e(h)}" id="{anchor(c["kode"])}"><td class="tid">{e(c["kode"])}</td>'
             f'<td class="ttl"><strong>{e(c["judul"])}</strong>{layar}</td><td>{steps_html(c.get("langkah")) or "-"}</td>'
-            f'<td class="ea">{ea}</td><td class="tres"><span class="res r-{e(h)}">{CASE_LABEL[h]}</span>{tofind}</td></tr>')
+            f'<td class="ea">{ea}</td><td class="tres"><span class="res r-{e(h)}">{CASE_LABEL[h]}</span>{tofind}{shot}</td></tr>')
 
 
 def kategori_html(name, p, cases):
@@ -411,7 +414,9 @@ def footer(s, progress):
 def isi_utama(sesi, s, cases, progress):
     """Isi <main>. Mode uji ulang: hasil uji ulang (bagian regresi) tepat setelah kalimat pembuka."""
     audit = load_audit(sesi)
-    groups, items = group_cases(cases, progress), build_items(sesi, cases, audit)
+    shots = sesi.dir / "shots"
+    bukti = [{**c, "shot": img_data(c.get("screenshot"), shots)} for c in cases]  # hanya PNG di shots/ sesi
+    groups, items = group_cases(bukti, progress), build_items(sesi, cases, audit)
     reg = regresi.regresi(sesi, regresi.sesi_sebelumnya(sesi))
     ringkas = f"{matrix(groups, cases)}\n{meta(s, progress, items)}\n"
     if uji_ulang(s):

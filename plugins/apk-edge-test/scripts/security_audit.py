@@ -162,7 +162,10 @@ SECRET_PATTERNS = [
 HTTP_IGNORED = ("android.com", "w3.org", "adobe.com", "xmlpull.org", "apache.org", "microsoft.com", "purl.org",
                 "xml.org", "xmlsoap.org", "apple.com", "json-schema.org", "example.com", "unicode.org", "google.com",
                 "goo.gl", "g.co", "github.com", "openssl.org", "mozilla.org", "ietf.org", "whatwg.org", "semver.org",
-                "sourceforge.net", "caltech.edu", "attribution.com", "localhost")
+                "sourceforge.net", "caltech.edu", "attribution.com", "localhost",
+                # teks bawaan Dart SDK/Flutter engine (pesan error, lisensi), ada di semua app Flutter
+                "dartbug.com", "dart.dev", "dartlang.org", "flutter.dev", "flutter.io", "pub.dev", "wikipedia.org",
+                "creativecommons.org", "sil.org", "gnu.org", "fsf.org", "opensource.org")
 HTTP_LIB_DEFAULTS = {"http://10.0.2.2:8969"}  # Sentry Spotlight (sentry-android), ikut di semua app ber-Sentry
 RE_IPV4 = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")
 OCTET_MAX = 255
@@ -203,8 +206,9 @@ def find_secrets(name, data):
     """Secret unik per jenis di satu file (maks MAX_PER_KIND); `raw` = nilai asli untuk dedup, tidak ditampilkan."""
     out = []
     for kind, sev, pat in SECRET_PATTERNS:
-        if kind == HTTP_KIND and (name.endswith(".proto") or name.startswith("META-INF/")):
-            continue  # lisensi/dokumentasi library, bukan kode app
+        if kind == HTTP_KIND and (name.endswith((".proto", ".h")) or name.startswith("META-INF/")
+                                  or "Flutter.framework/" in name):
+            continue  # lisensi/dokumentasi library dan engine Flutter iOS, bukan kode app
         seen = set()
         for m in re.finditer(pat, data):
             v = http_server(m) if kind == HTTP_KIND else m.group(0).decode("latin-1")
@@ -263,9 +267,14 @@ def secret_issues(secrets, wadah=WADAH_APK):
     out = []
     for kind, items in by_kind.items():
         sev = items[0]["severity"]
-        advice = ("Wajar untuk app Firebase, tetapi pastikan key dibatasi (application restriction + API restriction) di Google Cloud Console."
-                  if sev == "info" else
-                  "Jangan simpan secret di app: pindahkan ke server, ganti (rotate) nilai yang terlanjur ada di APK, dan pakai HTTPS untuk semua endpoint.")
+        if kind == HTTP_KIND:
+            advice = "Pakai HTTPS untuk endpoint ini. Bila bukan server yang dipanggil app (mis. teks dokumentasi library), abaikan."
+        elif sev == "info":
+            advice = ("Wajar untuk app Firebase, tetapi pastikan key dibatasi (application restriction + API restriction) "
+                      "di Google Cloud Console.")
+        else:
+            advice = (f"Jangan simpan secret di app: pindahkan ke server dan ganti (rotate) nilai yang terlanjur ada di "
+                      f"{wadah}.")
         out.append(issue(sev, f"{kind} ditemukan di dalam {wadah}", "; ".join(f"{s['value']} ({s['file']})" for s in items),
                          advice, [f"Ekstrak {wadah} (unzip) lalu cari nilai di file yang disebut"]))
     return out

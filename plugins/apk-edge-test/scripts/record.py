@@ -5,7 +5,8 @@
   record.py mulai <kategori>             tandai kategori mulai (batas waktu dihitung dari sini)
   record.py lanjut <kategori>            lanjutkan kategori yang berjalan/dijeda (HP terputus) tanpa mengulang case
   record.py case <kategori> pass|fail|blocked "<judul>" --langkah "1" --langkah "2" --expected E --actual A
-                 [--layar L] [--catatan ..] [--temuan T-01] [--ulang T-03]
+                 [--layar L] [--catatan ..] [--temuan T-01] [--ulang T-03] [--shot path]
+                                        screenshot bukti otomatis (layar saat case dicatat) bila tanpa --shot
   record.py temuan --kategori K --judul J --tingkat high|medium|low|info --layar L
                    --langkah "1" --langkah "2" --expected E --actual A [--shot path] [--logcat]
   record.py selesai <kategori> "<ringkasan 1-3 kalimat>"
@@ -17,8 +18,8 @@ import re
 import time
 from pathlib import Path
 
-from common import (CRASH_FILE, CRASH_MAKS_BARIS, LIMIT_MENIT, PNG_MAGIC, Gagal, Sesi, main, menit_aktif, now_wib,
-                    samarkan_rahasia, tutup_jeda)
+from common import (CRASH_FILE, CRASH_MAKS_BARIS, LIMIT_MENIT, PNG_MAGIC, Gagal, Sesi, Terputus, main, menit_aktif,
+                    now_wib, samarkan_rahasia, tutup_jeda)
 from regresi import UJI_ULANG
 
 RE_KODE_TEMUAN = re.compile(r"T-\d{2,}")
@@ -124,9 +125,32 @@ def cmd_case(sesi, a):
         rec["temuan"] = cek_temuan(sesi, a.temuan)
     if a.ulang:
         rec["ulang"] = cek_ulang(sesi, a.ulang)
+    terputus = None
+    try:
+        rec["screenshot"] = bukti_case(sesi, a.shot, kode)
+    except Terputus as e:  # case tetap tersimpan (tanpa screenshot), lalu HP TERPUTUS menjeda kategori
+        rec["screenshot"], terputus = "", e
     sesi.append_jsonl("cases.jsonl", rec)
     sesi.log(f"case {kode} {a.kategori} {a.hasil}: {a.judul}")
-    print(f"OK case {kode} dicatat ({a.hasil})")
+    print(f"OK case {kode} dicatat ({a.hasil})" + (f", screenshot {rec['screenshot']}" if rec["screenshot"] else ""))
+    if terputus:
+        raise terputus
+
+
+def bukti_case(sesi, shot, kode):
+    """Screenshot bukti test case (juga yang pass): --shot, atau layar saat case dicatat. Screenshot gagal (mis. layar
+    FLAG_SECURE) tidak membatalkan case; HP/Simulator terputus dilempar lagi sebagai Terputus oleh cmd_case."""
+    if shot:
+        return str(cek_shot(sesi, shot))
+    path = sesi.shot_path(f"case-{kode.lower()}")
+    try:
+        sesi.device().screenshot(path)
+    except Terputus:
+        raise
+    except Gagal as e:
+        print(f"Catatan: screenshot case gagal ({e}); case tetap dicatat tanpa screenshot")
+        return ""
+    return str(path.resolve())
 
 
 def cek_temuan(sesi, kode):
@@ -249,6 +273,7 @@ def build_parser():
     s.add_argument("--catatan")
     s.add_argument("--temuan", action="append")
     s.add_argument("--ulang", action="append", help="kode temuan sesi sebelumnya yang diuji ulang (mode --uji-ulang)")
+    s.add_argument("--shot", help="screenshot bukti dari shots/ sesi (default: layar saat case dicatat)")
     s.set_defaults(fn=cmd_case)
     s = sub.add_parser("temuan")
     for name in ("kategori", "judul", "layar", "expected", "actual"):

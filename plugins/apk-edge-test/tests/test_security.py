@@ -78,6 +78,18 @@ class SecurityAudit(unittest.TestCase):
         self.assertEqual([s["value"] for s in sa.find_secrets("classes.dex", many)],
                          ["http://api.contoh.id", "http://10.1.2.3:8000"])
 
+    def test_http_bawaan_flutter_bukan_endpoint(self):
+        teks = b"http://dartbug.com/1 http://en.wikipedia.org/x http://labs.creativecommons.org http://scripts.sil.org"
+        self.assertEqual(sa.find_secrets("Frameworks/App.framework/flutter_assets/isolate_snapshot_data", teks), [])
+        mesin = "Frameworks/Flutter.framework/Flutter"
+        self.assertEqual(sa.find_secrets(mesin, b"http://api.contoh.id"), [])  # engine Flutter iOS, bukan kode app
+        self.assertEqual(sa.find_secrets("Frameworks/Flutter.framework/Headers/FlutterEngine.h", b"http://x.contoh.id"), [])
+        http = sa.secret_issues(sa.find_secrets("lib/libapp.so", b"http://api.contoh.id"), "app iOS")[0]
+        self.assertIn("Pakai HTTPS", http["recommendation"])
+        self.assertNotIn("APK", http["recommendation"])  # saran HTTP tidak bicara secret/APK
+        aws = sa.secret_issues(sa.find_secrets("x", b"AKIAABCDEFGHIJKLMNOP"), "app iOS")[0]
+        self.assertTrue(aws["recommendation"].endswith("app iOS."))
+
     def test_secret_unik_meski_awalan_sama(self):
         data = b"AKIAABCDEFGHIJKLMNOP AKIAABCDEFGHIJKLMNOQ"
         found = sa.find_secrets("classes.dex", data)

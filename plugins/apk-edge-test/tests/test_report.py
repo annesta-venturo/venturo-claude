@@ -6,7 +6,7 @@ import struct
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -35,6 +35,50 @@ class Report(unittest.TestCase):
         self.assertIn("Nama 300 karakter", html)
         self.assertIn("T-01", html)
         self.assertNotIn("Rahasia123", html)
+
+    def test_screenshot_case_pass_ikut_laporan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sesi_dir = Path(tmp) / "sesi"
+            (sesi_dir / "shots").mkdir(parents=True)
+            (sesi_dir / "session.json").write_text(json.dumps({"app": "NJS", "package": "a.b", "apk": "njs.apk",
+                                                                "mulai": "2026-12-10T09:00:00+07:00"}))
+            sesi = common.Sesi(sesi_dir)
+            png = sesi_dir / "shots" / "case-tc-01.png"
+            png.write_bytes(common.PNG_MAGIC + b"\x00" * 20)
+            sesi.device = mock.Mock()
+            sesi.device.return_value.screenshot.side_effect = lambda p: Path(p).write_bytes(common.PNG_MAGIC + b"x")
+            sesi.save_progress({"edge-input": {"mulai": 1}})
+            a = mock.Mock(kategori="edge-input", hasil="pass", judul="Login kosong", layar="Login", langkah=["Tap Login"],
+                          expected="Pesan wajib isi", actual="Pesan tampil", catatan=None, temuan=None, ulang=None, shot=None)
+            with redirect_stdout(io.StringIO()):
+                record.cmd_case(sesi, a)
+            self.assertTrue(sesi.read_jsonl("cases.jsonl")[0]["screenshot"].endswith("case-tc-01.png"))
+            html = report.render(sesi)
+        self.assertIn('class="tshot"', html)  # case pass punya bukti screenshot
+        self.assertIn("data:image/png;base64,", html)
+
+    def test_screenshot_case_gagal_tidak_membatalkan_case(self):
+        sesi = mock.Mock()
+        sesi.shot_path.return_value = Path("x.png")
+        sesi.device.return_value.screenshot.side_effect = common.Gagal("FLAG_SECURE")
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(record.bukti_case(sesi, None, "TC-01"), "")
+        sesi.device.return_value.screenshot.side_effect = common.Terputus("HP TERPUTUS")
+        with self.assertRaises(common.Terputus):
+            record.bukti_case(sesi, None, "TC-01")
+
+    def test_case_tetap_tersimpan_saat_terputus(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "session.json").write_text(json.dumps({"package": "a.b"}))
+            sesi = common.Sesi(tmp)
+            sesi.save_progress({"edge-input": {"mulai": 1}})
+            sesi.device = mock.Mock()
+            sesi.device.return_value.screenshot.side_effect = common.Terputus("HP TERPUTUS")
+            a = mock.Mock(kategori="edge-input", hasil="pass", judul="X", layar="", langkah=["a"], expected="e",
+                          actual="b", catatan=None, temuan=None, ulang=None, shot=None)
+            with redirect_stdout(io.StringIO()), self.assertRaises(common.Terputus):
+                record.cmd_case(sesi, a)
+            self.assertEqual(sesi.read_jsonl("cases.jsonl")[0]["screenshot"], "")  # tidak perlu dicatat ulang
 
     def test_logcat_terlipat_di_html_terbuka_di_pdf(self):
         blok = report.logcat_html("E/x: <FATAL>\nE/y: Process: a.b")
