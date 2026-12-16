@@ -133,7 +133,9 @@ Langsung dari terminal, tanpa Claude:
 - `skills/flutterscan/SKILL.md`: instruksi untuk Claude.
 - `commands/flutterscan-status.md`: perintah `/flutterscan-status`.
 - `scripts/`: mesin scan **statik**. `cli.py` (pintu masuk), `facts.py` (ambil fakta dari
-  APK), `rules.py` (fakta jadi temuan), `cvss_map.py` (vektor CVSS v4.0 tiap aturan),
+  APK), `rules.py` (fakta jadi temuan, urutan aturan + postur baik), `rules_manifest.py`
+  (aturan manifest, sertifikat, NSC), `rules_dart.py` (aturan resources, secret gitleaks,
+  kode Dart), `cvss_map.py` (vektor CVSS v4.0 tiap aturan),
   `findings.py` (temuan + skor), `source_config.py` (konfigurasi Android dari source,
   aturan sama dengan scan APK), `osv.py` (library dengan celah dikenal dari
   pubspec.lock, database OSV offline), `flutterscan.py`

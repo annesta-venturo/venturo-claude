@@ -14,7 +14,9 @@ from datetime import datetime, timezone
 from facts import (_facts_from_text, nsc_facts, android_plugins, _loc_stream, _nsc_cleartext_domains, apk_facts, detect_security_libs, mine_strings,
                    parse_components, run_gitleaks, GitleaksSkipped, scan_backend_keys, scan_embedded_secrets)
 from findings import safe_version, CONF_FACTOR, DANGEROUS, HIGH_FLOOR, HIGH_SOFT_CAP, SEV_PENALTY, Findings, compute_score
-from rules import NOT_OBF_TITLE, _backend_key_findings, apply_rules, cleartext_policy, rasp_view
+from rules import apply_rules, rasp_view
+from rules_dart import NOT_OBF_TITLE, _backend_key_findings
+from rules_manifest import cleartext_policy
 
 # dipakai cli.py lewat `import flutterscan as fscan`
 __all__ = ["apk_facts", "mine_strings", "run_gitleaks", "Findings", "apply_rules",

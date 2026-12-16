@@ -13,7 +13,7 @@ if str(HERE) not in sys.path:
 
 from cvss_map import rate
 from flutterscan import _sensitivity
-from rules import MUST_CHECK_FIREBASE_DB, MUST_CHECK_FIREBASE_STORAGE
+from rules_dart import MUST_CHECK_FIREBASE_DB, MUST_CHECK_FIREBASE_STORAGE
 from findings import SEV_PENALTY, Findings, compute_score  # noqa: E402
 from ios._tools import StepProgress  # noqa: E402
 from ios.common import ATS_SCOPED_KEYS, Finding, ScanSummary, ats_global_loads_ignored, load_patterns, redact_secret  # noqa: E402
