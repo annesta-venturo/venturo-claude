@@ -113,13 +113,16 @@ Tingkat yang jalan tercatat di JSON: `scan.static_tools` berisi `libapp-strings`
 kode Dart terbaca (tidak ada = build debug), dan `scan_meta.gitleaks` menyatakan gitleaks jalan atau dilewati beserta alasannya. Field
 `source` tiap temuan memakai label yang sama.
 
-Baca JSON versi ringkas dari path yang dicetak di baris `json :` (field `detail` berisi
-output mentah yang panjang, buang):
+Baca JSON versi ringkas dari path yang dicetak di baris `json :`. Buang `detail` dan `highlight`
+(rincian panjang untuk laporan HTML). Pakai perintah yang sama untuk **semua** JSON laporan
+(`findings-*`, `source-*`, `combined-*`), jangan membaca file JSON itu utuh:
 
 ```bash
-python3 -c 'import json,sys; d=json.load(open(sys.argv[1]))
-[f.pop(k,None) for f in d["findings"] for k in ("detail","highlight")]
-print(json.dumps(d,ensure_ascii=False,indent=1))' "$OUT/findings-<nama-apk>.json"
+python3 -c 'import json,sys
+def slim(x):
+    if isinstance(x,dict): return {k:slim(v) for k,v in x.items() if k not in ("detail","highlight")}
+    return [slim(v) for v in x] if isinstance(x,list) else x
+print(json.dumps(slim(json.load(open(sys.argv[1]))),ensure_ascii=False,indent=1))' "$OUT/findings-<nama-apk>.json"
 ```
 
 Field penting per temuan: `severity`, `confidence` (`confirmed` / `suspected` /
@@ -152,7 +155,8 @@ Kebocoran secret di repo bisa critical dan tidak terlihat dari APK, jadi setelah
 1. User menyebut folder repo? Pakai itu.
 2. Kalau tidak, cek folder kerja dan folder induknya (sampai root git) untuk `pubspec.yaml`.
    Cocokkan `applicationId` di `android/app/build.gradle(.kts)` dengan `target.package` di
-   JSON APK (cukup `grep -h applicationId`, file ini tidak berisi secret).
+   JSON APK. Ambil nilainya saja, jangan mencetak baris gradle utuh (gradle bisa berisi password):
+   `grep -ohE "applicationId[[:space:]=]*[\"'][A-Za-z0-9_.]+[\"']" android/app/build.gradle*`.
    - Cocok: jalankan **perintah gabungan** (APK + `--source`) tanpa bertanya. Repo yang baru ketemu
      setelah scan APK (di luar folder kerja) memang perlu menjalankan ulang sebagai perintah gabungan.
    - Ketemu tapi beda / `applicationId` berupa variabel: tanya "Ini repo app tersebut?"

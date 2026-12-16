@@ -209,20 +209,36 @@ def scan_gaps(root: Path) -> dict:
 
 
 def _ignored_but_shipped(root: Path, assets: list[str], prefix: str) -> list[str]:
-    """File yang di-gitignore TAPI ikut dibundel ke APK (pola umum: `.env` untuk flutter_dotenv).
-    Tidak ter-commit bukan berarti aman: siapa pun yang membongkar APK bisa membacanya.
-    Folder yang di-ignore hanya dibuka bila bisa memuat asset (build/ dan .dart_tool/ tak disentuh)."""
+    """File yang di-gitignore TAPI ikut ke build rilis (pola umum: `.env` untuk flutter_dotenv,
+    folder `lib/secrets/`, config Firebase native). Tidak ter-commit bukan berarti aman: siapa pun
+    yang membongkar APK bisa membacanya. Folder ignore hanya dibuka bila bisa memuat file yang ikut
+    build (build/ dan .dart_tool/ tak disentuh)."""
+    roots = [*assets, "lib/", *NATIVE_SHIPPED]
     out = []
     for e in filter(None, _git(root, "ls-files", "-o", "-i", "--exclude-standard", "--directory", "-z").split("\0")):
-        if not e.endswith("/"):
-            out += [e] if ships_in_apk(e, assets, prefix) else []
+        if not e.startswith(prefix):
             continue
-        rel = e[len(prefix):] if e.startswith(prefix) else None
-        if rel is None or not any(a.startswith(rel) or rel.startswith(a) for a in assets):
+        rel = e[len(prefix):]
+        if not e.endswith("/"):
+            out += [e] if _ships(rel, assets, prefix) else []
+            continue
+        if not any(a.startswith(rel) or rel.startswith(a) for a in roots):
             continue
         for dp, _, names in os.walk(root / e):
-            out += [p for n in names if ships_in_apk(p := (Path(dp) / n).relative_to(root).as_posix(), assets, prefix)]
+            for n in names:
+                p = (Path(dp) / n).relative_to(root).as_posix()
+                out += [p] if _ships(p[len(prefix):], assets, prefix) else []
     return out
+
+
+# Selain lib/ dan asset Flutter, file native ini juga ikut ke build rilis (resources / bundle).
+NATIVE_SHIPPED = ("android/app/src/main/res/", "android/app/src/main/assets/", "android/app/google-services.json",
+                  "ios/Runner/GoogleService-Info.plist")
+
+
+def _ships(rel_app: str, assets: list[str], prefix: str) -> bool:
+    """Ikut ke build rilis: Dart di lib/, asset pubspec, atau file native di NATIVE_SHIPPED."""
+    return ships_in_apk(prefix + rel_app, assets, prefix) or rel_app.startswith(NATIVE_SHIPPED)
 
 
 def _scan_tree(gitleaks: Path, root: Path, assets: list[str], prefix: str) -> list[dict]:
@@ -265,7 +281,7 @@ def scan(repo: Path, gitleaks: Path | None) -> dict:
     def tag(fs: list[dict]) -> list[dict]:
         out = []
         for f in fs:
-            ships = ships_in_apk(f["File"], assets, prefix)
+            ships = ships_in_apk(f["File"], assets, prefix) or bool(f.get("gitignored"))
             out.append({**f, "ships_in_apk": ships, **rate_secret(f.get("RuleID", ""), ships)})
         return out
 
@@ -355,7 +371,9 @@ def _selfcheck(gitleaks: Path | None) -> None:
         (outside / "s.env").write_text("AWS_KEY=" + "AKIA" + "Q8W2ERTY5UIOPLKJ" + "\n")
         (repo / "link.env").symlink_to(outside / "s.env")
         # audit: file di-gitignore tapi ikut APK (asset) tetap dipindai; build/ yang di-ignore tidak
-        (repo / ".gitignore").write_text("assets/secret.env\nbuild/\n")
+        (repo / ".gitignore").write_text("assets/secret.env\nbuild/\nlib/secrets/\n")
+        (repo / "lib" / "secrets").mkdir(parents=True)
+        (repo / "lib" / "secrets" / "keys.dart").write_text("const k = '" + "AKIA" + "P5LKJHGF4DSAQWER" + "';\n")
         (repo / "assets").mkdir(exist_ok=True)
         (repo / "assets" / "secret.env").write_text("AWS_KEY=" + "AKIA" + "W3RTYU7IOPLKJHGF" + "\n")
         (repo / "build").mkdir()
@@ -394,6 +412,8 @@ def _selfcheck(gitleaks: Path | None) -> None:
         assert all("Name" not in f for f in rep["working_tree"] + rep["history"]), "isi file tak dibaca: tanpa Name"
         shipped = [f for f in rep["working_tree"] if f["File"] == "assets/secret.env"]
         assert shipped and shipped[0]["gitignored"] and shipped[0]["ships_in_apk"], "di-gitignore tapi ikut APK: dipindai"
+        assert any(f["File"] == "lib/secrets/keys.dart" and f["gitignored"] for f in rep["working_tree"]), \
+            "folder lib/ yang di-gitignore (ikut libapp.so) tetap dipindai"
         assert not any(f["File"].startswith("build/") for f in rep["working_tree"]), "build/ yang di-ignore tak dipindai"
         subprocess.run(["git", "-C", str(repo), "update-index", "--add", "--cacheinfo",
                         "160000,1111111111111111111111111111111111111111,lib/sub"], check=True)

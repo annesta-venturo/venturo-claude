@@ -23,10 +23,29 @@ except Exception:
 
 # ---------- fakta dari APK (androguard = mesin) ----------
 
+def _component_summary(comp, tag: str, name: str, ga) -> str:
+    """Ringkasan komponen untuk laporan, disusun dari atribut yang dikenal, BUKAN XML mentah:
+    komentar, <meta-data android:value>, dan path data bisa berisi secret. Host deeplink = publik."""
+    head = f'<{tag} android:name="{name}" android:exported="{ga(comp, "exported")}"'
+    if ga(comp, "permission"):
+        head += f' android:permission="{ga(comp, "permission")}"'
+    lines = [head + ">"]
+    for f in comp.findall("intent-filter"):
+        lines.append("  <intent-filter>")
+        lines += [f'    <action android:name="{ga(a, "name")}"/>' for a in f.findall("action")]
+        lines += [f'    <category android:name="{ga(c, "name")}"/>' for c in f.findall("category")]
+        lines += [f'    <data android:scheme="{ga(d, "scheme")}" android:host="{ga(d, "host") or ""}"/>'
+                  for d in f.findall("data") if ga(d, "scheme")]
+        lines.append("  </intent-filter>")
+    # nama meta-data = pengenal (mis. android.appwidget.provider, dipakai aturan widget); nilainya tidak
+    lines += [f'  <meta-data android:name="{ga(m, "name")}"/> (nilainya tidak ditampilkan)'
+              for m in comp.findall("meta-data")]
+    return "\n".join(lines + [f"</{tag}>"])
+
+
 def parse_components(app, NS: str) -> dict:
     """Dari elemen <application> lxml → komponen ter-ekspor (eksplisit + IMPLISIT),
     permission-guard, provider, deeplink. Fungsi murni → dapat diuji tanpa APK."""
-    from lxml import etree
     COMP_TAGS = ("activity", "activity-alias", "service", "receiver", "provider")
 
     def ga(el, name):
@@ -62,7 +81,7 @@ def parse_components(app, NS: str) -> dict:
         is_exp = (exp == "true") or ref or (exp is None and len(ifs) > 0)  # eksplisit / ref / implisit
         if is_exp and not is_launcher:
             exported.append(name)
-            exported_xml[name] = etree.tostring(comp, pretty_print=True).decode("utf-8", "ignore").strip()
+            exported_xml[name] = _component_summary(comp, tag, name, ga)
             exported_guard[name] = {"permission": perm, "implicit": (exp is None) or ref, "tag": tag, "ref": ref}
             if tag == "provider":
                 providers.append({"name": name, "grant": ga(comp, "grantUriPermissions") == "true",
@@ -84,7 +103,22 @@ def nsc_facts(nsc_xml: str) -> dict:
             "cleartext_permitted": bool(re.search(r"""cleartexttrafficpermitted\s*=\s*["']true["']""", low)),
             "cleartext_domains": _nsc_cleartext_domains(nsc_xml),
             "pinning": "<pin-set" in low or "<pin " in low,
-            "raw": re.sub(r"\n\s*\n", "\n", nsc_xml).strip()}
+            "raw": _nsc_summary(release_xml, low)}
+
+
+def _nsc_summary(release_xml: str, low: str) -> str:
+    """Ringkasan NSC untuk laporan dari pola yang dikenal, BUKAN XML mentah (isi pin/teks lain tak keluar).
+    Nama domain dianggap publik."""
+    lines = []
+    for m in re.finditer(r"<(base-config|domain-config)([^>]*)>", release_xml):
+        ct = re.search(r"""cleartextTrafficPermitted\s*=\s*["'](true|false)["']""", m.group(2))
+        attr = ' cleartextTrafficPermitted="%s"' % ct.group(1) if ct else ""
+        lines.append(f"<{m.group(1)}{attr}>")
+    lines += [f"  <domain>{d}</domain>" for d in re.findall(r"<domain[^>]*>\s*([A-Za-z0-9.*-]+)\s*</domain>", release_xml)]
+    lines += [f'  <certificates src="{s}"/>' for s in re.findall(r"""<certificates[^>]*src\s*=\s*["'](\w+)["']""", release_xml)]
+    if "<pin-set" in low or "<pin " in low:
+        lines.append(f"  <pin-set> ({low.count('<pin ')} pin, nilainya tidak ditampilkan)")
+    return "\n".join(lines)
 
 
 def _nsc_files(a, ref: str) -> list[str]:

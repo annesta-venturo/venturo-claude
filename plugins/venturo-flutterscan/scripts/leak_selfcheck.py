@@ -78,23 +78,57 @@ def _ipa(path: Path, c: dict[str, str]) -> None:
         z.writestr(f"{b}/secret.xml", f"<k>{c['aws']}</k>")
 
 
+def _manifest(c: dict[str, str]) -> str:
+    """Manifest dengan secret di tempat yang tak boleh keluar: komentar, meta-data, path data."""
+    return ('<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.leak.apk">'
+            '<application android:label="Leak" android:usesCleartextTraffic="${ct}"'
+            ' android:networkSecurityConfig="@xml/network_security_config">'
+            f'<!-- staging key {c["aws2"]} -->'
+            '<activity android:name="com.leak.Deep" android:exported="true">'
+            f'<meta-data android:name="com.vendor.API_TOKEN" android:value="{c["ghp"]}"/>'
+            '<intent-filter><action android:name="android.intent.action.VIEW"/>'
+            '<category android:name="android.intent.category.BROWSABLE"/>'
+            f'<data android:scheme="https" android:host="leak.id" android:pathPrefix="/r/{c["pw"]}"/>'
+            '</intent-filter></activity></application></manifest>')
+
+
+def _nsc(c: dict[str, str]) -> str:
+    return ('<network-security-config><!-- ' + c["aws"] + ' --><base-config cleartextTrafficPermitted="false">'
+            '<trust-anchors><certificates src="user"/></trust-anchors></base-config>'
+            '<domain-config cleartextTrafficPermitted="true"><domain>api.leak.id</domain>'
+            f'<pin-set><pin digest="SHA-256">{c["pem"]}</pin></pin-set></domain-config></network-security-config>')
+
+
+def fixture_facts(c: dict[str, str]) -> dict:
+    """Fakta APK lewat PARSER ASLI (parse_components, nsc_facts) dari manifest/NSC bertanam secret,
+    jadi jalur manifest -> laporan ikut diuji walau androguard butuh APK sungguhan."""
+    from lxml import etree
+
+    from facts import nsc_facts, parse_components
+    ns = "{http://schemas.android.com/apk/res/android}"
+    comps = parse_components(etree.fromstring(_manifest(c).encode()).find("application"), ns)
+    return {**FIXTURE_FACTS, **comps, "nsc": nsc_facts(_nsc(c)), "cleartext_attr": None}
+
+
 def _repo(root: Path, c: dict[str, str]) -> None:
     (root / "lib").mkdir(parents=True)
     (root / "android" / "app").mkdir(parents=True)
     (root / "ios" / "Runner").mkdir(parents=True)
     (root / "pubspec.yaml").write_text("name: leak\nversion: 1.0.0\nflutter:\n  assets:\n    - .env\n")
-    (root / ".gitignore").write_text(".env\n")
+    (root / ".gitignore").write_text(".env\nandroid/app/src/main/res/values/secrets.xml\n")
     (root / ".env").write_text(f"AWS_KEY={c['aws']}\nDB_PASSWORD={c['pw']}\n")
     (root / "lib" / "main.dart").write_text(
         f'const dsn = "https://{c["dsn"]}@o1.ingest.sentry.io/1";\nfinal key{c["pw"]} = "{c["ghp"]}";\n'
         f'const jwt = "{c["jwt"]}";\n')
     (root / "android" / "app" / "build.gradle").write_text(
-        f'android {{ signingConfigs {{ release {{ storePassword "{c["pw"]}" }} }} }}\n')
+        f'android {{ signingConfigs {{ release {{ storePassword "{c["pw"]}" }} }}\n  minSdk = {c["aws"]}\n}}\n')
+    res = root / "android" / "app" / "src" / "main" / "res"
+    (res / "xml").mkdir(parents=True)
+    (res / "xml" / "network_security_config.xml").write_text(_nsc(c))
+    (res / "values").mkdir()
+    (res / "values" / "secrets.xml").write_text(f'<resources><string name="k">{c["aws2"]}</string></resources>\n')
     (root / "ios" / "Runner" / "Info.plist").write_text(f"<plist><dict><key>K</key><string>{c['aws2']}</string></dict></plist>\n")
-    (root / "android" / "app" / "src" / "main").mkdir(parents=True)
-    (root / "android" / "app" / "src" / "main" / "AndroidManifest.xml").write_text(
-        '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.leak.apk">'
-        '<application android:label="Leak"/></manifest>')   # label = nama app publik, sengaja tampil
+    (root / "android" / "app" / "src" / "main" / "AndroidManifest.xml").write_text(_manifest(c))
     g = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
     subprocess.run(["git", "init", "-q", str(root)], check=True)
     (root / "old.txt").write_text(f"OLD={c['aws2']}\n")
@@ -128,7 +162,7 @@ FIXTURE_FACTS = {"package": "com.leak.apk", "min_sdk": 24, "target_sdk": 34, "is
                  "allow_backup_attr": "false", "sig_v2": True, "res_keys": [], "nsc": {"found": False}, "deeplinks": []}
 
 
-def run(cli, fixture_facts: dict = FIXTURE_FACTS) -> None:
+def run(cli) -> None:
     import history
     # tanpa gitleaks yang layak, jalur lain (string Dart, iOS, config) tetap diuji; cek gitleaks dilewati
     gl_ok = cli.GITLEAKS.is_file() and not cli.gitleaks_run.too_old(str(cli.GITLEAKS))
@@ -139,7 +173,7 @@ def run(cli, fixture_facts: dict = FIXTURE_FACTS) -> None:
         _apk(apk, c)
         _ipa(ipa, c)
         _repo(repo, c)
-        facts = {**fixture_facts, "package": "com.leak.apk"}
+        facts = fixture_facts(c)
         printed = ""
         with patch.object(cli.fscan, "apk_facts", return_value=facts):
             printed += _run(cli, [str(apk), "-o", str(out), "--format", "both"])
@@ -156,7 +190,8 @@ def run(cli, fixture_facts: dict = FIXTURE_FACTS) -> None:
         # tes tak kosong: scan memang menemukan secret-nya (bukan lolos karena tak memindai apa-apa)
         reports = [json.loads(p.read_text()) for p in out.glob("*.json")]
         blob = json.dumps(reports)
-        for must in ("Secret/kredensial tertanam",) + (("aws-access-token", "gitignore") if gl_ok else ()):
+        for must in ("Secret/kredensial tertanam", "com.leak.Deep", "com.vendor.API_TOKEN",
+                     "nilainya tidak ditampilkan)") + (("aws-access-token", "gitignore") if gl_ok else ()):
             assert must in blob, f"tes kosong: '{must}' tak ditemukan di laporan"
         assert len(list(out.glob("*.html"))) >= 3 and len(reports) >= 3, sorted(p.name for p in out.iterdir())
     note = "" if gl_ok else ", gitleaks tak layak: jalur gitleaks tak ikut diuji"

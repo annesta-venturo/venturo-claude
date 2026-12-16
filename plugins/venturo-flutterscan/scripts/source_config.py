@@ -73,8 +73,17 @@ def _gradle_sdk(app: Path) -> dict:
             out[name] = _sdk_from_flutter(sdk_dir, flutter_key)
             out[name + "_source"] = f"{raw} -> {out[name] or '?'} ({sdk_label})"
         else:
-            out[name], out[name + "_source"] = None, f"tidak terbaca ({raw or 'tidak ada'})"
+            out[name], out[name + "_source"] = None, f"tidak terbaca ({_shown(raw) if raw else 'tidak ada'})"
     return out
+
+
+SHOWN_RX = re.compile(r"[\w.$?:<>=!&|(){}@/ -]{1,60}")
+
+
+def _shown(text: str) -> str:
+    """Teks dari file repo yang boleh masuk laporan: hanya ekspresi pendek berkarakter wajar
+    (`flutter.minSdkVersion`, `cond ? 24 : 23`, `${usesCleartext}`); selain itu tidak ditampilkan."""
+    return text if SHOWN_RX.fullmatch(text) and not re.search(r"[A-Za-z0-9]{16,}", text) else "(tidak ditampilkan)"
 
 
 def _parse_manifest(app: Path):
@@ -102,13 +111,13 @@ def config_facts(app: Path) -> dict:
     for name in APP_FLAGS:
         val = app_el.get(NS + name) if app_el is not None else None
         if val and PLACEHOLDER_RX.search(val):
-            uncertain.append({"what": f"android:{name}", "value": val,
+            uncertain.append({"what": f"android:{name}", "value": _shown(val),
                               "why": "placeholder diisi saat build (manifestPlaceholders); cek nilainya per varian rilis"})
             val = "?"   # bukan None: None berarti "absen = default platform", itu vonis yang salah
         flags[name] = val
     nsc, nsc_path = _read_nsc(app, flags["networkSecurityConfig"])
     if flags["networkSecurityConfig"] not in (None, "?") and not nsc_path:
-        uncertain.append({"what": "android:networkSecurityConfig", "value": flags["networkSecurityConfig"],
+        uncertain.append({"what": "android:networkSecurityConfig", "value": _shown(flags["networkSecurityConfig"]),
                           "why": "file NSC tidak ditemukan di res/xml"})
     sdk = _gradle_sdk(app)
     for name in ("min", "target"):
@@ -137,7 +146,9 @@ def scan(app: Path) -> dict:
     try:
         facts = config_facts(app)
     except etree.XMLSyntaxError as e:   # manifest rusak tak boleh menggagalkan scan secret/library
-        return {"found": False, "reason": f"{MANIFEST} tidak bisa dibaca ({e}); konfigurasi tidak dicek"}
+        # pesan parser bisa memuat potongan isi file: cukup nomor barisnya
+        return {"found": False, "reason": f"{MANIFEST} tidak bisa dibaca (XML rusak di baris {e.lineno}); "
+                                          "konfigurasi tidak dicek"}
     F = Findings()
     apply_rules(facts, {}, [], F)
     findings = [{**x, "source": "source-config", "location": _location(x, facts), "rule_location": x["location"]}
