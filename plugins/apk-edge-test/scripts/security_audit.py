@@ -19,7 +19,7 @@ import zlib
 from html import escape
 from pathlib import Path
 
-from common import PNG_MAGIC, Gagal, Sesi, aapt_path, main, mask_password, now_wib, run, sesi_android
+from common import PNG_MAGIC, Gagal, aapt_path, main, mask_password, now_wib, run, sesi_android
 
 WADAH_APK = "APK"  # sebutan file yang diaudit di judul temuan (ios.py: "app iOS")
 
@@ -283,8 +283,11 @@ def has_password(text, password):
     return bool(password) and any(mask_password(text, pw) != text for pw in {password, escape(password)})
 
 
-PENYIMPANAN_ANDROID = {"tempat": "shared_preferences", "aman": "flutter_secure_storage (Android Keystore)",
-                       "langkah": ["Login di app", "adb shell run-as <package> cat shared_prefs/*.xml"]}
+PENYIMPANAN_ANDROID = {
+    "tempat": "shared_preferences", "langkah": ["Login di app", "adb shell run-as <package> cat shared_prefs/*.xml"],
+    "saran_password": "Jangan simpan password. Simpan token saja di penyimpanan terenkripsi "
+                      "(flutter_secure_storage / Android Keystore).",
+    "saran_token": "Simpan token di flutter_secure_storage (Android Keystore), bukan SharedPreferences biasa."}
 
 
 def storage_issues(prefs, password, readable, penyimpanan=None):
@@ -293,16 +296,16 @@ def storage_issues(prefs, password, readable, penyimpanan=None):
     if not readable:
         return []
     p = penyimpanan or PENYIMPANAN_ANDROID
-    tempat, aman, steps = p["tempat"], p["aman"], p["langkah"]
+    tempat, steps = p["tempat"], list(p["langkah"])  # salinan: temuan tidak berbagi list konstanta modul
     out = []
     if has_password(prefs, password):
         out.append(issue("high", "Password akun tersimpan polos di penyimpanan app",
                          f"Password akun uji ditemukan apa adanya di {tempat} (nilai tidak ditampilkan).",
-                         f"Jangan simpan password. Simpan token saja di penyimpanan terenkripsi ({aman}).", steps))
+                         p["saran_password"], steps))
     if RE_TOKEN.search(prefs):
         out.append(issue("medium", f"Token login tersimpan polos di {tempat}",
                          f"Ditemukan token berformat JWT/Bearer di {tempat} tanpa enkripsi.",
-                         f"Simpan token di {aman}, bukan {tempat} biasa.", steps))
+                         p["saran_token"], steps))
     return out
 
 

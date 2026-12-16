@@ -11,7 +11,7 @@ import argparse
 import re
 import shlex
 
-from common import NETWORK_SETTINGS, Gagal, Sesi, main, radios_off, sesi_android, to_int
+from common import NETWORK_SETTINGS, Gagal, main, radios_off, sesi_android, to_int
 
 MONKEY_THROTTLE_MS = 150
 MONKEY_TIMEOUT = 600  # detik

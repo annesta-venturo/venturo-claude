@@ -61,7 +61,7 @@ Pakai bila user bilang APK ini build perbaikan / minta cek apakah temuan lama su
 Input `.app`/`.zip` berisi `.app` = app iOS. Hanya iOS Simulator di macOS + Xcode (iPhone fisik belum didukung). Alur, batasan, akun uji, kategori, `record.py`, dan `report.py` sama dengan Android, dengan perbedaan:
 
 - `S/ios.py` menggantikan `S/device.py` DAN `S/destruct.py` (subperintah sama: `setup`, `layar`, `tap`, `ketik`, `hapus-teks`, `swipe`, `back`, `buka`, `crash`, `kill`, `background`, `deny-permissions`, `reset`). Audit keamanan: `S/ios.py audit` (bukan `security_audit.py`).
-- Sebelum `setup`: `S/ios.py cek`. `GAGAL` karena Simulator belum menyala atau AXe/idb belum terpasang → sampaikan perintah dari pesannya ke user, berhenti.
+- Sebelum `setup`: `S/ios.py cek`. AXe belum terpasang → tanya user (AskUserQuestion: "Pasang AXe sekarang" / "Pasang sendiri nanti"); setuju → `S/ios.py cek --pasang-axe` (brew install, sekali per Mac). Homebrew belum ada atau Simulator belum menyala → sampaikan perintah dari pesannya ke user, berhenti.
 - `.ipa` (build iPhone) ditolak `setup`: minta user build Simulator (`flutter build ios --simulator`, lalu zip `Runner.app`). `.ipa` tetap bisa diaudit statis: `S/ios.py audit --statis App.ipa`.
 - Koordinat `tap x y`/`swipe` dalam point (sama dengan daftar elemen `layar`), bukan piksel screenshot. `back` = swipe dari tepi kiri; app tanpa gesture kembali tetap di layar yang sama (bukan bug).
 - Tidak bisa di Simulator (skrip menjawab `GAGAL` atau tidak tersedia; catat case `blocked`): `network` (Simulator memakai jaringan Mac), `monkey`, `rotate`, `tap-rekam`, scan QR (Simulator tanpa kamera), `ketik` emoji/non-ASCII.

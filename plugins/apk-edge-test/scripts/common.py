@@ -649,7 +649,8 @@ class Sesi:
         """Baris crash sejak setup/`crash --clear` (iOS: laporan .ips 24 jam terakhir disaring penanda crash_clear;
         Android tanpa penanda: logcat sudah dikosongkan saat setup/clear)."""
         clear = self.data.get("crash_clear", "")
-        return [l for l in dev.crash_lines(self.pkg) if lebih_baru(l[LOGCAT_WAKTU], clear)]
+        return [l for l in dev.crash_lines(self.pkg)
+                if not clear or RE_LOGCAT_WAKTU.match(l) and lebih_baru(l[LOGCAT_WAKTU], clear)]
 
     def crash_baru(self, dev):
         """Potongan logcat crash/ANR/Unhandled Exception sejak cek terakhir (penanda waktu + sidik baris pada waktu

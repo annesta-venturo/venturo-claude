@@ -18,18 +18,17 @@ import argparse
 import datetime
 import json
 import os
-import plistlib
 import re
 import shutil
 import sys
 import tempfile
 import time
 import zipfile
-from xml.parsers.expat import ExpatError
 from pathlib import Path
 
 import destruct
 import device
+import ios_audit
 import security_audit as audit
 from common import (CRASH_FILE, CRASH_MAKS_BARIS, PESAN_SESI_IOS, PLATFORM_IOS, PNG_MAGIC, RE_NAMA_APP, Gagal, Sesi,
                     Terputus, TimeoutGagal, cek_env_platform, main, now_wib, run, slug)
@@ -43,7 +42,6 @@ PESAN_TERPUTUS_IOS = ("SIMULATOR TERPUTUS: Simulator mati atau ditutup. Minta us
                       "(open -a Simulator).")
 RE_RUNTIME = re.compile(r"iOS-(\d+)-(\d+)")
 RE_ANGKA = re.compile(r"-?\d+(?:\.\d+)?")
-PLIST_ERRORS = (OSError, plistlib.InvalidFileException, ValueError, ExpatError)  # ExpatError: plist XML rusak
 IPS_CRASH = {"309", "109"}  # bug_type laporan crash app (.ips v2 / lama); jenis lain (jetsam, stackshot) bukan crash
 APP_MAKS = 4 << 30  # ukuran total isi .zip/.ipa yang mau diekstrak (zip bomb)
 MODE_SHIFT, BIT_EXEC = 16, 0o111  # izin file Unix di ZipInfo.external_attr
@@ -51,7 +49,6 @@ MIKRO_PER_MILI = 1000
 UDID = "<udid>"  # penanda posisi --udid di argumen tool UI
 KILL_CEK, KILL_JEDA = 10, 0.5  # cek app benar-benar mati setelah terminate: maks ±5 detik
 SIM_DEVICES = "CoreSimulator/Devices/"  # path proses di laporan .ips Simulator memuat .../Devices/<UDID>/...
-RE_PLIST_XML = re.compile(rb"<\?xml.*?</plist>", re.S)  # plist di dalam embedded.mobileprovision (CMS)
 FRAME_KEYS = ("x", "y", "width", "height")
 ROOT = "Application"  # node seluruh layar di describe-ui/describe-all
 EDITABLE = {"TextField", "SecureTextField", "TextView", "SearchField"}
@@ -62,11 +59,9 @@ HAPUS_MAKS = 200  # backspace pengosong field
 TEPI_BACK, BACK_JARAK = 2, 0.6  # back = swipe dari tepi kiri sampai 60% lebar layar
 SWIPE_DETIK = 0.3
 TIMEOUT_INSTALL = 600
+AXE_FORMULA = "cameroncooke/axe/axe"
+TIMEOUT_BREW = 900  # detik; brew install AXe pertama kali bisa sekalian update Homebrew
 SIM_BUILD = "iPhoneSimulator"
-WADAH = "app iOS"  # sebutan file yang diaudit di judul temuan
-PENYIMPANAN_IOS = {"tempat": "NSUserDefaults", "aman": "Keychain (flutter_secure_storage di iOS)",
-                   "langkah": ["Login di app", "xcrun simctl get_app_container booted <bundle> data",
-                               "plutil -p <container>/Library/Preferences/<bundle>.plist"]}
 UI_CMD = {  # argumen tiap aksi UI per tool; tanpa UDID, `--udid <udid>` ditambahkan di akhir
     "axe": {"tap": lambda x, y: ["tap", "-x", x, "-y", y], "text": lambda t: ["type", "--udid", UDID, "--", t],
             "swipe": lambda x1, y1, x2, y2: ["swipe", "--start-x", x1, "--start-y", y1, "--end-x", x2, "--end-y", y2,
@@ -88,8 +83,26 @@ def ui_tool():
     for name in UI_CMD:
         if shutil.which(name):
             return name
-    raise Gagal("tap/ketik/swipe di Simulator butuh AXe (brew install cameroncooke/axe/axe) atau idb "
-                "(brew tap facebook/fb && brew install idb-companion; pip3 install fb-idb)")
+    if shutil.which("brew"):
+        raise Gagal(f"tap/ketik/swipe di Simulator butuh AXe (sekali per Mac). Tanya user dulu; bila setuju jalankan "
+                    f"`ios.py cek --pasang-axe` (menjalankan brew install {AXE_FORMULA}).")
+    raise Gagal("tap/ketik/swipe di Simulator butuh AXe, dan Homebrew belum terpasang. Minta user memasang Homebrew "
+                f"(https://brew.sh), lalu `ios.py cek --pasang-axe` (atau manual: brew install {AXE_FORMULA}).")
+
+
+def pasang_axe():
+    """`cek --pasang-axe`, hanya setelah user setuju: pasang AXe lewat Homebrew bila AXe/idb belum ada."""
+    if any(shutil.which(name) for name in UI_CMD):
+        print("AXe/idb sudah terpasang, tidak ada yang dipasang.")
+        return
+    brew = shutil.which("brew")
+    if not brew:
+        ui_tool()  # GAGAL dengan petunjuk pasang Homebrew
+    print(f"Memasang AXe: brew install {AXE_FORMULA} (bisa beberapa menit)...")
+    run([brew, "install", AXE_FORMULA], timeout=TIMEOUT_BREW)
+    if not shutil.which("axe"):
+        raise Gagal("brew selesai tapi `axe` belum ada di PATH. Buka terminal baru lalu ulangi `ios.py cek`.")
+    print("OK AXe terpasang.")
 
 
 def simulator_menyala(out):
@@ -151,6 +164,8 @@ class IosDevice:
             return run([tool, *argv]).decode("utf-8", "replace")
         except Terputus:
             raise Terputus(PESAN_TERPUTUS_IOS) from None
+        except TimeoutGagal:
+            raise TimeoutGagal(f"{tool} {aksi} terlalu lama (Simulator macet?); tunggu sebentar lalu ulangi") from None
         except Gagal as e:
             detail = str(e).split(": ", 1)[-1]
             if RE_TERPUTUS_IOS.search(detail):
@@ -324,8 +339,12 @@ def ukuran_layar(nodes):
     """[lebar, tinggi] dalam point dari node Application; tanpa node itu (versi AXe/idb lain) dari tepi kanan-bawah
     terjauh semua frame; None bila tidak ada frame sama sekali."""
     root = next((bingkai(n.get("frame")) for n in nodes if n.get("type") == ROOT), None)
-    if root:
-        return [int(v) for v in root[2:]]
+    ukuran = [int(v) for v in root[2:]] if root else tepi_terjauh(nodes)
+    return ukuran if ukuran and min(ukuran) > 0 else None  # frame kosong/0: swipe tidak memakai ukuran (0, 0)
+
+
+def tepi_terjauh(nodes):
+    """[x, y] tepi kanan-bawah terjauh dari semua frame; None bila tidak ada frame."""
     tepi = [(x + w, y + h) for x, y, w, h in filter(None, (bingkai(n.get("frame")) for n in nodes))]
     return [int(max(t[0] for t in tepi)), int(max(t[1] for t in tepi))] if tepi else None
 
@@ -418,20 +437,9 @@ def ekstrak(path, dst):
         raise Gagal(f"{path.name} tidak bisa diekstrak: {e}") from None
 
 
-def baca_plist(app):
-    try:
-        with open(Path(app) / "Info.plist", "rb") as f:
-            p = plistlib.load(f)
-    except PLIST_ERRORS as e:
-        raise Gagal(f"Info.plist tidak terbaca di {app}: {e}") from None
-    if not isinstance(p, dict):
-        raise Gagal(f"Info.plist di {app} bukan dictionary; bukan bundle app yang wajar")
-    return p
-
-
 def app_info(app, simulator=True):
     """package (bundle id), nama, versi dari Info.plist; build iPhone fisik ditolak untuk Simulator."""
-    p = baca_plist(app)
+    p = ios_audit.baca_plist(app)
     pkg = p.get("CFBundleIdentifier", "")
     if not isinstance(pkg, str) or not RE_NAMA_APP.fullmatch(pkg):
         raise Gagal(f"bundle id tidak wajar: {pkg!r}")
@@ -476,6 +484,8 @@ def cmd_setup(a):
         dev.simctl("install", dev.serial, str(app), timeout=TIMEOUT_INSTALL)
         dev.terminate(sesi.pkg)
         dev.launch(sesi.pkg)
+    except (Terputus, TimeoutGagal):  # Simulator ditutup/macet: pesan aslinya, kategori berjalan tetap dijeda
+        raise
     except Gagal as e:
         raise Gagal(f"{e}\nApp belum terpasang/terbuka di Simulator: perbaiki build (arsitektur Simulator, versi iOS "
                     "minimum), lalu ulangi setup. Jangan lanjut menguji sesi ini.") from None
@@ -606,138 +616,25 @@ def cmd_reset(_):
     print(f"OK Simulator direset: app ditutup, {'izin app dikembalikan' if perms else 'tidak ada izin yang dicabut'}")
 
 
-def cmd_cek(_):
+def cmd_cek(a):
     if not shutil.which("xcrun"):
         raise Gagal("xcrun tidak ditemukan: butuh macOS dengan Xcode (xcode-select --install)")
+    if a.pasang_axe:
+        pasang_axe()
+    tool = ui_tool()  # sebelum Simulator: AXe yang belum ada langsung disebut, tanpa perlu membuka Simulator dulu
     udid, nama, versi = pilih_simulator()
-    print(f"xcrun: {shutil.which('xcrun')}\nSimulator: {nama} iOS {versi} ({udid})\nUI: {ui_tool()}")
+    print(f"xcrun: {shutil.which('xcrun')}\nSimulator: {nama} iOS {versi} ({udid})\nUI: {tool}")
 
 
 # ---------- audit ----------
 
-def dict_atau_kosong(v):
-    """Nilai Info.plist yang seharusnya dict; tipe lain (plist rusak/aneh) dianggap kosong, bukan traceback."""
-    return v if isinstance(v, dict) else {}
-
-
-def daftar(v):
-    """Nilai plist yang seharusnya array; string tunggal dianggap satu item (bukan diurai per huruf)."""
-    if isinstance(v, str):
-        return [v]
-    return v if isinstance(v, list) else []
-
-
-def ats_issues(p):
-    ats = dict_atau_kosong(p.get("NSAppTransportSecurity"))
-    out = []
-    if ats.get("NSAllowsArbitraryLoads"):
-        out.append(audit.issue("medium", "App Transport Security dimatikan (NSAllowsArbitraryLoads=true)",
-                               "Info.plist: NSAppTransportSecurity > NSAllowsArbitraryLoads = true. App boleh memakai HTTP tanpa enkripsi.",
-                               "Hapus NSAllowsArbitraryLoads; bila perlu HTTP untuk domain tertentu, pakai NSExceptionDomains.",
-                               ["plutil -p App.app/Info.plist", "Cari NSAppTransportSecurity"]))
-    http = [d for d, v in dict_atau_kosong(ats.get("NSExceptionDomains")).items()
-            if dict_atau_kosong(v).get("NSExceptionAllowsInsecureHTTPLoads")]
-    if http:
-        out.append(audit.issue("low", "Domain dikecualikan dari HTTPS", ", ".join(sorted(http)),
-                               "Pastikan domain itu memang tidak bisa HTTPS; kecualikan seminimal mungkin.",
-                               ["plutil -p App.app/Info.plist", "Cari NSExceptionDomains"]))
-    return out
-
-
-def scheme_issues(p):
-    tipe = p.get("CFBundleURLTypes")
-    schemes = sorted({str(s) for t in (tipe if isinstance(tipe, list) else [])
-                      for s in daftar(dict_atau_kosong(t).get("CFBundleURLSchemes"))})
-    if not schemes:
-        return []
-    return [audit.issue("info", "URL scheme terdaftar (deep link bisa dipanggil app lain)", ", ".join(schemes),
-                        "Validasi semua parameter deep link dan jangan jalankan aksi sensitif tanpa konfirmasi user.",
-                        ["plutil -p App.app/Info.plist", "Cari CFBundleURLTypes"])]
-
-
-def entitlement_issues(app):
-    """get-task-allow (app bisa di-debug) dari embedded.mobileprovision: hanya ada di build iPhone fisik (.ipa)."""
-    prov = Path(app) / "embedded.mobileprovision"
-    try:
-        m = RE_PLIST_XML.search(prov.read_bytes()) if prov.is_file() else None
-    except OSError:  # tidak terbaca: dilewati seperti profil tanpa entitlement
-        return []
-    if not m:
-        return []
-    try:
-        ent = dict_atau_kosong(dict_atau_kosong(plistlib.loads(m.group(0))).get("Entitlements"))
-    except PLIST_ERRORS:
-        return []
-    if not ent.get("get-task-allow"):
-        return []
-    return [audit.issue("high", "App bisa di-debug (get-task-allow=true)",
-                        "embedded.mobileprovision: Entitlements > get-task-allow = true (profil development).",
-                        "Build rilis/TestFlight/App Store harus memakai profil distribusi (get-task-allow=false).",
-                        ["unzip App.ipa", "security cms -D -i Payload/App.app/embedded.mobileprovision | grep -A1 get-task-allow"])]
-
-
-def isi_app(app):
-    """(nama relatif, isi) file di .app yang perlu dicek secret (symlink dilewati: bisa menunjuk ke luar app);
-    (None, None) lalu berhenti bila total melebihi batas yang sama seperti APK."""
-    total = 0
-    for p in sorted(Path(app).rglob("*")):
-        try:
-            if p.is_symlink() or not p.is_file() or p.suffix.lower() in audit.SKIP_EXT:
-                continue
-            size = p.stat().st_size
-            if size > audit.MAX_ENTRY:
-                continue
-            if total + size > audit.MAX_TOTAL:  # dicek sebelum dibaca: file yang melewati batas tidak dimuat
-                yield None, None
-                return
-            data = p.read_bytes()
-        except OSError:  # izin/terhapus saat dipindai: dilewati (tidak dihitung ke batas), audit tetap jalan
-            continue
-        total += size
-        yield str(p.relative_to(app)), data
-
-
-def secret_app(app):
-    found, out = {}, []
-    for name, data in isi_app(app):
-        if name is None:
-            out.append(audit.issue("info", f"Cek secret berhenti di {audit.MAX_TOTAL_MB} MB isi app",
-                                   "Isi app lebih besar dari batas; file sisanya tidak dicek.",
-                                   "Cek manual file besar di app bila perlu.", ["du -sh App.app/*"]))
-            break
-        for s in audit.find_secrets(name, data):
-            found.setdefault((s["kind"], s.pop("raw")), s)
-    return audit.secret_issues(audit.limit_per_kind(found), WADAH) + out
-
-
-def static_issues(app):
-    p = baca_plist(app)
-    return ats_issues(p) + scheme_issues(p) + entitlement_issues(app) + secret_app(app)
-
-
-def storage_issues(sesi, dev):
-    """NSUserDefaults app (shared_preferences Flutter di iOS) di container Simulator: password/token tersimpan polos?"""
-    data = dev.simctl("get_app_container", dev.serial, sesi.pkg, "data", check=False).strip()
-    pref = Path(data) / "Library" / "Preferences" / f"{sesi.pkg}.plist" if data else None
-    if not pref or not pref.is_file():
-        return []
-    try:
-        prefs = plistlib.loads(pref.read_bytes())
-    except PLIST_ERRORS:
-        return []
-    if not isinstance(prefs, dict):  # plist rusak/diubah manual: bukan NSUserDefaults
-        return []
-    teks = "\n".join(f"{k}={v}" for k, v in prefs.items())  # nilai apa adanya (tanpa escape JSON) agar password cocok
-    return audit.storage_issues(teks, sesi.account().get("password", ""), True, PENYIMPANAN_IOS)
-
-
 def cmd_audit(a):
     if a.statis:
         with tempfile.TemporaryDirectory(prefix="apk-edge-ios-") as tmp:
-            print(json.dumps(static_issues(siapkan_app(a.statis, tmp)), indent=2, ensure_ascii=False))
+            print(json.dumps(ios_audit.static_issues(siapkan_app(a.statis, tmp)), indent=2, ensure_ascii=False))
         return
     sesi, dev = aktif()
-    audit.simpan_audit(sesi, static_issues(sesi.data["apk"]) + storage_issues(sesi, dev))
+    audit.simpan_audit(sesi, ios_audit.static_issues(sesi.data["apk"]) + ios_audit.storage_issues(sesi, dev))
 
 
 # ---------- CLI ----------
@@ -768,7 +665,10 @@ def build_parser():
     s = sub.add_parser("audit")
     s.add_argument("--statis", metavar="APP")
     s.set_defaults(fn=cmd_audit)
-    for name, fn in (("cek", cmd_cek), ("hapus-teks", cmd_hapus_teks), ("back", cmd_back), ("buka", cmd_buka),
+    s = sub.add_parser("cek")
+    s.add_argument("--pasang-axe", action="store_true", help="pasang AXe lewat Homebrew (hanya setelah user setuju)")
+    s.set_defaults(fn=cmd_cek)
+    for name, fn in (("hapus-teks", cmd_hapus_teks), ("back", cmd_back), ("buka", cmd_buka),
                      ("kill", cmd_kill), ("deny-permissions", cmd_deny), ("reset", cmd_reset)):
         sub.add_parser(name).set_defaults(fn=fn)
     s = sub.add_parser("crash")

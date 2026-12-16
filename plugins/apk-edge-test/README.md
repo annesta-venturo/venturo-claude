@@ -154,7 +154,7 @@ Skrip `scripts/ios.py` menjalankan alur yang sama di iOS Simulator. Instalasi, b
 
 1. macOS dengan Xcode dan Python 3.9+.
 2. Simulator menyala: `open -a Simulator` (pilih iPhone di menu File > Open Simulator). Cek: `xcrun simctl list devices booted`.
-3. AXe: `brew install cameroncooke/axe/axe`. Alternatif idb: `brew tap facebook/fb && brew install idb-companion`, lalu `pip3 install fb-idb`.
+3. AXe (tap, ketik, swipe, dan daftar elemen di Simulator): tidak perlu dipasang manual. Bila belum ada, Claude menawarkan memasangnya lewat Homebrew (`ios.py cek --pasang-axe`) setelah kamu setuju. Manual: `brew install cameroncooke/axe/axe`. Alternatif idb: `brew tap facebook/fb && brew install idb-companion`, lalu `pip3 install fb-idb`.
 4. Build app untuk Simulator (bukan `.ipa`). Flutter: `flutter build ios --simulator` menghasilkan `build/ios/iphonesimulator/Runner.app`. Untuk dikirim: `cd build/ios/iphonesimulator && zip -r Runner.zip Runner.app`.
 
 ### Jalankan

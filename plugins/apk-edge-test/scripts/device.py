@@ -174,7 +174,7 @@ def cek_pointer(folder, platform):
     nama = "iOS" if lama_platform == PLATFORM_IOS else "Android"
     try:
         berjalan = list(Sesi(lama).berjalan())
-    except (OSError, ValueError):  # progress.json sesi lain rusak: dianggap tidak berjalan
+    except (OSError, ValueError, AttributeError):  # progress.json sesi lain rusak/aneh: dianggap tidak berjalan
         berjalan = []
     if berjalan and not (os.environ.get("ANDROID_SERIAL") or os.environ.get("IOS_UDID")):
         raise Gagal(f"sesi {nama} {lama.name} masih berjalan (kategori {', '.join(berjalan)}). Selesaikan dulu "

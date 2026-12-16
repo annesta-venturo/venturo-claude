@@ -123,6 +123,12 @@ class SecurityAudit(unittest.TestCase):
         self.assertEqual(len(issues), 4)
         self.assertNotIn("Rahasia123", json.dumps(issues))
         self.assertEqual(sa.storage_issues(prefs, "Rahasia123", False), [])
+        sandi, token = sa.storage_issues(prefs, "Rahasia123", True)  # teks Android sama dengan sebelum ada iOS
+        self.assertIn("(flutter_secure_storage / Android Keystore)", sandi["recommendation"])
+        self.assertIn("bukan SharedPreferences biasa", token["recommendation"])
+        self.assertEqual(token["title"], "Token login tersimpan polos di shared_preferences")
+        token["steps"].append("x")
+        self.assertNotIn("x", sa.PENYIMPANAN_ANDROID["langkah"])  # konstanta modul tidak ikut berubah
 
     def test_log_hanya_pid_app(self):
         log = ("I/ActivityManager(  900): Start proc 4321:a.b/u0a12 for activity\n"

@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import common  # noqa: E402
 import device  # noqa: E402
 import ios  # noqa: E402
+import ios_audit  # noqa: E402
 import report  # noqa: E402
 
 BOOTED = json.dumps({"devices": {
@@ -43,6 +44,32 @@ class Simulator(unittest.TestCase):
                 mock.patch.dict(ios.os.environ, {"IOS_UDID": "LAIN"}, clear=True), \
                 self.assertRaisesRegex(common.Gagal, "IOS_UDID=LAIN tidak menyala"):
             ios.pilih_simulator()
+
+    def test_pasang_axe_lewat_brew(self):
+        ada = {"brew": "/opt/homebrew/bin/brew"}
+        with mock.patch.object(ios.shutil, "which", side_effect=lambda n: ada.get(n)), \
+                self.assertRaisesRegex(common.Gagal, "cek --pasang-axe"):
+            ios.ui_tool()  # belum ada AXe: pesan menyuruh tanya user lalu --pasang-axe
+        with mock.patch.object(ios.shutil, "which", return_value=None), self.assertRaisesRegex(common.Gagal, "brew.sh"):
+            ios.pasang_axe()  # tanpa Homebrew: petunjuk pasang Homebrew, tidak menjalankan apa pun
+
+        def pasang(cmd, **_):
+            ada["axe"] = "/opt/homebrew/bin/axe"
+            return b""
+        with mock.patch.object(ios.shutil, "which", side_effect=lambda n: ada.get(n)), \
+                mock.patch.object(ios, "run", side_effect=pasang) as run, redirect_stdout(io.StringIO()):
+            ios.pasang_axe()
+            self.assertEqual(run.call_args[0][0], ["/opt/homebrew/bin/brew", "install", ios.AXE_FORMULA])
+            ios.pasang_axe()  # sudah terpasang: tidak menjalankan brew lagi
+        run.assert_called_once()
+
+    def test_cek_tanpa_opsi_tidak_memasang(self):
+        with mock.patch.object(ios.shutil, "which", side_effect=lambda n: "/usr/bin/xcrun" if n == "xcrun" else None), \
+                mock.patch.object(ios, "pasang_axe") as pasang, mock.patch.object(ios, "pilih_simulator") as sim, \
+                self.assertRaises(common.Gagal):
+            ios.cli(["cek"])
+        pasang.assert_not_called()  # tanpa persetujuan user (--pasang-axe) tidak ada yang dipasang
+        sim.assert_not_called()  # AXe yang belum ada disebut sebelum cek Simulator
 
     def test_env_platform_lain_ditolak(self):
         with mock.patch.dict(common.os.environ, {"ANDROID_SERIAL": "R58"}, clear=True):
@@ -221,6 +248,22 @@ class AppIos(unittest.TestCase):
                 ios.ekstrak(zpath, dst)
             chmod.assert_not_called()  # entri '..' tidak mengubah izin file di luar folder ekstrak
 
+    def test_ui_timeout_dan_ukuran_nol(self):
+        with mock.patch.object(ios.shutil, "which", return_value="axe"), \
+                mock.patch.object(ios, "run", side_effect=common.TimeoutGagal("perintah terlalu lama (> 120 dtk)")), \
+                self.assertRaisesRegex(common.TimeoutGagal, "terlalu lama"):
+            ios.IosDevice("U1").ui("text", "Rahasia1")  # timeout tetap TimeoutGagal, bukan "tap field dulu"
+        kosong = [{"type": "Application", "frame": {"x": 0, "y": 0, "width": 0, "height": 0}}]
+        self.assertIsNone(ios.ukuran_layar(kosong))  # bukan [0, 0]: swipe/back minta layar lagi
+
+    def test_crash_sejak_clear_abaikan_baris_tanpa_waktu(self):
+        sesi = common.Sesi.__new__(common.Sesi)
+        sesi.data = {"package": "id.x", "crash_clear": "01-01 00:00:00.000"}
+        dev = mock.Mock(crash_lines=mock.Mock(return_value=["", "baris aneh", "01-02 08:00:00.000 iOS crash id.x: X (a.ips)"]))
+        self.assertEqual(sesi.crash_sejak_clear(dev), ["01-02 08:00:00.000 iOS crash id.x: X (a.ips)"])
+        sesi.data = {"package": "id.x"}  # Android tanpa penanda: semua baris logcat apa adanya
+        self.assertEqual(len(sesi.crash_sejak_clear(dev)), 3)
+
     def test_terputus_tidak_ditelan_check_false(self):
         with mock.patch.object(ios, "run", side_effect=common.Terputus("HP TERPUTUS dari adb")), \
                 self.assertRaises(common.Terputus) as ctx:
@@ -247,7 +290,7 @@ class AppIos(unittest.TestCase):
             app.mkdir()
             (app / "Info.plist").write_text("<?xml version='1.0'?><plist><dict><key>a</key>")
             with self.assertRaises(common.Gagal):
-                ios.baca_plist(app)
+                ios_audit.baca_plist(app)
 
 
 class AuditIos(unittest.TestCase):
@@ -255,23 +298,23 @@ class AuditIos(unittest.TestCase):
         p = {"NSAppTransportSecurity": {"NSAllowsArbitraryLoads": True,
                                         "NSExceptionDomains": {"api.contoh.id": {"NSExceptionAllowsInsecureHTTPLoads": True}}},
              "CFBundleURLTypes": [{"CFBundleURLSchemes": ["njsqc", "fb123"]}]}
-        self.assertEqual([i["severity"] for i in ios.ats_issues(p)], ["medium", "low"])
-        self.assertIn("fb123, njsqc", ios.scheme_issues(p)[0]["evidence"])
-        self.assertEqual(ios.ats_issues({}) + ios.scheme_issues({}), [])
+        self.assertEqual([i["severity"] for i in ios_audit.ats_issues(p)], ["medium", "low"])
+        self.assertIn("fb123, njsqc", ios_audit.scheme_issues(p)[0]["evidence"])
+        self.assertEqual(ios_audit.ats_issues({}) + ios_audit.scheme_issues({}), [])
 
     def test_info_plist_tipe_aneh_tidak_traceback(self):
         aneh = {"NSAppTransportSecurity": True, "CFBundleURLTypes": ["myscheme", {"CFBundleURLSchemes": ["ok"]},
                                                                          {"CFBundleURLSchemes": "myapp"}]}
-        self.assertEqual(ios.ats_issues(aneh), [])
-        self.assertEqual(ios.scheme_issues(aneh)[0]["evidence"], "myapp, ok")  # string tunggal = satu scheme
+        self.assertEqual(ios_audit.ats_issues(aneh), [])
+        self.assertEqual(ios_audit.scheme_issues(aneh)[0]["evidence"], "myapp, ok")  # string tunggal = satu scheme
         with tempfile.TemporaryDirectory() as tmp:
             app = Path(tmp) / "X.app"
             app.mkdir()
             (app / "Info.plist").write_bytes(plistlib.dumps(["bukan", "dict"]))
             with self.assertRaisesRegex(common.Gagal, "bukan dictionary"):
-                ios.baca_plist(app)
+                ios_audit.baca_plist(app)
             (app / "embedded.mobileprovision").write_bytes(b"x" + plistlib.dumps({"Entitlements": ["aneh"]}) + b"y")
-            self.assertEqual(ios.entitlement_issues(app), [])
+            self.assertEqual(ios_audit.entitlement_issues(app), [])
 
     def test_kill_gagal_tidak_dicatat_berhasil(self):
         sesi = mock.Mock(pkg="id.x")
@@ -291,7 +334,7 @@ class AuditIos(unittest.TestCase):
             pref.parent.mkdir(parents=True)
             pref.write_bytes(plistlib.dumps(["bukan", "dict"]))
             dev = mock.Mock(serial="U1", simctl=mock.Mock(return_value=tmp))
-            self.assertEqual(ios.storage_issues(mock.Mock(pkg="id.x"), dev), [])
+            self.assertEqual(ios_audit.storage_issues(mock.Mock(pkg="id.x"), dev), [])
 
     def test_app_disimpan_di_folder_sesi_dan_gagal_tidak_merusak(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -364,7 +407,7 @@ class AuditIos(unittest.TestCase):
             ent = plistlib.dumps({"Entitlements": {"get-task-allow": True}})
             (app / "embedded.mobileprovision").write_bytes(b"\x30\x82CMS" + ent + b"\x00sig")
             (app / "config.json").write_text('{"aws": "AKIAABCDEFGHIJKLMNOP"}')
-            issues = ios.entitlement_issues(app) + ios.secret_app(app)
+            issues = ios_audit.entitlement_issues(app) + ios_audit.secret_app(app)
         self.assertEqual(issues[0]["severity"], "high")
         self.assertTrue(any("di dalam app iOS" in i["title"] for i in issues[1:]))
 
@@ -373,9 +416,9 @@ class AuditIos(unittest.TestCase):
             app = buat_app(tmp)
             (app / "config.json").write_text('{"aws": "AKIAABCDEFGHIJKLMNOP"}')
             with mock.patch.object(Path, "read_bytes", side_effect=PermissionError("ditolak")):
-                self.assertEqual(list(ios.isi_app(app)), [])  # bukan traceback
+                self.assertEqual(list(ios_audit.isi_app(app)), [])  # bukan traceback
                 (app / "embedded.mobileprovision").write_text("x")
-                self.assertEqual(ios.entitlement_issues(app), [])
+                self.assertEqual(ios_audit.entitlement_issues(app), [])
 
     def test_aksi_tidak_didukung_dan_ketik(self):
         a = ios.build_parser().parse_args(["network", "off"])
