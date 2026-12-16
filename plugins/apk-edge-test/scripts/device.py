@@ -5,7 +5,7 @@ Pemakaian (dari folder kerja user; laporan ke ./hasil/, data kerja ke ~/.apk-edg
   device.py setup <apk> --lingkungan staging|production [--izin-destruktif] [--timpa-app-terpasang]
                    [--akun f.json] [--hapus-versi-lama] [--uji-ulang]
                                         --uji-ulang: sesi hanya menguji ulang temuan sesi sebelumnya (build perbaikan)
-  device.py layar [nama]                screenshot + daftar elemen UI
+  device.py layar [nama]                screenshot + daftar elemen UI (layar kamera: screenshot saja, maks ±10 detik)
   device.py tap <x> <y> | tap <n>       tap koordinat / elemen nomor n dari `layar` (tanpa '#')
   device.py tap-rekam <n> | <x> <y> [--detik 4] [--nama x]
                                         tap lalu screenshot beruntun: tangkap dialog/toast yang hilang dalam 1-2 detik
@@ -13,7 +13,7 @@ Pemakaian (dari folder kerja user; laporan ke ./hasil/, data kerja ke ~/.apk-edg
                                         emoji/non-ASCII/'%s' lewat ADB Keyboard (keyboard HP dikembalikan sesudahnya)
   device.py pasang-keyboard <ADBKeyboard.apk>   pasang ADB Keyboard (github.com/senzhk/ADBKeyBoard) untuk ketik non-ASCII
   device.py hapus-teks | back | buka
-  device.py reset                       akhir sesi: setelan HP dan izin app dikembalikan seperti sebelum setup
+  device.py reset                       akhir sesi: setelan HP dan izin app dikembalikan seperti sebelum setup, app ditutup
   device.py swipe up|down|left|right | swipe <x1> <y1> <x2> <y2>
   device.py crash [--clear]             baris crash/ANR/error Flutter sejak clear terakhir (crash baru juga
                                         otomatis dicek setelah tiap aksi: CRASH TERDETEKSI)
@@ -33,9 +33,9 @@ from pathlib import Path
 
 from akun import samar
 import regresi
-from common import (CRASH_FILE, CRASH_MAKS_BARIS, HASIL_DIR, PNG_MAGIC, SESI_DIR, Device, Gagal, Sesi, aapt_path, has_control,
-                    hp_asli_path, main, now_wib, parse_badging, pick_device, pointer_path, run, samarkan_rahasia, slug,
-                    to_int, untypeable)
+from common import (CRASH_FILE, CRASH_MAKS_BARIS, HASIL_DIR, PNG_MAGIC, SESI_DIR, Device, Gagal, Sesi, Terputus, aapt_path,
+                    has_control, hp_asli_path, main, now_wib, parse_badging, pick_device, pointer_path, run,
+                    samarkan_rahasia, slug, to_int, untypeable)
 
 LAUNCH_WAIT = 5  # detik tunggu app selesai membuka layar pertama
 CLEAR_KEYS = 500  # jumlah DEL pengosong field di Android < 13 (tanpa `input keycombination`)
@@ -62,6 +62,10 @@ IME_TANPA_FOKUS = "IME_TANPA_FOKUS"  # ADB Keyboard sudah jadi keyboard aktif ta
 DIRECTIONS = ("up", "down", "left", "right")
 RE_INSTALL_FAIL = re.compile(r"Failure \[[^\]]+\]|INSTALL_[A-Z_]+")
 NEED_UNINSTALL = ("INSTALL_FAILED_UPDATE_INCOMPATIBLE", "INSTALL_FAILED_VERSION_DOWNGRADE")
+DUMP_HP = "/sdcard/window_dump.xml"
+DUMP_TIMEOUT = 8  # detik; uiautomator menunggu UI diam, layar kamera/animasi terus bergerak (bisa ±45 detik)
+TANPA_ELEMEN = ("(daftar elemen tidak tersedia: layar terus bergerak, mis. preview kamera/scan QR. "
+                "Pakai screenshot + koordinat `tap x y`)")
 
 
 # ---------- setup ----------
@@ -268,22 +272,36 @@ def simpan_ukuran_layar(sesi, png):
     sesi.save()
 
 
+def dump_ui(dev):
+    """XML hierarchy UI; None bila uiautomator lewat DUMP_TIMEOUT (proses di HP dihentikan agar `layar` berikutnya
+    tidak bertabrakan). HP terputus tetap GAGAL."""
+    try:
+        out = dev.shell(f"uiautomator dump {DUMP_HP}", timeout=DUMP_TIMEOUT, check=False)
+    except Terputus:
+        raise
+    except Gagal:  # check=False: hanya timeout
+        dev.shell(f"pkill -f uiautomator; rm -f {DUMP_HP}", check=False)
+        return None
+    if "dumped" not in out:
+        return ""
+    try:
+        return dev.run("exec-out", "cat", DUMP_HP).decode("utf-8", "replace")
+    finally:
+        dev.shell(f"rm -f {DUMP_HP}", check=False)
+
+
 def cmd_layar(a):
     sesi = Sesi.aktif()
     dev = sesi.device()
     name = a.nama or f"{now_wib():%H%M%S}"
     path = sesi.shot_path(slug(name))
     simpan_ukuran_layar(sesi, dev.screenshot(path))
-    xml_text = ""
-    if dev.shell("uiautomator dump /sdcard/window_dump.xml", check=False).find("dumped") >= 0:
-        try:
-            xml_text = dev.run("exec-out", "cat", "/sdcard/window_dump.xml").decode("utf-8", "replace")
-        finally:
-            dev.shell("rm -f /sdcard/window_dump.xml", check=False)
-    elements = parse_hierarchy(xml_text) if xml_text.strip() else []
+    xml_text = dump_ui(dev)
+    elements = parse_hierarchy(xml_text) if xml_text and xml_text.strip() else []
     (sesi.dir / "ui-terakhir.json").write_text(json.dumps(elements, ensure_ascii=False), "utf-8")
-    sesi.log(f"layar {path.name}")
-    print(f"Screenshot: {path}\n{sesi.alive_note(dev)}\n{sesi.mask(summary(elements))}")
+    sesi.log(f"layar {path.name}" + (" (tanpa daftar elemen: dump lewat batas waktu)" if xml_text is None else ""))
+    daftar = TANPA_ELEMEN if xml_text is None else summary(elements)
+    print(f"Screenshot: {path}\n{sesi.alive_note(dev)}\n{sesi.mask(daftar)}")
 
 
 # ---------- aksi ----------
@@ -530,7 +548,8 @@ def cmd_buka(_):
 
 def cmd_reset(_):
     """Akhir sesi: izin yang dicabut `deny-permissions` diberikan lagi, setelan HP kembali seperti sebelum
-    sesi pertama di HP ini. Izin yang diberikan otomatis saat install (-g) tidak dicabut."""
+    sesi pertama di HP ini, app yang diuji ditutup (force-stop, tidak di-uninstall). Izin yang diberikan
+    otomatis saat install (-g) tidak dicabut."""
     sesi = Sesi.aktif()
     dev = sesi.device()
     dev.shell("true")  # adb putus = GAGAL di sini, sebelum daftar izin/setelan asli dibuang
@@ -544,8 +563,9 @@ def cmd_reset(_):
         if path.exists():
             print("Peringatan: snapshot setelan asli HP rusak; hanya rotasi/WiFi/data/mode pesawat yang dinormalkan.")
     path.unlink(missing_ok=True)
-    sesi.log("reset HP (setelan awal dikembalikan)")
-    print(f"OK HP direset: setelan sebelum sesi dikembalikan, {perms} izin app diberikan lagi")
+    dev.shell(f"am force-stop {shlex.quote(sesi.pkg)}", check=False)  # kamera/flash app tidak menyala terus; tidak di-uninstall
+    sesi.log("reset HP (setelan awal dikembalikan, app ditutup)")
+    print(f"OK HP direset: setelan sebelum sesi dikembalikan, {perms} izin app diberikan lagi, app {sesi.pkg} ditutup")
 
 
 def cmd_crash(a):

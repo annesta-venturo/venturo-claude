@@ -471,5 +471,50 @@ class KetikNonAscii(unittest.TestCase):
                                                             "default_input_method": "com.x/.Ime"})
 
 
+class LayarDanReset(unittest.TestCase):
+    def test_dump_ui_dihentikan_setelah_batas_waktu(self):
+        dev = mock.Mock()
+        dev.shell.side_effect = [common.Gagal("perintah terlalu lama"), ""]
+        self.assertIsNone(device.dump_ui(dev))
+        self.assertEqual(dev.shell.call_args_list[0][1]["timeout"], device.DUMP_TIMEOUT)
+        self.assertIn("pkill -f uiautomator", dev.shell.call_args_list[1][0][0])  # tidak bertabrakan dengan dump berikutnya
+
+    def test_dump_ui_layar_biasa_dan_hp_terputus(self):
+        dev = mock.Mock()
+        dev.shell.return_value = "UI hierchary dumped to: /sdcard/window_dump.xml"
+        dev.run.return_value = b"<hierarchy/>"
+        self.assertEqual(device.dump_ui(dev), "<hierarchy/>")
+        dev.shell.side_effect = common.Terputus("HP TERPUTUS")
+        with self.assertRaises(common.Terputus):
+            device.dump_ui(dev)
+
+    def test_layar_kamera_tanpa_daftar_elemen(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sesi = mock.Mock(dir=Path(tmp))
+            sesi.shot_path.return_value = Path(tmp) / "x.png"
+            sesi.mask.side_effect = lambda t: t
+            out = io.StringIO()
+            with mock.patch.object(device.Sesi, "aktif", return_value=sesi), \
+                    mock.patch.object(device, "simpan_ukuran_layar"), \
+                    mock.patch.object(device, "dump_ui", return_value=None), redirect_stdout(out):
+                device.cmd_layar(mock.Mock(nama="scan"))
+            self.assertIn("daftar elemen tidak tersedia", out.getvalue())
+            self.assertEqual(json.loads((Path(tmp) / "ui-terakhir.json").read_text()), [])
+
+    def test_reset_menutup_app_tanpa_uninstall(self):
+        sesi = mock.Mock(pkg="com.njs.qc")
+        dev = sesi.device.return_value
+        sesi.grant_back.return_value = 0
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(device.Sesi, "aktif", return_value=sesi), \
+                mock.patch.object(device, "hp_asli_path", return_value=Path(tmp) / "hp.json"), \
+                redirect_stdout(io.StringIO()) as out:
+            device.cmd_reset(None)
+        cmds = " | ".join(c[0][0] for c in dev.shell.call_args_list)
+        self.assertIn("am force-stop com.njs.qc", cmds)
+        self.assertNotIn("uninstall", cmds)
+        dev.run.assert_not_called()
+        self.assertIn("app com.njs.qc ditutup", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

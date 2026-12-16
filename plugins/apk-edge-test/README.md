@@ -72,7 +72,7 @@ python3 scripts/akun.py --paket to.njs.njs_qc --hapus
 
 ### 4. Tunggu dan biarkan HP
 
-Claude menjalankan kategori satu per satu (maks 15 menit per kategori, total ±1-2 jam untuk 7 kategori), lalu audit keamanan dan laporan. Selama tes, jangan pakai HP dan jangan cabut kabel: Claude menyalakan/mematikan mode pesawat, memutar layar, dan mencabut izin app. Setelah selesai, setelan HP (rotasi, WiFi/data, mode pesawat, layar tetap menyala, dialog crash) dikembalikan seperti sebelum tes (snapshot diambil saat `setup`; bila sesi sebelumnya belum di-`reset`, snapshot lama itu yang dipakai dan `setup` mencetak tanggalnya), dan izin yang dicabut saat uji diberikan lagi (juga di awal tiap kategori). Pakai kabel USB: lewat adb WiFi, uji putus jaringan ditolak karena mode pesawat akan memutus adb.
+Claude menjalankan kategori satu per satu (maks 15 menit per kategori, total ±1-2 jam untuk 7 kategori), lalu audit keamanan dan laporan. Selama tes, jangan pakai HP dan jangan cabut kabel: Claude menyalakan/mematikan mode pesawat, memutar layar, dan mencabut izin app. Setelah selesai, setelan HP (rotasi, WiFi/data, mode pesawat, layar tetap menyala, dialog crash) dikembalikan seperti sebelum tes (snapshot diambil saat `setup`; bila sesi sebelumnya belum di-`reset`, snapshot lama itu yang dipakai dan `setup` mencetak tanggalnya), dan izin yang dicabut saat uji diberikan lagi (juga di awal tiap kategori). App yang diuji ditutup saat reset (tidak di-uninstall). Pakai kabel USB: lewat adb WiFi, uji putus jaringan ditolak karena mode pesawat akan memutus adb.
 
 Di akhir, Claude memberi path PDF di `./hasil/`, jumlah temuan per tingkat, dan 3 temuan terpenting.
 

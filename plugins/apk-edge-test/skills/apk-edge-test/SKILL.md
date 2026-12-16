@@ -45,7 +45,7 @@ Skrip: `${CLAUDE_PLUGIN_ROOT}/scripts/` (dev checkout: dua tingkat di atas file 
    8. Muncul `BATAS WAKTU` atau ±40 aksi → tutup: `S/record.py selesai <kategori> "<ringkasan 1-3 kalimat>"` (HP direset).
 3. **Audit keamanan.** Setelah kategori selesai (app masih terpasang, sudah login bila ada akun): `S/security_audit.py` → `audit.json`.
 4. **Laporan.** Dulu `S/record.py kesimpulan "<1-2 kalimat terpenting, mis. masalah tinggi dari audit>" --alasan "<kenapa case tidak bisa diuji, mis. butuh QR fisik>" [--catatan "<catatan kaki, mis. kategori yang berhenti lebih awal>"]`: kalimat pembuka laporan menjadi "X dari N test case bermasalah, dan Y lagi tidak bisa diuji karena <alasan>. <kesimpulan>". Lalu `S/report.py` → `./hasil/Laporan-Pengujian-<App>-v<versi>-<Staging|Production>-<tanggal>.pdf` + `.html`. Beri user path PDF, jumlah temuan per tingkat, dan 3 temuan terpenting.
-5. **Akhir.** `S/device.py reset` (setelan HP kembali seperti sebelum sesi pertama di HP ini; izin yang dicabut `deny-permissions` diberikan lagi). Juga wajib saat user menghentikan sesi. Jangan uninstall app tanpa izin user.
+5. **Akhir.** `S/device.py reset` (setelan HP kembali seperti sebelum sesi pertama di HP ini; izin yang dicabut `deny-permissions` diberikan lagi; app ditutup agar kamera/flash tidak menyala terus). Juga wajib saat user menghentikan sesi. Jangan uninstall app tanpa izin user.
 
 ## Uji ulang (build perbaikan)
 
@@ -73,13 +73,13 @@ Input `.app`/`.zip` berisi `.app` = app iOS. Hanya iOS Simulator di macOS + Xcod
 
 | Perintah | Fungsi |
 |---|---|
-| `device.py layar [nama]` | screenshot + daftar elemen `#n Class text=.. (x,y) clickable` |
+| `device.py layar [nama]` | screenshot + daftar elemen `#n Class text=.. (x,y) clickable`. Di layar kamera/scan QR daftar elemen tidak tersedia (dump dihentikan setelah 8 detik): baca screenshot, pakai `tap x y` |
 | `device.py tap n` / `tap x y` | tap elemen nomor n dari `layar` terakhir (tulis `tap 3`, bukan `tap #3`: `#` tanpa kutip dibaca shell sebagai komentar) / koordinat |
 | `device.py tap-rekam n` / `tap-rekam x y [--detik 4] [--nama login-300]` | tap lalu screenshot beruntun tanpa daftar elemen; hanya frame yang berubah disimpan ke `shots/`. Pakai bila aksi memunculkan dialog/toast/snackbar yang hilang sendiri dalam 1-2 detik (mis. error login, info offline); `layar` (3-4 detik) sering melewatkannya. Jadikan bukti: `record.py temuan ... --shot <path frame>` |
 | `device.py ketik "<teks>"` / `ketik --akun email\|password` | ketik ke field fokus (tap field dulu). Teks diawali `-`: `ketik -- "-12"` |
 | `device.py pasang-keyboard <ADBKeyboard.apk>` | pasang ADB Keyboard untuk `ketik` non-ASCII (hanya setelah user setuju) |
 | `device.py hapus-teks`, `back`, `buka` | kosongkan field (Android < 13: maks 500 karakter), tombol back, buka app |
-| `device.py reset` | akhir sesi: setelan HP asli + izin yang dicabut dikembalikan |
+| `device.py reset` | akhir sesi: setelan HP asli + izin yang dicabut dikembalikan, app ditutup (tidak di-uninstall) |
 | `device.py swipe up\|down\|left\|right` | swipe terskala ukuran screenshot `layar` terakhir (`up` = scroll ke bawah). Setelah `rotate` atau `record.py mulai`, jalankan `layar` dulu |
 | `device.py crash [--clear]` | semua crash/ANR/error Flutter di logcat (termasuk overflow layout yang tidak memicu peringatan otomatis) |
 | `destruct.py network off\|on` | putus/sambung jaringan (mode pesawat, dicek benar-benar offline; ditolak di adb WiFi). Selalu `on` lagi. `GAGAL` → case `blocked` |
