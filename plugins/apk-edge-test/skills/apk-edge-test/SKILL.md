@@ -78,7 +78,7 @@ Input `.app`/`.zip` berisi `.app` = app iOS. Hanya iOS Simulator di macOS + Xcod
 | `device.py tap-rekam n` / `tap-rekam x y [--detik 4] [--nama login-300]` | tap lalu screenshot beruntun tanpa daftar elemen; hanya frame yang berubah disimpan ke `shots/`. Pakai bila aksi memunculkan dialog/toast/snackbar yang hilang sendiri dalam 1-2 detik (mis. error login, info offline); `layar` (3-4 detik) sering melewatkannya. Jadikan bukti: `record.py temuan ... --shot <path frame>` |
 | `device.py ketik "<teks>"` / `ketik --akun email\|password` | ketik ke field fokus (tap field dulu). Teks diawali `-`: `ketik -- "-12"` |
 | `device.py pasang-keyboard <ADBKeyboard.apk>` | pasang ADB Keyboard untuk `ketik` non-ASCII (hanya setelah user setuju) |
-| `device.py hapus-teks`, `back`, `buka` | kosongkan field (Android < 13: maks 500 karakter), tombol back, buka app |
+| `device.py hapus-teks`, `back`, `buka` | kosongkan field fokus lalu cek isinya lewat dump UI (`GAGAL` = field masih berisi, isi lama ikut terkirim: case `blocked`; Android < 13: maks 500 karakter), tombol back, buka app |
 | `device.py reset` | akhir sesi: setelan HP asli + izin yang dicabut dikembalikan, app ditutup (tidak di-uninstall) |
 | `device.py swipe up\|down\|left\|right` | swipe terskala ukuran screenshot `layar` terakhir (`up` = scroll ke bawah). Setelah `rotate` atau `record.py mulai`, jalankan `layar` dulu |
 | `device.py crash [--clear]` | semua crash/ANR/error Flutter di logcat (termasuk overflow layout yang tidak memicu peringatan otomatis) |

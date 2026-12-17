@@ -52,6 +52,33 @@ class DeviceParsing(unittest.TestCase):
         self.assertIn("-ge 33 ]; then input keycombination 113 29; input keyevent 67; else", cmd)
         self.assertEqual(cmd.split("input keyevent 123 ")[1].split(";")[0].split(), ["67"] * device.CLEAR_KEYS)
 
+    def test_hapus_teks_cek_field_kosong(self):
+        def ui(teks, hint=""):
+            return (f'<hierarchy><node class="android.widget.EditText" focused="true" text="{teks}" hint="{hint}" '
+                    'bounds="[0,0][10,10]"/></hierarchy>')
+        sesi = mock.Mock()
+        dev = sesi.device.return_value
+        dev.shell.return_value = ""
+        with mock.patch.object(device, "sesi_android", return_value=sesi), \
+                mock.patch.object(device, "dump_ui", side_effect=[ui("a" * 299), ui("")]), \
+                redirect_stdout(io.StringIO()) as out:
+            device.cmd_hapus_teks(None)  # Ctrl+A di Flutter Android 15 hanya menghapus 1 karakter
+        self.assertEqual(dev.shell.call_args_list[1][0][0].split()[3:], ["67"] * 299)  # DEL sepanjang sisa teks
+        self.assertIn("field kosong", out.getvalue())
+        with mock.patch.object(device, "sesi_android", return_value=sesi), \
+                mock.patch.object(device, "dump_ui", return_value=ui("Cari", hint="Cari")), \
+                redirect_stdout(io.StringIO()) as out:
+            device.cmd_hapus_teks(None)  # hanya hint: kosong
+        self.assertIn("field kosong", out.getvalue())
+        with mock.patch.object(device, "sesi_android", return_value=sesi), \
+                mock.patch.object(device, "dump_ui", return_value=ui("rahasia")), \
+                self.assertRaisesRegex(common.Gagal, "masih berisi 7 karakter"):
+            device.cmd_hapus_teks(None)  # tetap berisi: GAGAL, bukan OK
+        with mock.patch.object(device, "sesi_android", return_value=sesi), \
+                mock.patch.object(device, "dump_ui", return_value=None), redirect_stdout(io.StringIO()) as out:
+            device.cmd_hapus_teks(None)  # layar bergerak: tidak bisa dicek, dikatakan terus terang
+        self.assertIn("tidak bisa dicek", out.getvalue())
+
     def test_ketik_teks_diawali_strip(self):
         self.assertEqual(device.build_parser().parse_args(["ketik", "--", "-x"]).teks, "-x")
 

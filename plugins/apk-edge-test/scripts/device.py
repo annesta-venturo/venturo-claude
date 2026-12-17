@@ -40,6 +40,7 @@ from common import (CRASH_FILE, CRASH_MAKS_BARIS, HASIL_DIR, PLATFORM_ANDROID, P
 
 LAUNCH_WAIT = 5  # detik tunggu app selesai membuka layar pertama
 CLEAR_KEYS = 500  # jumlah DEL pengosong field di Android < 13 (tanpa `input keycombination`)
+HAPUS_ULANG = 2  # putaran DEL sepanjang sisa teks bila Ctrl+A tidak memilih semua (field Flutter di Android 15)
 SDK_KEYCOMBINATION = 33  # Android 13: `input keycombination` (Ctrl+A) tersedia
 PNG_SIZE = slice(16, 24)  # lebar, tinggi di header IHDR PNG
 SWIPE_MS = 300
@@ -524,8 +525,41 @@ def hapus_teks_cmd():
             f"else input keyevent {KEY_MOVE_END} {dels}; fi")
 
 
+def teks_fokus(dev):
+    """Isi field teks yang fokus menurut dump UI ('' bila kosong atau hanya hint); None bila tidak bisa dicek (dump
+    lewat batas waktu/gagal, atau tidak ada field fokus)."""
+    xml_text = dump_ui(dev)
+    if not xml_text:
+        return None
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return None
+    for n in root.iter("node"):
+        if n.get("focused") == "true" and "EditText" in n.get("class", ""):
+            teks = n.get("text", "")
+            return "" if teks == n.get("hint") else teks
+    return None
+
+
 def cmd_hapus_teks(_):
-    act(sesi_android(), "hapus-teks", hapus_teks_cmd())
+    """Ctrl+A + DEL (hapus_teks_cmd), lalu isi field fokus dicek lewat dump UI: masih berisi = DEL sepanjang sisa teks
+    dari akhir field, sampai HAPUS_ULANG kali. Tetap berisi = GAGAL, bukan OK."""
+    sesi = sesi_android()
+    dev = sesi.device()
+    dev.shell(hapus_teks_cmd())
+    sisa = teks_fokus(dev)
+    for _ in range(HAPUS_ULANG):
+        if not sisa:
+            break
+        dev.shell(f"input keyevent {KEY_MOVE_END} " + " ".join([str(KEY_DEL)] * len(sisa)))
+        sisa = teks_fokus(dev)
+    if sisa:  # panjang saja: isi field bisa password
+        raise Gagal(f"hapus-teks: field masih berisi {len(sisa)} karakter setelah dihapus berulang; isi lama akan ikut "
+                    "terkirim. Catat case ini blocked")
+    catatan = ": field kosong" if sisa == "" else " (isi field tidak bisa dicek: dump UI tidak tersedia atau tidak ada field fokus)"
+    sesi.log("hapus-teks" + catatan)
+    print(f"OK hapus-teks{catatan} | {sesi.alive_note(dev)}")
 
 
 def swipe_coords(direction, w, h):
