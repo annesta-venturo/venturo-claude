@@ -12,16 +12,17 @@ import re
 import shlex
 import struct
 
-from common import (NETWORK_SETTINGS, PLATFORM_ANDROID, PNG_SIZE, Gagal, jadi_platform, main, radios_off, sesi_android,
-                    to_int)
+from common import (NETWORK_SETTINGS, PLATFORM_ANDROID, PNG_MAGIC, PNG_SIZE, Gagal, jadi_platform, main, radios_off,
+                    sesi_android, to_int)
 
 MONKEY_THROTTLE_MS = 150
 MONKEY_TIMEOUT = 600  # detik
 OUTPUT_TAIL = 300  # karakter terakhir output yang ditampilkan saat gagal
 NETWORK_SETTLE = 3  # detik tunggu radio berubah sebelum dicek
 ONLINE_TUNGGU = 20  # detik maks menunggu internet tersambung lagi setelah `network on` (ping 8.8.8.8 tiap detik)
-ONLINE_CMD = (f"for i in $(seq {ONLINE_TUNGGU}); do ping -c 1 -W 1 8.8.8.8 >/dev/null 2>&1 && echo ONLINE && break; "
-              "sleep 1; done")
+ONLINE_CMD = (f"i=0; while [ $i -lt {ONLINE_TUNGGU} ]; do ping -c 1 -W 1 8.8.8.8 >/dev/null 2>&1 && echo ONLINE && "
+              "break; sleep 1; i=$((i+1)); done")
+ONLINE_TIMEOUT = ONLINE_TUNGGU * 2 + 10  # ping -W 1 + sleep 1 per putaran, ditambah overhead adb
 ROTATE_SETTLE = 2  # detik tunggu app menggambar ulang sesudah rotasi sebelum orientasi dicek
 NETWORK_ON = "cmd connectivity airplane-mode disable; svc wifi enable; svc data enable"
 # Android < 11 tidak punya `cmd connectivity airplane-mode`: WiFi + data selalu ikut dimatikan
@@ -66,7 +67,7 @@ def network_on(dev):
     values = dev.network_values()
     if len(values) != len(NETWORK_SETTINGS) or radios_off(values):  # output tak terbaca = belum terbukti nyala
         raise Gagal("jaringan belum menyala lagi; jalankan `device.py reset` atau nyalakan manual di HP")
-    if "ONLINE" not in dev.shell(ONLINE_CMD, timeout=ONLINE_TUNGGU + NETWORK_SETTLE * 2, check=False).split():
+    if "ONLINE" not in dev.shell(ONLINE_CMD, timeout=ONLINE_TIMEOUT, check=False).split():
         return (f"radio sudah nyala, tapi internet BELUM tersambung setelah {ONLINE_TUNGGU} detik "
                 "(ping 8.8.8.8 gagal): hasil Coba Lagi sekarang belum bisa dinilai, cek WiFi/data HP")
     return "jaringan disambungkan lagi (radio nyala dan internet sudah tersambung)"
@@ -129,7 +130,10 @@ def rotate(sesi, dev, a):
     sesi.data.pop("layar_wh", None)  # swipe menunggu `device.py layar` membaca ukuran layar baru
     sesi.save()
     dev.wait(ROTATE_SETTLE)
-    w, h = struct.unpack(">II", dev.run("exec-out", "screencap", "-p")[PNG_SIZE])
+    png = dev.run("exec-out", "screencap", "-p", check=False)
+    if not png.startswith(PNG_MAGIC) or len(png) < PNG_SIZE.stop:  # screencap gagal: orientasi tidak bisa dicek
+        return f"layar diminta {a.arg} (orientasi app tidak bisa dicek: screenshot gagal); jalankan `device.py layar`"
+    w, h = struct.unpack(">II", png[PNG_SIZE])
     if (w > h) != (a.arg == "landscape"):  # app mengunci orientasi: layar tidak ikut berputar
         return (f"HP diminta {a.arg}, tapi app tetap {'landscape' if w > h else 'portrait'} (orientasi dikunci app, "
                 "bukan bug); jalankan `device.py layar` sebelum swipe")

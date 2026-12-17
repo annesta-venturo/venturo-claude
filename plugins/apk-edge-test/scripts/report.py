@@ -46,7 +46,8 @@ PNG_HEAD_B64 = 44  # 44 karakter base64 = 33 byte: cukup untuk header IHDR (leba
 PNG_SIZE = slice(16, 24)  # offset lebar+tinggi (big-endian uint32) di header PNG
 ISO_DATE_LEN = len("YYYY-MM-DD")
 THUMB_LEBAR = 144  # px: 2x lebar tampil .tshot (72px), tetap tajam di PDF; ±20 KB per case, bukan screenshot utuh
-THUMB_TIMEOUT = 300  # detik untuk semua thumbnail satu laporan
+THUMB_TIMEOUT = 300  # detik per panggilan PowerShell (satu kelompok) atau per file sips
+THUMB_PER_PANGGILAN = 50  # path per panggilan PowerShell: env Windows dibatasi ±32 KB
 THUMB_DIR = "thumb"  # di dalam shots/ sesi: lolos cek img_data
 # Windows: perkecil lewat .NET System.Drawing (tanpa dependensi); daftar file lewat env agar path berspasi aman
 PS_THUMB = r"""Add-Type -AssemblyName System.Drawing
@@ -119,29 +120,40 @@ def img_data(path, shots_dir):
 def buat_thumbnail(paths, thumb_dir):
     """Perkecil screenshot case ke thumb_dir (lebar THUMB_LEBAR): sips di macOS, System.Drawing di Windows. Tool tidak
     ada/gagal: dilewati, case memakai screenshot utuh. Thumbnail yang sudah ada tidak dibuat ulang."""
-    todo = [str(p) for p in paths if not (thumb_dir / p.name).is_file()]
+    todo = list(dict.fromkeys(str(p) for p in paths if not thumbnail_segar(p, thumb_dir / p.name)))
     if not todo:
         return
-    thumb_dir.mkdir(exist_ok=True)
     try:
+        thumb_dir.mkdir(exist_ok=True)
         if shutil.which("sips"):
             for p in todo:
                 subprocess.run(["sips", "--resampleWidth", str(THUMB_LEBAR), p, "--out", str(thumb_dir / Path(p).name)],
                                capture_output=True, timeout=THUMB_TIMEOUT)
         elif shutil.which("powershell"):
-            env = {**os.environ, "APK_THUMB_LEBAR": str(THUMB_LEBAR), "APK_THUMB_DIR": str(thumb_dir),
-                   "APK_THUMB_FILES": "\n".join(todo)}
-            subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", PS_THUMB], env=env,
-                           capture_output=True, timeout=THUMB_TIMEOUT)
+            for i in range(0, len(todo), THUMB_PER_PANGGILAN):
+                env = {**os.environ, "APK_THUMB_LEBAR": str(THUMB_LEBAR), "APK_THUMB_DIR": str(thumb_dir),
+                       "APK_THUMB_FILES": "\n".join(todo[i:i + THUMB_PER_PANGGILAN])}
+                subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", PS_THUMB], env=env,
+                               capture_output=True, timeout=THUMB_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired):
         pass  # laporan tetap jadi dengan screenshot utuh
+
+
+def thumbnail_segar(src, thumb):
+    """Thumbnail sudah ada, tidak kosong, dan tidak lebih tua dari screenshot-nya (screenshot ditimpa = buat ulang)."""
+    try:
+        st = thumb.stat()
+        return st.st_size > 0 and st.st_mtime >= Path(src).stat().st_mtime
+    except OSError:
+        return False
 
 
 def shot_case(path, shots_dir):
     """Data URI bukti case: thumbnail bila ada (buat_thumbnail), selain itu screenshot utuh; kosong bila screenshot
     bukan PNG di shots/ sesi."""
     utuh = img_data(path, shots_dir)
-    return utuh and (img_data(Path(shots_dir) / THUMB_DIR / Path(path).name, shots_dir) or utuh)
+    thumb = Path(shots_dir) / THUMB_DIR / Path(path or "").name
+    return utuh and (thumbnail_segar(path, thumb) and img_data(thumb, shots_dir) or utuh)
 
 
 def png_size(uri):

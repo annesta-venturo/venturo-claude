@@ -33,6 +33,12 @@ def buat_app(folder, **extra):
     return app
 
 
+def setUpModule():  # cli memanggil jadi_platform (mengubah os.environ): tidak bocor ke modul tes lain
+    patcher = mock.patch.dict(common.os.environ)
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
+
+
 class Simulator(unittest.TestCase):
     def test_simulator_menyala_dan_pilihan(self):
         self.assertEqual(ios.simulator_menyala(BOOTED), [("U1", "iPhone 15", "17.2")])
@@ -260,6 +266,14 @@ class AppIos(unittest.TestCase):
         with mock.patch.object(ios, "aktif", return_value=(sesi, dev)), mock.patch.object(ios, "selesai_aksi") as ok:
             ios.cmd_hapus_teks(None)
         self.assertIn("tidak berubah", ok.call_args[0][2])
+        dev.elements.side_effect = [layar(str(n)) for n in range(ios.HAPUS_PUTARAN_MAKS)] + [layar("")]
+        with mock.patch.object(ios, "aktif", return_value=(sesi, dev)), mock.patch.object(ios, "selesai_aksi") as ok:
+            ios.cmd_hapus_teks(None)  # kosong tepat di putaran terakhir: OK, bukan GAGAL
+        dev.elements.side_effect = [layar("rahasia1"), layar("rahasia"), layar("rahasia")]
+        with mock.patch.object(ios, "aktif", return_value=(sesi, dev)), mock.patch.object(ios, "selesai_aksi") as ok, \
+                mock.patch.object(ios, "HAPUS_PUTARAN_MAKS", 2):
+            ios.cmd_hapus_teks(None)
+        self.assertNotIn("rahasia", ok.call_args[0][2])  # isi field tidak dicetak, panjangnya saja
         dev.elements.side_effect = [layar(str(n)) for n in range(ios.HAPUS_PUTARAN_MAKS + 1)]
         with mock.patch.object(ios, "aktif", return_value=(sesi, dev)), self.assertRaisesRegex(common.Gagal, "belum kosong"):
             ios.cmd_hapus_teks(None)  # isi terus berubah: GAGAL, bukan OK

@@ -2,6 +2,7 @@
 import base64
 import io
 import json
+import os
 import struct
 import sys
 import tempfile
@@ -35,6 +36,8 @@ class Report(unittest.TestCase):
             self.assertEqual(report.shot_case(shots / "case-tc-01.png", shots), report.img_data(shots / "case-tc-01.png", shots))
             (shots / report.THUMB_DIR / "case-tc-01.png").write_bytes(kecil)
             self.assertIn(base64.b64encode(kecil).decode(), report.shot_case(shots / "case-tc-01.png", shots))
+            os.utime(shots / "case-tc-01.png", (2e9, 2e9))  # screenshot ditimpa setelah thumbnail dibuat
+            self.assertEqual(report.shot_case(shots / "case-tc-01.png", shots), report.img_data(shots / "case-tc-01.png", shots))
             (shots / report.THUMB_DIR / "luar.png").write_bytes(kecil)
             self.assertEqual(report.shot_case(Path(tmp) / "luar.png", shots), "")  # bukan screenshot sesi
 

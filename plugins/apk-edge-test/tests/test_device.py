@@ -22,6 +22,12 @@ import record  # noqa: E402
 import report  # noqa: E402
 
 
+def setUpModule():  # cli memanggil jadi_platform (mengubah os.environ): tidak bocor ke modul tes lain
+    patcher = mock.patch.dict(os.environ)
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
+
+
 class DeviceParsing(unittest.TestCase):
     def test_wm_size_prefers_override(self):
         self.assertEqual(common.parse_wm_size("Physical size: 1080x2400\nOverride size: 720x1600"), (720, 1600))
@@ -88,7 +94,7 @@ class DeviceParsing(unittest.TestCase):
             device.cli(["tap", "10", "20", "--ulang", "5"])
             label, cmd = act.call_args[0][1:]
             self.assertEqual(cmd.count("input tap 10 20 &"), 1)  # satu perintah shell, tap di background
-            self.assertIn("seq 5", cmd)
+            self.assertIn("-lt 5 ]", cmd)  # tanpa `seq` (tidak ada di Android lama)
             self.assertIn("5x", label)
             device.cli(["tap", "10", "20"])
             self.assertEqual(act.call_args[0][2], "input tap 10 20")
@@ -228,6 +234,10 @@ class DeviceParsing(unittest.TestCase):
             with self.assertRaises(common.Gagal):
                 akun.simpan_google("a.b", "bukan-email")
         self.assertEqual(data, {"email": "qa.tim@gmail.com", "google": True})
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(akun, "akun_path", lambda pkg: Path(tmp) / f"{pkg}.json"):
+            path = akun.simpan_google("a.b", "qa@gmail.com")
+            if os.name == "posix":
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         self.assertIn("Masuk dengan Google", out.getvalue())
         self.assertNotIn("qa.tim@", out.getvalue())  # email tersamar
         self.assertIn("--akun password", akun.petunjuk_login({"email": "qa@x.id", "password": "x"}))
@@ -308,6 +318,8 @@ class OutputJujur(unittest.TestCase):
         self.assertIn("app tetap portrait", destruct.rotate(sesi, dev, a))
         dev.run.return_value = png(2400, 1080)
         self.assertIn("layar diputar ke landscape", destruct.rotate(sesi, dev, a))
+        dev.run.return_value = b"error"
+        self.assertIn("tidak bisa dicek", destruct.rotate(sesi, dev, a))  # bukan traceback struct.error
 
     def test_deny_menyuruh_layar_dan_kill_tidak_langsung_divonis(self):
         sesi, dev = mock.Mock(data={}, pkg="a.b"), mock.Mock()
@@ -636,6 +648,9 @@ class LayarDanReset(unittest.TestCase):
                 common.lepas_pointer(common.Sesi(android_dir))  # reset Android
                 os.environ.pop(common.ENV_PLATFORM)
                 self.assertEqual(common.Sesi.aktif().dir, ios_dir)  # tinggal satu sesi aktif: dipakai
+                os.environ[common.ENV_PLATFORM] = "iOS"
+                with self.assertRaisesRegex(common.Gagal, "tidak dikenal"):
+                    common.pointer_path()  # salah ketik tidak diam-diam jadi Android
 
     def test_batas_dump_dari_env(self):
         with mock.patch.dict(os.environ, {}, clear=True):

@@ -29,13 +29,17 @@ def simpan_akun(pkg, email, password):
     if reason:
         raise Gagal(f"email/password {reason}: tidak bisa diketik ke app lewat adb. "
                     "Pakai akun uji lain, atau login manual di HP lalu lanjut tanpa akun.")
+    return tulis_akun(pkg, {"email": email, "password": password})
+
+
+def tulis_akun(pkg, data):
     path = akun_path(pkg)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.unlink(missing_ok=True)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_FILE_MODE)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(json.dumps({"email": email, "password": password}))
+        f.write(json.dumps(data))
     os.replace(tmp, path)
     return path
 
@@ -45,10 +49,7 @@ def simpan_google(pkg, email):
     email = email.strip()
     if "@" not in email:
         raise Gagal("--google butuh email akun Google, mis. qa.tim@gmail.com")
-    path = akun_path(pkg)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"email": email, "google": True}), "utf-8")
-    return path
+    return tulis_akun(pkg, {"email": email, "google": True})
 
 
 def petunjuk_login(akun):
@@ -76,9 +77,9 @@ def cli(argv):
         akun_path(pkg).unlink(missing_ok=True)
         print(f"Akun uji {pkg} dihapus.")
         return
-    if a.google:
+    if a.google is not None:
         simpan_google(pkg, a.google)
-        print(f"Akun uji tersimpan untuk {pkg}: {petunjuk_login({'email': a.google, 'google': True})}")
+        print(f"Akun uji tersimpan untuk {pkg}: {petunjuk_login({'email': a.google.strip(), 'google': True})}")
         return
     if sys.stdin.isatty():
         raise Gagal("password dibaca dari stdin: printf '%s' '<password>' | akun.py --email <email>")

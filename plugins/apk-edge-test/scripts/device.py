@@ -34,7 +34,7 @@ from pathlib import Path
 from akun import petunjuk_login
 import regresi
 from common import (ANIMATION_SETTINGS, CRASH_FILE, CRASH_MAKS_BARIS, HASIL_DIR, PLATFORM_ANDROID, PLATFORM_IOS,
-                    PNG_MAGIC, PNG_SIZE, SESI_DIR, Device, Gagal, Sesi, TimeoutGagal, aapt_path, has_control,
+                    PNG_MAGIC, PNG_SIZE, SESI_DIR, Device, Gagal, Sesi, Terputus, TimeoutGagal, aapt_path, has_control,
                     hp_asli_path, jadi_platform, lepas_pointer, main, now_wib, parse_badging, pick_device,
                     pointer_path, run, samarkan_rahasia, sesi_android, slug, to_int, untypeable)
 
@@ -379,7 +379,7 @@ def posisi_tap(sesi, pos):
 def tap_ulang_cmd(x, y, n):
     """n tap beruntun dalam satu perintah shell di HP: tiap `input tap` jalan di background berjarak TAP_JEDA, jadi
     tidak menunggu proses sebelumnya selesai (5 tap < 1 detik); `wait` menunggu semuanya terkirim."""
-    return f"for i in $(seq {n}); do input tap {x} {y} & sleep {TAP_JEDA}; done; wait"
+    return f"i=0; while [ $i -lt {n} ]; do input tap {x} {y} & sleep {TAP_JEDA}; i=$((i+1)); done; wait"
 
 
 def cmd_tap(a):
@@ -578,7 +578,12 @@ def teks_fokus(dev):
 def cek_ketik(dev, text):
     """Peringatan bila isi field fokus setelah `ketik` tidak memuat teks yang diketik; '' bila cocok atau tidak bisa
     dicek (field password/dump tidak tersedia). Panjang saja yang disebut: isi field bisa rahasia."""
-    node = field_fokus(dev)
+    try:
+        node = field_fokus(dev)
+    except Terputus:
+        raise
+    except Gagal:  # teks sudah terketik: dump gagal tidak boleh membuat `ketik` diulang (teks dobel)
+        return ""
     if node is None or node.get("password") == "true" or text in node.get("text", ""):
         return ""
     return (f"\nPERINGATAN: isi field tidak sama dengan teks yang diketik (field {len(node.get('text', ''))} karakter, "
@@ -595,7 +600,8 @@ def cmd_hapus_teks(_):
     for _ in range(HAPUS_ULANG):
         if not sisa:
             break
-        dev.shell(f"input keyevent {KEY_MOVE_END} " + " ".join([str(KEY_DEL)] * len(sisa)))
+        dels = " ".join([str(KEY_DEL)] * min(len(sisa), CLEAR_KEYS))  # batas panjang perintah adb
+        dev.shell(f"input keyevent {KEY_MOVE_END} {dels}")
         sisa = teks_fokus(dev)
     if sisa:  # panjang saja: isi field bisa password
         raise Gagal(f"hapus-teks: field masih berisi {len(sisa)} karakter setelah dihapus berulang; isi lama akan ikut "

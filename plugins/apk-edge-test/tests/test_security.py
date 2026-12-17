@@ -73,6 +73,10 @@ class SecurityAudit(unittest.TestCase):
         self.assertGreater(len(isi), 1)
         self.assertTrue(any(sa.find_secrets(nama, data) for nama, data in isi))
 
+    def test_url_terpotong_di_batas_potongan_dibuang(self):
+        found = {("HTTP", "http://api.contoh.i"): {"kind": "HTTP"}, ("HTTP", "http://api.contoh.id"): {"kind": "HTTP"}}
+        self.assertEqual(list(sa.tanpa_potongan(found)), [("HTTP", "http://api.contoh.id")])
+
     def test_secrets_masked(self):
         found = sa.find_secrets("lib/libapp.so", b"key=AKIAABCDEFGHIJKLMNOP url=http://api.contoh.id/v1 ns=http://schemas.android.com/x")
         self.assertEqual({(s["kind"], s["value"]) for s in found},

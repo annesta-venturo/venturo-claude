@@ -277,7 +277,14 @@ def scan_apk(apk):
     return limit_per_kind(found), truncated
 
 
+def tanpa_potongan(found):
+    """Buang nilai yang hanya awalan nilai lain sejenis: match terpotong di batas potongan file besar (potongan())."""
+    return {(k, v): s for (k, v), s in found.items()
+            if not any(k2 == k and v2 != v and v2.startswith(v) for k2, v2 in found)}
+
+
 def limit_per_kind(found):
+    found = tanpa_potongan(found)
     per_kind, out = {}, []
     for key in sorted(found):
         s = found[key]

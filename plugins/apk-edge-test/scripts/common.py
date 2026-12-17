@@ -521,6 +521,8 @@ def pointer_path(platform=None):
     """Pointer sesi aktif per platform (Android .sesi-aktif, iOS .sesi-aktif-ios) dan per device (ANDROID_SERIAL /
     IOS_UDID): sesi Android dan iOS tidak saling menimpa walau env device tidak di-set."""
     platform = platform or os.environ.get(ENV_PLATFORM) or PLATFORM_ANDROID
+    if platform not in (PLATFORM_ANDROID, PLATFORM_IOS):
+        raise Gagal(f"{ENV_PLATFORM}={platform} tidak dikenal; pakai {PLATFORM_ANDROID} atau {PLATFORM_IOS}")
     if platform == PLATFORM_IOS:
         base, serial = ".sesi-aktif-ios", os.environ.get("IOS_UDID")
     else:
