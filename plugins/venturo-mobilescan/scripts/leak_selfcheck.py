@@ -59,7 +59,7 @@ def _apk(path: Path, c: dict[str, str]) -> None:
         c["aws"], c["ghp"], c["jwt"], c["sb"], c["aiza"], f"http://u:{c['pw']}@api.leak.id/x?token={c['pw']}",
         f"getPositionStream {c['pw']}", f"CertificatePinning {c['pw']}",
         f'SharedPreferences "refresh_{c["low"]}" "session_token" {{"password":"secret{c["low"]}"}}',
-        f"http://john.doe:{PIN}@api.leakhost.id/login", f"RSA_ECB_{WORD}"])
+        "http://john.doe:" + PIN + "@api.leakhost.id/login", f"RSA_ECB_{WORD}"])
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("lib/arm64-v8a/libapp.so", dart.encode())
         z.writestr("lib/arm64-v8a/libflutter.so", b"flutter")

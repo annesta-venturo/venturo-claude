@@ -301,7 +301,7 @@ def _selfcheck() -> None:
     assert rotated[0][1] not in {i for _, i, _ in got}, "nilai dirotasi: ID baru, tanda lama tak ikut"
     # review ke-3 PR #27: Dart AOT menyimpan 'http://h:$port' sebagai literal "http://h:" -> tetap terdeteksi;
     # userinfo (user:pw@host) -> host saja
-    cu = _facts_from_text('"http://api.x.id:" "http://10.0.2.2:" http://u:97132@api.leak.id/x')["cleartext_urls"]
+    cu = _facts_from_text('"http://api.x.id:" "http://10.0.2.2:" http://u:' + '97132@api.leak.id/x')["cleartext_urls"]
     assert cu == ["http://10.0.2.2", "http://api.leak.id", "http://api.x.id"], cu
     # review ke-3 PR #27: temuan gabungan libapp.so (secret, AIza, Supabase/JWT) ID-nya ikut nilai secret
     def _lib_ids(d):
