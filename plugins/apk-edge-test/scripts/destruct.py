@@ -20,8 +20,10 @@ MONKEY_TIMEOUT = 600  # detik
 OUTPUT_TAIL = 300  # karakter terakhir output yang ditampilkan saat gagal
 NETWORK_SETTLE = 3  # detik tunggu radio berubah sebelum dicek
 ONLINE_TUNGGU = 20  # detik maks menunggu internet tersambung lagi setelah `network on` (dicek tiap detik)
-# jaringan yang memblok ICMP: Android sendiri menandai jaringan aktif VALIDATED setelah probe HTTP-nya berhasil
-VALIDATED_CEK = 'dumpsys connectivity | grep NetworkAgentInfo | grep -q "&VALIDATED"'
+# jaringan yang memblok ICMP: Android sendiri menandai jaringan aktif VALIDATED setelah probe HTTP-nya berhasil.
+# Wajib jaringan INTERNET: jaringan IMS (VoLTE) juga VALIDATED dan tetap hidup saat WiFi dan data mati.
+VALIDATED_SARING = 'grep NetworkAgentInfo | grep "&VALIDATED" | grep -qE "[ &]INTERNET&"'
+VALIDATED_CEK = f"dumpsys connectivity | {VALIDATED_SARING}"
 ONLINE_CMD = (f"i=0; while [ $i -lt {ONLINE_TUNGGU} ]; do {{ ping -c 1 -W 1 8.8.8.8 >/dev/null 2>&1 || {VALIDATED_CEK}; }} "
               "&& echo ONLINE && break; sleep 1; i=$((i+1)); done")
 ONLINE_TIMEOUT = ONLINE_TUNGGU * 4 + 10  # ping -W 1 + dumpsys connectivity + sleep 1 per putaran, ditambah overhead adb

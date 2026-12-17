@@ -3,7 +3,9 @@ import base64
 import io
 import json
 import os
+import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import time
@@ -322,6 +324,15 @@ class OutputJujur(unittest.TestCase):
         self.assertIn("internet sudah tersambung", destruct.network_on(dev))
         dev.shell.side_effect = ["", ""]
         self.assertIn("BELUM tersambung", destruct.network_on(dev))
+
+    @unittest.skipUnless(shutil.which("sh"), "butuh sh + grep")
+    def test_validated_hanya_jaringan_internet(self):
+        ims = "NetworkAgentInfo{ni{MOBILE[LTE] CONNECTED extra: ims} Capabilities: IMS&NOT_METERED&TRUSTED&VALIDATED&FOREGROUND"
+        wifi = "NetworkAgentInfo{ni{WIFI CONNECTED} Capabilities: NOT_METERED&INTERNET&NOT_RESTRICTED&VALIDATED&FOREGROUND"
+        portal = "NetworkAgentInfo{ni{WIFI CONNECTED} Capabilities: INTERNET&NOT_RESTRICTED&CAPTIVE_PORTAL&FOREGROUND"
+        for dump, lolos in ((ims, False), (wifi, True), (portal, False), (f"{ims}\n{wifi}", True)):
+            hasil = subprocess.run(["sh", "-c", destruct.VALIDATED_SARING], input=dump.encode(), check=False)
+            self.assertEqual(hasil.returncode == 0, lolos, dump)
 
     def test_rotate_app_terkunci_potret(self):
         def png(w, h):
