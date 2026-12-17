@@ -185,6 +185,25 @@ def _attr_files(root: Path) -> list[Path]:
     return tree + [local if local.is_absolute() else root / local, glob]
 
 
+LONG_WORD = 16   # deretan huruf satu jenis sepanjang ini jarang nama file biasa (ref Supabase = 20 huruf kecil)
+CAMEL_MAX = 40   # CamelCase kata 3+ huruf (nama kelas/target iOS) boleh sepanjang ini
+CAMEL_WORDS = re.compile(r"(?:[A-Z][a-z]{2,12})+")   # tiap kata 3-13 huruf: `Qzkvhxwpmrtlbnyfdgjc` bukan kata
+
+
+def _key_like_part(part: str) -> bool:
+    """Bagian pola berbentuk key: huruf+angka bercampur, huruf besar-kecil acak (`lyCZyLPmiB`), huruf panjang
+    tanpa pemisah, atau huruf non-ASCII. Lolos: kata biasa (`fonts`, `LICENSE`) dan CamelCase dari kata
+    3-13 huruf (`GoogleService`, `MainActivity`). Batas: huruf acak satu jenis < 16 karakter tetap tampil."""
+    if CAMEL_WORDS.fullmatch(part) and len(part) <= CAMEL_MAX:   # GeneratedPluginRegistrant
+        return False
+    if not part.isascii() or (len(part) >= LONG_WORD and part.isalpha()):
+        return True
+    if len(part) > 3 and re.search(r"\d", part) and re.search(r"[A-Za-z]", part):
+        return True
+    mixed_case = re.search(r"[a-z]", part) and re.search(r"[A-Z]", part)
+    return bool(mixed_case)
+
+
 def history_blind(root: Path) -> list[str]:
     """Aturan atribut git yang membuat `git log -p` (dipakai gitleaks) tak menampilkan isi file:
     -diff, binary, atau driver diff kustom. Secret di file itu tak terbaca di riwayat git, jadi
@@ -205,7 +224,7 @@ def history_blind(root: Path) -> list[str]:
             # pola glob / path biasa; bagian yang mencampur huruf+angka (bentuk key) membuat seluruh pola disembunyikan
             parts = re.split(r"[/._*\[\]{}?!-]+", pat)
             ok = (len(pat) <= 80 and re.fullmatch(r"[\w/.*\[\]{}?!-]+", pat) and not looks_random(pat)
-                  and not any(re.search(r"\d", x) and re.search(r"[A-Za-z]", x) and len(x) > 3 for x in parts))
+                  and not any(_key_like_part(x) for x in parts))
             pat = pat if ok else "(pola tidak ditampilkan)"
             attr = m.group(2) if not m.group(2).startswith("diff=") else "diff=<driver>"
             out.append(f"{where}: {pat} {attr}")
@@ -422,7 +441,10 @@ def _selfcheck(gitleaks: Path | None) -> None:
         (repo / "assets" / "secret.env").write_text("AWS_KEY=" + "AKIA" + "W3RTYU7IOPLKJHGF" + "\n")
         (repo / "build").mkdir()
         (repo / "build" / "out.env").write_text("AWS_KEY=" + "AKIA" + "W3RTYU7IOPLKJHGF" + "\n")
-        (repo / ".gitattributes").write_text("# komentar -diff\n*.lock -diff\n*.png binary\n*.dart text\n")
+        (repo / ".gitattributes").write_text("# komentar -diff\n*.lock -diff\n*.png binary\n*.dart text\n"
+                                             "lyCZyLPmiB_CWFfcSSJzz-wGbYyYzt.bin binary\nassets/Runner/*.ttf -diff\n"
+                                             "qzkvhxwpmrtlbnyfdgjc.bin binary\nGoogleService-Info.plist -diff\nGeneratedPluginRegistrant.m -diff\n"
+                                             "\u03be\u03c8\u03b6\u03ba.bin binary\n", encoding="utf-8")
         g = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
         subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
@@ -431,6 +453,13 @@ def _selfcheck(gitleaks: Path | None) -> None:
         with history.temp_history_dir():   # garam hash ditulis ke riwayat sementara, bukan ~/.venturo
             rep = scan(repo, gitleaks)
         shutil.rmtree(outside)
+        blind = [b for b in history_blind(repo) if b.startswith(".gitattributes")]
+        assert blind == [".gitattributes: *.lock -diff", ".gitattributes: *.png binary",
+                         ".gitattributes: (pola tidak ditampilkan) binary",
+                         ".gitattributes: assets/Runner/*.ttf -diff", ".gitattributes: (pola tidak ditampilkan) binary",
+                         ".gitattributes: GoogleService-Info.plist -diff",
+                         ".gitattributes: GeneratedPluginRegistrant.m -diff",
+                         ".gitattributes: (pola tidak ditampilkan) binary"], blind   # nama huruf acak tanpa angka ikut disembunyikan
         if gitleaks_run.too_old(str(gitleaks)):
             assert rep["gitleaks"]["ran"] is False and "terlalu lama" in rep["gitleaks"]["reason"], rep["gitleaks"]
             assert "working_tree" not in rep and "history" not in rep, "versi lama: tidak dicek, bukan 0 secret"
@@ -468,8 +497,7 @@ def _selfcheck(gitleaks: Path | None) -> None:
         subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{repo}", str(shallow)], check=True)
         assert scan_gaps(shallow) == {"history_shallow": True}, scan_gaps(shallow)
         shutil.rmtree(shallow.parent)
-        blind = [b for b in rep["gitleaks"].get("history_blind", []) if b.startswith(".gitattributes")]
-        assert blind == [".gitattributes: *.lock -diff", ".gitattributes: *.png binary"], rep["gitleaks"]
+        assert blind == [b for b in rep["gitleaks"].get("history_blind", []) if b.startswith(".gitattributes")]
         assert {"path": ".env", "template": False, "ships_in_apk": True} in rep["credential_files"], rep
         hashes = {f["File"]: f["SecretHash"] for f in rep["working_tree"]}
         assert hashes["lib/k.dart"] == hashes[".env"], "nilai sama di dua file = hash sama (tanda ikut nilai)"
