@@ -52,40 +52,54 @@ def _git(repo: Path, *args: str, stdin: str | None = None) -> str:
     return r.stdout
 
 
+def _asset_item(entry: str) -> str | None:
+    """Isi satu `- ...` di bawah `assets:`: string (`- assets/`), map (`- path: assets/` + `flavors:`), atau
+    flow map (`- {path: assets/, flavors: [prod]}`). Kunci map lain di baris pertama (`- flavors:`): bukan path."""
+    if entry.startswith("{"):
+        m = re.search(r"(?:^\{|,)\s*path\s*:\s*([^,}]+)", entry)
+        return m.group(1).strip().strip("'\"") if m else None
+    if entry.startswith("path:"):
+        return entry[len("path:"):].strip().strip("'\"")
+    return None if ":" in entry else entry.strip("'\"")
+
+
+def _assets_ended(st: dict, indent: int, line: str) -> bool:
+    """YAML boleh menulis `- item` sejajar dengan `assets:`; kunci lain sejajar (atau lebih kiri) = selesai."""
+    return indent < st["assets_indent"] or (indent == st["assets_indent"] and not line.startswith("-"))
+
+
+def _pubspec_step(st: dict, indent: int, line: str) -> str | None:
+    """Satu baris pubspec (sudah tanpa komentar & spasi tepi): perbarui posisi parser, kembalikan path asset."""
+    if indent == 0:
+        st.update(flutter=line == "flutter:", assets=False)
+    elif st["flutter"] and line == "assets:":
+        st.update(assets=True, assets_indent=indent, item_indent=None)
+    elif st["assets"] and _assets_ended(st, indent, line):
+        st["assets"] = False
+    elif st["assets"]:
+        return _asset_line(st, indent, line)
+    return None
+
+
+def _asset_line(st: dict, indent: int, line: str) -> str | None:
+    if line.startswith("-") and indent == (st["item_indent"] or indent):
+        st["item_indent"] = indent   # kunci bersarang di bawah item dilewati
+        return _asset_item(line[1:].strip())
+    if line.startswith("path:") and indent > (st["item_indent"] or 0):
+        return line[len("path:"):].strip().strip("'\"")   # `path:` bukan kunci pertama
+    return None
+
+
 def pubspec_assets(repo: Path) -> list[str]:
     """Daftar `flutter: assets:` dari pubspec.yaml (parser baris sederhana, tanpa PyYAML)."""
     p = repo / "pubspec.yaml"
     if not p.is_file():
         return []
-    out, in_flutter, in_assets, item_indent = [], False, False, None
+    out, st = [], {"flutter": False, "assets": False, "assets_indent": None, "item_indent": None}
     for raw in p.read_text(errors="replace").splitlines():
         line = raw.split("#", 1)[0].rstrip()
-        if not line.strip():
-            continue
-        indent = len(line) - len(line.lstrip())
-        if indent == 0:
-            in_flutter, in_assets = line.strip() == "flutter:", False
-        elif in_flutter and line.strip() == "assets:":
-            in_assets, assets_indent, item_indent = True, indent, None
-        elif in_assets and (indent < assets_indent or (indent == assets_indent and not line.strip().startswith("-"))):
-            in_assets = False   # YAML boleh menulis `- item` sejajar dengan `assets:`; kunci lain sejajar = selesai
-        elif in_assets and line.strip().startswith("-") and indent == (item_indent or indent):
-            # entri string (`- assets/`), map (`- path: assets/` + `flavors:`), atau flow map
-            # (`- {path: assets/, flavors: [prod]}`); kunci bersarang dilewati
-            item_indent = indent
-            entry = line.strip()[1:].strip()
-            if entry.startswith("{"):
-                m = re.search(r"(?:^\{|,)\s*path\s*:\s*([^,}]+)", entry)
-                if not m:
-                    continue
-                entry = m.group(1).strip()
-            elif entry.startswith("path:"):
-                entry = entry[len("path:"):].strip()
-            elif ":" in entry:   # kunci map lain di baris pertama (mis. `- flavors:`): bukan path
-                continue
-            out.append(entry.strip("'\""))
-        elif in_assets and line.strip().startswith("path:") and indent > (item_indent or 0):
-            out.append(line.strip()[len("path:"):].strip().strip("'\""))   # `path:` bukan kunci pertama
+        if line.strip() and (item := _pubspec_step(st, len(line) - len(line.lstrip()), line.strip())):
+            out.append(item)
     return out
 
 
@@ -155,10 +169,13 @@ def _direct_child(path: str, folder: str) -> bool:
     return "/" not in rest or bool(_RES_VARIANT.fullmatch(rest))
 
 
+COMMIT_SHOWN = 12   # SHA commit dipendekkan seperti tampilan git
+
+
 def _safe(finding: dict) -> dict:
     out = {k: finding.get(k) for k in SAFE_FIELDS if finding.get(k) not in (None, "")}
     if out.get("Commit"):
-        out["Commit"] = out["Commit"][:12]
+        out["Commit"] = out["Commit"][:COMMIT_SHOWN]
     return out
 
 
@@ -323,6 +340,17 @@ def _gitleaks_state(gitleaks: Path | None, use_gitleaks: bool) -> dict:
     return {"ran": True, "reason": None, "values_read": False}
 
 
+def _paths(x: dict, path_of: str) -> tuple[str, ...]:
+    """Path saat commit + nama sekarang bila file dipindah. Salah satu di app = temuan app (dobel lebih aman)."""
+    return (x[path_of], x["app_path"]) if x.get("app_path") else (x[path_of],)
+
+
+def _outside(x: dict, path_of: str, prefix: str) -> bool:
+    """Pasti di luar folder app: path saat commit DAN nama sekarang di luar app, dan asal-usulnya pasti
+    (`scope_uncertain` = file sudah tak ada, folder lamanya pun hilang: tetap dihitung temuan app)."""
+    return not any(p.startswith(prefix) for p in _paths(x, path_of)) and not x.get("scope_uncertain")
+
+
 def _split_outside_app(report: dict, prefix: str) -> dict:
     """Monorepo: temuan yang file-nya di luar folder app Flutter (mis. server/, web/) dipindah ke
     `outside_app`. Tetap dilaporkan (secret ter-commit tetap bocor di repo), tapi bukan temuan app."""
@@ -331,9 +359,72 @@ def _split_outside_app(report: dict, prefix: str) -> dict:
     out = {**report, "outside_app": {"app_dir": prefix}}
     for key, path_of in (("credential_files", "path"), ("history", "File"), ("working_tree", "File")):
         if key in report:
-            out[key] = [x for x in report[key] if x[path_of].startswith(prefix)]
-            out["outside_app"][key] = [x for x in report[key] if not x[path_of].startswith(prefix)]
+            out[key] = [x for x in report[key] if not _outside(x, path_of, prefix)]
+            out["outside_app"][key] = [x for x in report[key] if _outside(x, path_of, prefix)]
     return out
+
+
+def _rename_map(root: Path) -> dict[str, str]:
+    """Path lama -> path baru dari semua rename di riwayat git, urut dari commit terlama."""
+    return _parse_renames(_git(root, "log", "-M", "--diff-filter=R", "--name-status", "--format=", "--reverse",
+                               "-z").split("\0"))
+
+
+RENAME_TOKENS = 3   # status, path lama, path baru
+
+
+def _parse_renames(tokens: list[str]) -> dict[str, str]:
+    """Keluaran -z: `R<skor>`, path lama, path baru berurutan. Dibaca per tiga token supaya path yang
+    kebetulan berawalan R (Resources/, README) tak dikira status."""
+    renames, i = {}, 0
+    while i + 2 < len(tokens):
+        if re.fullmatch(r"R\d*", tokens[i]):
+            renames[tokens[i + 1]] = tokens[i + 2]
+            i += RENAME_TOKENS
+        else:
+            i += 1
+    return renames
+
+
+def _follow_renames(path: str, renames: dict[str, str]) -> str:
+    """Nama sekarang untuk path lama di riwayat (mis. lib/a.dart -> mobile/lib/a.dart setelah git mv)."""
+    seen = set()
+    while path in renames and path not in seen:
+        seen.add(path)
+        path = renames[path]
+    return path
+
+
+def _place_history(history: list[dict], root: Path, prefix: str, tracked: list[str]) -> list[dict]:
+    """`File` di riwayat = path SAAT commit. App yang dipindah ke subfolder setelah secret di-commit:
+    path lama diikuti lewat rename (`app_path`). Path yang kini tak ada di repo dan foldernya pun
+    tak ada lagi (mis. app dulu di root) ditandai `scope_uncertain`: tetap temuan app, bukan disembunyikan."""
+    if not history:
+        return history
+    renames, now = _rename_map(root), set(tracked)
+    tops = {p.split("/", 1)[0] for p in now}
+    out = []
+    for f in history:
+        path = _follow_renames(f["File"], renames)
+        extra = {"app_path": path} if path != f["File"] else {}
+        if _scope_uncertain((f["File"], path), prefix, tops, now):
+            extra["scope_uncertain"] = True
+        out.append({**f, **extra})
+    return out
+
+
+# isi app Flutter di root repo: file riwayat yang sudah hilang di sini bisa jadi app lama yang dipindah
+APP_LAYOUT = frozenset({"lib", "assets", "android", "ios", "web", "macos", "windows", "linux", "pubspec.yaml", ".env"})
+
+
+def _scope_uncertain(paths: tuple[str, str], prefix: str, tops: set[str], now: set[str]) -> bool:
+    """Tak bisa dipastikan di luar app: path sekarang tak ada dan foldernya pun hilang (app lama di root yang
+    dipindah), atau folder itu dipakai lagi oleh hal lain padahal bentuknya bagian app Flutter (lib/, assets/)."""
+    if not prefix or any(p.startswith(prefix) for p in paths):
+        return False
+    path = paths[-1]
+    top = path.split("/", 1)[0]
+    return top not in tops or (path not in now and top in APP_LAYOUT)
 
 
 def _add_gitleaks_notes(report: dict, root: Path) -> None:
@@ -346,6 +437,23 @@ def _add_gitleaks_notes(report: dict, root: Path) -> None:
         report["gitleaks"]["repo_ignore_file"] = gitleaks_run.IGNORE_FILE
 
 
+def _shipped(path: str, assets: list[str], prefix: str) -> bool:
+    """Ikut build rilis: lib/, asset pubspec, dan file native (res, kotlin, ios/Runner) - tracked maupun tidak."""
+    return path.startswith(prefix) and _ships(path[len(prefix):], assets, prefix)
+
+
+def _tag(fs: list[dict], assets: list[str], prefix: str) -> list[dict]:
+    """Tandai ikut APK atau tidak + severity. Riwayat: path saat commit dan nama sekarang (`app_path`)."""
+    out = []
+    for f in fs:
+        # path saat commit ATAU nama sekarang ikut build = pernah ikut APK; asal-usul tak pasti dianggap ikut
+        # (arah aman: severity tak diremehkan)
+        ships = (any(_shipped(p, assets, prefix) for p in _paths(f, "File"))
+                 or bool(f.get("gitignored")) or bool(f.get("scope_uncertain")))
+        out.append({**f, "ships_in_apk": ships, **rate_secret(f.get("RuleID", ""), ships)})
+    return out
+
+
 def scan(repo: Path, gitleaks: Path | None, use_gitleaks: bool = True) -> dict:
     assets = pubspec_assets(repo)
     try:
@@ -356,24 +464,14 @@ def scan(repo: Path, gitleaks: Path | None, use_gitleaks: bool = True) -> dict:
                 "credential_files": [], "gitleaks": {"ran": False, "reason": NO_GIT_REASON}}
     rel = repo.resolve().relative_to(root.resolve()).as_posix()
     prefix = "" if rel == "." else rel + "/"
-    def shipped(path: str) -> bool:
-        """Ikut build rilis: lib/, asset pubspec, dan file native (res, kotlin, ios/Runner) - tracked maupun tidak."""
-        return path.startswith(prefix) and _ships(path[len(prefix):], assets, prefix)
-
-    def tag(fs: list[dict]) -> list[dict]:
-        out = []
-        for f in fs:
-            ships = shipped(f["File"]) or bool(f.get("gitignored"))
-            out.append({**f, "ships_in_apk": ships, **rate_secret(f.get("RuleID", ""), ships)})
-        return out
-
-    cred = [p for p in _git(root, "ls-files").splitlines() if CRED_FILE_RX.search(p)]
+    tracked = _git(root, "ls-files").splitlines()
+    cred = [p for p in tracked if CRED_FILE_RX.search(p)]
     report = {
         "repo": str(root),
         "app_dir": prefix or ".",
         "pubspec_assets": assets,
         "credential_files": [{"path": p, "template": bool(TEMPLATE_RX.search(p)),
-                              "ships_in_apk": shipped(p)} for p in cred],
+                              "ships_in_apk": _shipped(p, assets, prefix)} for p in cred],
     }
     report["gitleaks"] = _gitleaks_state(gitleaks, use_gitleaks)
     if not report["gitleaks"]["ran"]:
@@ -384,8 +482,8 @@ def scan(repo: Path, gitleaks: Path | None, use_gitleaks: bool = True) -> dict:
         report["gitleaks"] = {"ran": False, "reason": str(e)}
         return _split_outside_app(report, prefix)
     _add_gitleaks_notes(report, root)
-    report["history"] = tag(history)
-    report["working_tree"] = tag(tree)
+    report["history"] = _tag(_place_history(history, root, prefix, tracked), assets, prefix)
+    report["working_tree"] = _tag(tree, assets, prefix)
     return _split_outside_app(report, prefix)
 
 
@@ -399,6 +497,9 @@ def _check_ships_rules() -> None:
     assert ships_in_apk("mobile/lib/a.dart", [], "mobile/") and not ships_in_apk("lib/a.dart", [], "mobile/")
 
 
+GCP_KEY_SCORE = 5.3   # skor CVSS key Google publik di tabel cvss_map
+
+
 def _check_cred_severity() -> None:
     for p in ("android/app/upload.jks", "android/key.properties", ".env", ".env.prod",
               "android/app/google-services.json"):
@@ -408,7 +509,7 @@ def _check_cred_severity() -> None:
     sev = lambda r, s: rate_secret(r, s)["severity"]  # noqa: E731
     assert sev("aws-access-token", True) == "critical" and sev("aws-access-token", False) == "high", "secret kuat"
     assert sev("generic-api-key", True) == "medium" and sev("generic-api-key", False) == "medium", "secret generik"
-    assert sev("gcp-api-key", False) == "medium" and rate_secret("gcp-api-key", False)["cvss"]["score"] == 5.3
+    assert sev("gcp-api-key", False) == "medium" and rate_secret("gcp-api-key", False)["cvss"]["score"] == GCP_KEY_SCORE
 
 
 def _check_pubspec(repo: Path) -> None:
@@ -611,6 +712,75 @@ def _selfcheck_app_scope(gitleaks: Path | None) -> None:
         with history.temp_history_dir():
             assert "outside_app" not in scan(flat, gitleaks), "repo biasa (app di root git): tak ada bagian di luar app"
     print("source_scan app-scope OK")
+
+
+
+def _commit(repo: Path, msg: str) -> None:
+    g = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(repo), *g, "commit", "-qm", msg], check=True)
+
+
+def _moved_app_repo(root: Path, fake: str, fake2: str) -> None:
+    """App dulu di root (secret di lib/), lalu `git mv` ke mobile/ dan secret dihapus. lib/old.dart dihapus
+    sebelum pindah (asal-usul tak pasti); server/old.js milik server, dihapus, foldernya masih ada."""
+    (root / "lib").mkdir(parents=True)
+    (root / "server").mkdir()
+    (root / "pubspec.yaml").write_text("name: x\n")
+    (root / "lib" / "config.dart").write_text(f'const awsKey = "{fake}";\n')
+    (root / "lib" / "old.dart").write_text(f'const awsKey = "{fake2}";\n')
+    (root / "server" / "old.js").write_text(f'const awsKey = "{fake2}";\n')
+    (root / "server" / "app.js").write_text("x\n")
+    _git_commit_all(root)
+    (root / "lib" / "old.dart").unlink()
+    (root / "server" / "old.js").unlink()
+    _commit(root, "hapus")
+    (root / "mobile").mkdir()
+    subprocess.run(["git", "-C", str(root), "mv", "lib", "pubspec.yaml", "mobile/"], check=True)
+    _commit(root, "pindah")
+    (root / "mobile" / "lib" / "config.dart").write_text("const awsKey = '';\n")
+    _commit(root, "hapus key")
+
+
+def _check_moved_rules() -> None:
+    """Audit perbaikan: path berawalan R, file dipindah KELUAR app, dan asal-usul tak pasti."""
+    tokens = ["R100", "Resources/foo.dart", "lib/foo.dart", "", "R090", "docs/a.md", "docs/b.md", ""]
+    assert _parse_renames(tokens) == {"Resources/foo.dart": "lib/foo.dart", "docs/a.md": "docs/b.md"}
+    out_of_app = {"File": "mobile/lib/k.dart", "app_path": "server/k.dart", "RuleID": "aws-access-token"}
+    assert not _outside(out_of_app, "File", "mobile/"), "pernah di app: tetap temuan app"
+    assert _tag([out_of_app], [], "mobile/")[0]["ships_in_apk"], "pernah ikut APK: severity tak turun"
+    flat = {"File": "lib/k.dart", "app_path": "tool/k.dart", "RuleID": "aws-access-token"}
+    assert _tag([flat], [], "")[0]["severity"] == "critical", "dipindah keluar lib/: tetap critical"
+    now = {"lib/tool.py", "server/app.js", "mobile/lib/main.dart"}
+    tops = {p.split("/", 1)[0] for p in now}
+    assert _scope_uncertain(("lib/keys.dart",) * 2, "mobile/", tops, now), "lib/ root dipakai lagi: tetap tak pasti"
+    assert not _scope_uncertain(("server/old.js",) * 2, "mobile/", tops, now), "file server yang dihapus: di luar app"
+    assert _scope_uncertain(("app/lib/k.dart",) * 2, "mobile/", tops, now), "folder lama hilang: tak pasti"
+    unsure = {"File": "app/lib/k.dart", "scope_uncertain": True, "RuleID": "aws-access-token"}
+    assert not _outside(unsure, "File", "mobile/") and _tag([unsure], [], "mobile/")[0]["ships_in_apk"]
+
+
+def _selfcheck_moved_app(gitleaks: Path | None) -> None:
+    """Review PR #29: `File` riwayat = path saat commit. Secret yang di-commit saat app masih di root lalu
+    app dipindah ke subfolder tetap temuan app (ikut APK), bukan disembunyikan ke "Di luar app"."""
+    _check_moved_rules()
+    if not gitleaks or not gitleaks.is_file() or gitleaks_run.too_old(str(gitleaks)):
+        print("source_scan app-dipindah: aturan OK, tes repo DILEWATI (gitleaks tak ada / terlalu lama)")
+        return
+    import history
+    import merge
+    with tempfile.TemporaryDirectory() as td, history.temp_history_dir():
+        root = Path(td)
+        _moved_app_repo(root, "AKIA" + "Z7Q3LPKW4RHN2XVD", "AKIA" + "H7GFDSA2QWERTYUP")
+        rep = scan(root / "mobile", gitleaks)
+    app = {f["File"]: f for f in rep["history"]}
+    moved, unsure = app["lib/config.dart"], app["lib/old.dart"]
+    assert moved["app_path"] == "mobile/lib/config.dart" and moved["ships_in_apk"], moved
+    assert unsure.get("scope_uncertain") and unsure["ships_in_apk"], unsure
+    assert {f["File"] for f in rep["outside_app"]["history"]} == {"server/old.js"}, rep["outside_app"]
+    evid = " ".join(x["evidence"] for x in merge.secret_items(rep))
+    assert "dipindah ke mobile/lib/config.dart" in evid and "tidak bisa dipastikan" in evid, evid
+    print("source_scan app-dipindah OK")
 
 
 if __name__ == "__main__":

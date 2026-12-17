@@ -89,6 +89,7 @@ def run_selfcheck(ap: argparse.ArgumentParser) -> int:
     import source_scan
     source_scan._selfcheck(cli.GITLEAKS)
     source_scan._selfcheck_app_scope(cli.GITLEAKS)
+    source_scan._selfcheck_moved_app(cli.GITLEAKS)
     cli.gitleaks_run._selfcheck(str(cli.GITLEAKS) if cli.GITLEAKS.is_file() else None)
     import source_config
     source_config._selfcheck()

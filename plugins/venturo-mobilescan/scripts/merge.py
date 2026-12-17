@@ -29,9 +29,8 @@ MANIFEST_FLAGS = {"android:usesCleartextTraffic": "usesCleartextTraffic", "andro
                   "android:networkSecurityConfig": "networkSecurityConfig"}
 
 
-def secret_items(rep: dict) -> list[dict]:
-    """Temuan secret file sekarang + riwayat git digabung per (jenis, file, nilai secret).
-    Nilai = hash bergaram dari gitleaks_run: secret yang sama di banyak commit = satu temuan."""
+def _secret_groups(rep: dict) -> dict[tuple, dict]:
+    """(jenis, file, nilai) -> temuan pertama + ada di file sekarang + commit yang memuatnya."""
     groups: dict[tuple, dict] = {}
     for where, items in (("now", rep.get("working_tree") or []), ("history", rep.get("history") or [])):
         for s in items:
@@ -40,27 +39,47 @@ def secret_items(rep: dict) -> list[dict]:
             g["now"] = g["now"] or where == "now"
             if where == "history" and s.get("Commit"):
                 g["commits"].add(s["Commit"][:7])
-    out = []
-    for (rule, path, _), g in sorted(groups.items(), key=lambda kv: (
-            SEV_ORDER.get(kv[1]["s"]["severity"], 9), kv[0][1] or "", kv[1]["s"].get("StartLine") or 0)):
-        s = g["s"]
-        line = s.get("StartLine")
-        where = "ada di file sekarang" if g["now"] else "sudah dihapus dari file, masih di riwayat git"
-        if s.get("gitignored"):
-            where = "ada di file yang di-gitignore (tidak ter-commit, tapi tetap ikut dibundel)"
-        if g["commits"]:
-            where += f"; tercatat di {len(g['commits'])} commit ({', '.join(sorted(g['commits'])[:5])})"
-        out.append({
-            "id": None, "severity": s["severity"], "confidence": "suspected", "category": "MSTG-STORAGE-1",
-            "cwe": "CWE-798", "source": "gitleaks", "kind": "secret",
-            "title": f"Kemungkinan secret ({rule})",
-            "location": f"{path}:{line}", "in_working_tree": g["now"], "commits": sorted(g["commits"]),
-            "ships_in_apk": s["ships_in_apk"],
-            "evidence": where + ("; IKUT ke APK" if s["ships_in_apk"] else "; tidak ikut APK"),
-            "remediation": FIX_SHIPPED if s["ships_in_apk"] else FIX_REPO,
-            "cvss": {**s["cvss"], "band": s["severity"]},
-            "secret_hash": s.get("SecretHash"),
-        })
+    return groups
+
+
+COMMITS_SHOWN = 5   # SHA commit yang disebut di bukti; sisanya cukup jumlahnya
+
+
+def _secret_evidence(s: dict, g: dict) -> str:
+    where = "ada di file sekarang" if g["now"] else "sudah dihapus dari file, masih di riwayat git"
+    if s.get("gitignored"):
+        where = "ada di file yang di-gitignore (tidak ter-commit, tapi tetap ikut dibundel)"
+    if g["commits"]:
+        where += f"; tercatat di {len(g['commits'])} commit ({', '.join(sorted(g['commits'])[:COMMITS_SHOWN])})"
+    if s.get("app_path"):
+        where += f"; file ini kemudian dipindah ke {s['app_path']}"
+    if s.get("scope_uncertain"):
+        where += ("; path ini sudah tidak ada di repo, jadi tidak bisa dipastikan di luar folder app "
+                  "(app mungkin pernah di folder lain): tetap dihitung")
+    return where + ("; IKUT ke APK" if s["ships_in_apk"] else "; tidak ikut APK")
+
+
+def _secret_item(rule: str, path: str, g: dict) -> dict:
+    s = g["s"]
+    return {
+        "id": None, "severity": s["severity"], "confidence": "suspected", "category": "MSTG-STORAGE-1",
+        "cwe": "CWE-798", "source": "gitleaks", "kind": "secret",
+        "title": f"Kemungkinan secret ({rule})",
+        "location": f"{path}:{s.get('StartLine')}", "in_working_tree": g["now"], "commits": sorted(g["commits"]),
+        "ships_in_apk": s["ships_in_apk"],
+        "evidence": _secret_evidence(s, g),
+        "remediation": FIX_SHIPPED if s["ships_in_apk"] else FIX_REPO,
+        "cvss": {**s["cvss"], "band": s["severity"]},
+        "secret_hash": s.get("SecretHash"),
+    }
+
+
+def secret_items(rep: dict) -> list[dict]:
+    """Temuan secret file sekarang + riwayat git digabung per (jenis, file, nilai secret).
+    Nilai = hash bergaram dari gitleaks_run: secret yang sama di banyak commit = satu temuan."""
+    groups = _secret_groups(rep)
+    out = [_secret_item(rule, path, g) for (rule, path, _), g in sorted(groups.items(), key=lambda kv: (
+        SEV_ORDER.get(kv[1]["s"]["severity"], 9), kv[0][1] or "", kv[1]["s"].get("StartLine") or 0))]
     # ID tanpa nomor baris (baris bergeser != beres), dengan hash nilai: tanda tak pindah ke secret lain
     assign_ids(out, "S", lambda x: (x["category"], x["location"], x["title"], x.get("secret_hash")))
     for x in out:
