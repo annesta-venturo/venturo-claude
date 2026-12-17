@@ -1,4 +1,4 @@
-"""Struktur temuan + skor (sumber tunggal angka skor). Dipakai rules.py & flutterscan.py."""
+"""Struktur temuan + skor (sumber tunggal angka skor). Dipakai rules.py & mobilescan.py."""
 from __future__ import annotations
 
 from urllib.parse import urlsplit

@@ -96,7 +96,7 @@ KNOWN_TERMS = re.compile(r"(?i)pkcs\d+|sha\d+|aes\d*|x509|base64|utf\d+|[hre]s\d
                          r"|tls\d*|api\d+|v\d+(?=[_-]|$)|\d+x\d+|android\d*|ios\d*")
 
 
-# awalan key/token yang pasti (isi sisanya bisa huruf semua, mis. AWS AKIACPNDBVKAAOMPSMCR)
+# awalan key/token yang pasti (isi sisanya bisa huruf semua, mis. AWS: AKIA + 16 huruf kapital)
 KNOWN_SECRET_PREFIX = re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}|gh[pousr]_[A-Za-z0-9]{20,}|sk_(?:live|test)_\w{10,}"
                                  r"|AIza[\w-]{30,}|xox[baprs]-[\w-]{10,}|sb_(?:secret|publishable)_[\w-]{10,}|eyJ[\w-]{10,}")
 

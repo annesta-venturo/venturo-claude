@@ -1,8 +1,8 @@
 """Riwayat scan per app, disimpan di laptop (bukan di repo): ID temuan tetap, perbandingan dengan
-scan sebelumnya, dan ringkasan untuk /flutterscan-status.
+scan sebelumnya, dan ringkasan untuk /mobilescan-status.
 
-Lokasi: ~/.venturo/flutterscan-history/<app>/<jenis>/{last,prev}.json (jenis: apk, ipa, source, gabungan).
-Override dengan env FLUTTERSCAN_HISTORY_DIR (dipakai tes). Hanya stdlib: status bisa dibaca tanpa venv.
+Lokasi: ~/.venturo/mobilescan-history/<app>/<jenis>/{last,prev}.json (jenis: apk, ipa, source, gabungan).
+Override dengan env MOBILESCAN_HISTORY_DIR (dipakai tes). Hanya stdlib: status bisa dibaca tanpa venv.
 
   python3 history.py            # status semua app yang pernah di-scan
   python3 history.py testbed    # status + checklist temuan app yang nama/paketnya memuat "testbed"
@@ -44,7 +44,7 @@ def utf8_console() -> None:
 
 
 def history_dir() -> Path:
-    return Path(os.environ.get("FLUTTERSCAN_HISTORY_DIR") or Path.home() / ".venturo" / "flutterscan-history")
+    return Path(os.environ.get("MOBILESCAN_HISTORY_DIR") or Path.home() / ".venturo" / "mobilescan-history")
 
 
 # ---------- ID temuan tetap ----------
@@ -194,13 +194,23 @@ def _seen(e: dict | None) -> dict:
     return e.get("seen") or {f["id"]: {k: v for k, v in f.items() if k not in ("id", "unchecked")} for f in e["findings"]}
 
 
+def _forget(prev: dict | None, ids: set[str]) -> dict | None:
+    """Temuan yang pindah ke luar cakupan (mis. secret monorepo di luar folder app) dilupakan dari scan
+    sebelumnya: bukan "beres" (masih ada), juga bukan temuan app lagi."""
+    if not prev or not ids:
+        return prev
+    return {**prev, "findings": [f for f in prev["findings"] if f["id"] not in ids],
+            "seen": {k: v for k, v in (prev.get("seen") or {}).items() if k not in ids}}
+
+
 def record(e: dict) -> dict:
     """Simpan scan ini sebagai last.json (yang lama jadi prev.json), kembalikan perbandingannya.
     `seen` dibawa terus supaya temuan yang sudah beres tetap terlihat di checklist status.
     Gagal menulis tak boleh menggagalkan scan: laporan tetap jadi, perbandingan dikosongkan."""
     d = history_dir() / _folder(e["app"]) / e["kind"]
     last = d / "last.json"
-    prev = _entry(last)
+    prev = _forget(_entry(last), set(e.get("moved_ids") or []))
+    e = {k: v for k, v in e.items() if k != "moved_ids"}
     e = _carry_unchecked(_mark_gitleaks(e), prev)
     e = {**e, "seen": {**_seen(prev), **_seen({"findings": e["findings"]})}}
     tmp = d / "last.json.tmp"
@@ -323,18 +333,25 @@ def _checked(path: Path) -> dict | None:
     return _load(path, lambda d: isinstance(d, dict) and all(isinstance(v, dict) for v in d.values()))
 
 
+def _apps_named(app: str | None) -> list:
+    """(folder, entri) semua app di riwayat, atau yang cocok dengan `app`; disebut tapi tak ada = error."""
+    found = [(p.parent.parent, e) for p in history_dir().glob("*/*/last.json") if (e := _entry(p))]
+    if not app:
+        return found
+    chosen = _match_apps(found, app)
+    if not chosen:
+        raise ValueError(f"app '{app}' tidak ada di riwayat scan (cek nama di /mobilescan-status)")
+    return chosen
+
+
 def _one_app(finding_id: str, app: str | None) -> Path:
     """Folder riwayat satu-satunya app yang memuat ID itu.
     `app` dicocokkan ke SEMUA app dulu (persis didahulukan); app yang disebut tapi tak punya ID itu
     = error, bukan pindah diam-diam ke app lain yang namanya mirip."""
-    found = [(p.parent.parent, e) for p in history_dir().glob("*/*/last.json") if (e := _entry(p))]
-    chosen = _match_apps(found, app) if app else found
-    if app and not chosen:
-        raise ValueError(f"app '{app}' tidak ada di riwayat scan (cek nama di /flutterscan-status)")
-    apps = sorted({folder for folder, e in chosen if finding_id in _seen(e)})
+    apps = sorted({folder for folder, e in _apps_named(app) if finding_id in _seen(e)})
     if not apps:
         where = f" app '{app}'" if app else " mana pun"
-        raise ValueError(f"{finding_id} tidak ada di riwayat scan{where} (cek ID di /flutterscan-status <app>)")
+        raise ValueError(f"{finding_id} tidak ada di riwayat scan{where} (cek ID di /mobilescan-status <app>)")
     if len(apps) > 1:
         raise ValueError(f"{finding_id} ada di beberapa app ({', '.join(a.name for a in apps)}); pilih satu: "
                          f"--cek {finding_id} --app <nama app> \"<alasan>\"")
@@ -368,15 +385,15 @@ class temp_history_dir:
     def __enter__(self) -> str:
         import tempfile
         self._tmp = tempfile.TemporaryDirectory()
-        self._old = os.environ.get("FLUTTERSCAN_HISTORY_DIR")
-        os.environ["FLUTTERSCAN_HISTORY_DIR"] = self._tmp.name
+        self._old = os.environ.get("MOBILESCAN_HISTORY_DIR")
+        os.environ["MOBILESCAN_HISTORY_DIR"] = self._tmp.name
         return self._tmp.name
 
     def __exit__(self, *exc) -> None:
         if self._old is None:
-            del os.environ["FLUTTERSCAN_HISTORY_DIR"]
+            del os.environ["MOBILESCAN_HISTORY_DIR"]
         else:
-            os.environ["FLUTTERSCAN_HISTORY_DIR"] = self._old
+            os.environ["MOBILESCAN_HISTORY_DIR"] = self._old
         self._tmp.cleanup()
 
 
@@ -521,6 +538,20 @@ def _selfcheck_review27b() -> None:
     assert after == before and not (d / "last.json.tmp").exists(), "gagal di tengah: last/prev utuh, tanpa sisa .tmp"
 
 
+def _selfcheck_moved() -> None:
+    """Monorepo (review FEI-125): secret yang kini di luar folder app tidak tercatat "beres" (masih ter-commit)."""
+    app = {"id": "S-a", "severity": "high", "title": "Secret app", "source": "gitleaks"}
+    out = {"id": "S-b", "severity": "high", "title": "Secret server/", "source": "gitleaks"}
+    with temp_history_dir():
+        record(entry("source", "com.m", "M", None, [app, out], "/r"))
+        diff = record({**entry("source", "com.m", "M", None, [app], "/r"), "moved_ids": ["S-b"]})
+        assert not diff["fixed"] and diff["still"] == ["S-a"], diff
+        assert not any("S-b" in ln for ln in status_lines("com.m")), "pindah ke luar app: tidak tampil beres"
+        gone = record(entry("source", "com.m", "M", None, [], "/r"))
+        assert [f["id"] for f in gone["fixed"]] == ["S-a"], "secret app yang benar-benar hilang tetap beres"
+    print("history moved OK")
+
+
 def _selfcheck_unchecked() -> None:
     """Gitleaks tak jalan (--no-gitleaks / biner tak ada): secret scan sebelumnya "belum dicek ulang", bukan beres."""
     sec = {"id": "S-1", "severity": "high", "title": "Secret", "location": "lib/k.dart", "source": "gitleaks"}
@@ -545,7 +576,7 @@ def _selfcheck_unchecked() -> None:
 
 def _parse(argv: list[str]) -> argparse.Namespace:
     """Opsi boleh di mana saja (`--app` sebelum atau sesudah alasan); `--app=x` juga dikenali."""
-    p = argparse.ArgumentParser(prog="history.py", description="Status riwayat scan flutterscan dan checklist temuan.")
+    p = argparse.ArgumentParser(prog="history.py", description="Status riwayat scan mobilescan dan checklist temuan.")
     g = p.add_mutually_exclusive_group()
     g.add_argument("--cek", metavar="ID", help="tandai temuan dicek aman (wajib alasan)")
     g.add_argument("--batal-cek", metavar="ID", help="batalkan tanda dicek aman")

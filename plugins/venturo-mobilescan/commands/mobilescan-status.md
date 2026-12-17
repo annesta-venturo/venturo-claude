@@ -1,10 +1,10 @@
 ---
-description: Status scan flutterscan per app (skor, sisa temuan, yang sudah beres atau dicek aman, umur hasil) tanpa membuka laporan; juga untuk menandai temuan dicek aman
+description: Status scan mobilescan per app (skor, sisa temuan, yang sudah beres atau dicek aman, umur hasil) tanpa membuka laporan; juga untuk menandai temuan dicek aman
 argument-hint: "[nama app atau paket, kosong = semua]"
 allowed-tools: Bash(python3:*), Bash(python:*), Bash(py:*)
 ---
 
-Tampilkan status scan flutterscan, atau tandai temuan dicek aman, dari riwayat lokal di laptop ini (`~/.venturo/flutterscan-history/`).
+Tampilkan status scan mobilescan, atau tandai temuan dicek aman, dari riwayat lokal di laptop ini (`~/.venturo/mobilescan-history/`).
 Riwayat tidak ada di repo mana pun: scan di laptop lain tidak terlihat di sini.
 
 Jalankan (hanya butuh Python standar, tanpa venv):
@@ -31,6 +31,9 @@ Todo [APK] 70 | sisa 2 dari 6 (1 critical, 1 high) | 3 beres, 1 dicek aman | 2 h
   hanya menghitung sisa itu.
 - `beres` = pernah muncul, hilang di scan terakhir. Tetap tercatat beres walau sudah di-scan ulang berkali-kali.
   Kalau muncul lagi, kembali jadi `belum`.
+- `(belum dicek ulang: gitleaks tidak jalan)` = secret dari scan sebelumnya, tapi scan terakhir tidak menjalankan
+  gitleaks (`--no-gitleaks` atau gitleaks tak terpasang). Tetap dihitung `sisa`, BUKAN beres. Sarankan scan ulang
+  dengan gitleaks untuk memastikan.
 - `dicek aman` = masih terdeteksi, tapi sudah diperiksa orang dan dinyatakan aman. Skor dan laporan scan
   tidak berubah; hanya checklist ini.
 
@@ -66,7 +69,7 @@ Tanda ini disimpan di laptop ini saja (`dicek.json` di folder riwayat app), tida
 
 Aturan saat menjelaskan hasil:
 
-- `belum di-scan` artinya tidak ada data, BUKAN aman. Tawarkan scan dengan skill flutterscan.
+- `belum di-scan` artinya tidak ada data, BUKAN aman. Tawarkan scan dengan skill mobilescan.
 - Baris bertanda `sudah lebih dari 7 hari` sudah lama: sebut bahwa hasilnya mungkin tidak mencerminkan
   build sekarang dan tawarkan scan ulang.
 - `(belum dicek ulang: gitleaks tidak jalan)` = secret dari scan sebelumnya yang tidak bisa dicek di scan

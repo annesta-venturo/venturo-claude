@@ -134,39 +134,44 @@ def _nsc_files(a, ref: str) -> list[str]:
     return [f for f in a.get_files() if f.startswith("res/") and f.endswith(".xml")]
 
 
-def apk_facts(apk_path: str) -> dict:
-    from androguard.core.apk import APK
-    a = APK(apk_path)
-    NS = "{http://schemas.android.com/apk/res/android}"
-    mani = a.get_android_manifest_xml()      # <manifest> lxml (parsing STRUKTURAL, bukan regex)
-    app = mani.find("application") if mani is not None else None
+ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
+RES_KEYS = ("google_api_key", "firebase_database_url", "gcm_defaultSenderId", "google_app_id")
 
-    def gattr(el, name):
-        return el.get(NS + name) if el is not None else None
 
-    # flags dari <application> (nilai eksplisit atau None bila atribut absen)
-    cleartext_attr = gattr(app, "usesCleartextTraffic")
-    allow_backup_attr = gattr(app, "allowBackup")
-    debuggable = gattr(app, "debuggable") == "true"
+def _app_attr(app, name: str) -> str | None:
+    """Atribut android:<name> di <application>: nilai eksplisit, atau None bila atribut absen."""
+    return app.get(ANDROID_NS + name) if app is not None else None
 
+
+def _pkg_strings(res, pkg: str):
+    """(key, nilai) RES_KEYS yang terisi di satu paket resources. Lazy: error di tengah tetap
+    menyisakan key yang sudah terbaca sebelumnya."""
+    for key in RES_KEYS:
+        val = res.get_string(pkg, key)
+        if val:
+            yield key, val
+
+
+def _resource_keys(a) -> tuple[list[str], str | None]:
+    """Nama key Google/Firebase di resources.arsc + URL Realtime Database (URL bukan rahasia)."""
     res_keys, firebase_url = [], None
     try:
         res = a.get_android_resources()
         for pkg in res.get_packages_names():
-            for key in ("google_api_key", "firebase_database_url", "gcm_defaultSenderId", "google_app_id"):
-                val = res.get_string(pkg, key)
-                if val:
-                    res_keys.append(key)
-                    if key == "firebase_database_url":  # URL bukan rahasia -> boleh tampil
-                        # host saja: URL bisa membawa ?auth=<token> / userinfo
-                        firebase_url = host_only(val[-1] if isinstance(val, (list, tuple)) else val)
-    except Exception:
+            for key, val in _pkg_strings(res, pkg):
+                res_keys.append(key)
+                if key == "firebase_database_url":  # URL bukan rahasia -> boleh tampil
+                    # host saja: URL bisa membawa ?auth=<token> / userinfo
+                    firebase_url = host_only(val[-1] if isinstance(val, (list, tuple)) else val)
+    except Exception:   # resources.arsc tak terbaca: key dianggap tak ada, aturan lain tetap jalan
         pass
+    return res_keys, firebase_url
 
-    # network_security_config: hanya file yang ditunjuk android:networkSecurityConfig yang aktif.
-    # Tanpa atribut itu Android tak memakai NSC sama sekali (file NSC milik library diabaikan).
+
+def _active_nsc(a, nsc_ref: str | None) -> dict:
+    """network_security_config yang aktif. Hanya file yang ditunjuk android:networkSecurityConfig
+    yang dipakai; tanpa atribut itu Android tak memakai NSC sama sekali (file NSC library diabaikan)."""
     nsc = {"found": False, "trust_user_ca": False, "cleartext_permitted": False, "pinning": False, "raw": ""}
-    nsc_ref = gattr(app, "networkSecurityConfig")
     try:
         from androguard.core.axml import AXMLPrinter
         candidates = _nsc_files(a, nsc_ref) if nsc_ref else []
@@ -179,15 +184,21 @@ def apk_facts(apk_path: str) -> dict:
                 continue
             nsc = nsc_facts(nsc_xml)
             break
-    except Exception:
+    except Exception:   # resources/NSC tak terbaca: dianggap tanpa NSC, aturan lain tetap jalan
         pass
+    return nsc
 
-    comps = parse_components(app, NS)
-    exported_sorted = comps["exported"]
-    exported_xml = comps["exported_xml"]
-    exported_guard = comps["exported_guard"]
-    providers = comps["providers"]
-    deeplinks = comps["deeplinks"]
+
+def apk_facts(apk_path: str) -> dict:
+    from androguard.core.apk import APK
+    a = APK(apk_path)
+    mani = a.get_android_manifest_xml()      # <manifest> lxml (parsing STRUKTURAL, bukan regex)
+    app = mani.find("application") if mani is not None else None
+    res_keys, firebase_url = _resource_keys(a)
+    comps = parse_components(app, ANDROID_NS)
+    # flags dari <application> (nilai eksplisit atau None bila atribut absen)
+    cleartext_attr = _app_attr(app, "usesCleartextTraffic")
+    allow_backup_attr = _app_attr(app, "allowBackup")
     return {
         "package": a.get_package(),
         "app_label": _safe(a.get_app_name),                # nama yang tampil di HP (judul laporan)
@@ -195,14 +206,14 @@ def apk_facts(apk_path: str) -> dict:
         "min_sdk": int(a.get_min_sdk_version() or 0),
         "target_sdk": int(a.get_target_sdk_version() or 0),
         "permissions": sorted(a.get_permissions()),
-        "exported": exported_sorted,
-        "exported_xml": exported_xml,
-        "exported_guard": exported_guard,                  # {name: {permission, implicit, tag}}
-        "providers": providers,                            # provider ter-ekspor
+        "exported": comps["exported"],
+        "exported_xml": comps["exported_xml"],
+        "exported_guard": comps["exported_guard"],         # {name: {permission, implicit, tag}}
+        "providers": comps["providers"],                   # provider ter-ekspor
         "firebase_url": firebase_url,
         "cleartext": cleartext_attr == "true",
         "cleartext_attr": cleartext_attr,                  # "true"/"false"/None(absen)
-        "debuggable": debuggable,
+        "debuggable": _app_attr(app, "debuggable") == "true",
         "allow_backup": allow_backup_attr == "true",
         "allow_backup_attr": allow_backup_attr,            # "true"/"false"/None(absen)
         "sig_v1": bool(a.is_signed_v1()),
@@ -211,8 +222,8 @@ def apk_facts(apk_path: str) -> dict:
         # CN penanda tangan (v1/v2/v3); None = sertifikat tak terbaca -> aturan debug-key diam, bukan "aman"
         "signer_cns": _safe(lambda: sorted({c.subject.native.get("common_name") or "" for c in a.get_certificates()})),
         "res_keys": res_keys,
-        "nsc": nsc,
-        "deeplinks": deeplinks,
+        "nsc": _active_nsc(a, _app_attr(app, "networkSecurityConfig")),
+        "deeplinks": comps["deeplinks"],
         "is_flutter": any("libflutter.so" in n for n in a.get_files()),
         "libapp_too_large": _libapp_too_large(apk_path),
         "android_plugins": android_plugins(a.get_all_dex()),
@@ -369,21 +380,33 @@ def _is_placeholder_host(host: str) -> bool:
     return any(_PLACEHOLDER_LABEL.match(lbl) for lbl in host.split("."))
 
 
+_TLD = r"(?:id|app|com|io|net|co|org|dev|xyz|co\.id|or\.id|cloud|site|tech|info|biz|my\.id)"
+
+# domain namespace/skema XML & dokumentasi yg sering tertanam di data library (ICU, XML,
+# parser) -> BUKAN backend app. Dipakai menyaring cleartext_urls. TIDAK memuat localhost/
+# 127.0.0.1: endpoint lokal/lab tetap dilaporkan apa adanya.
+_DOC_BLOCK = ("w3.org", "ibm.com", "purl.org", "xml.org", "xmlpull.org", "oasis-open.org",
+              "apache.org", "json.org", "mozilla", "schemas.android", "android.com",
+              "slf4j.org", "example.com", "example.org", "w3schools")
+MAX_HOSTS, MAX_ENDPOINTS = 20, 40   # potongan daftar host / path API di fakta
+MAX_LISTED = 10                     # potongan daftar URL http, bucket, dan key prefs
+MAX_DART_KEYS, MAX_RASP_SIGNALS = 5, 8
+HTTP_PREFIX = "http://"
+
+
 def _facts_from_text(txt: str) -> dict:
     """Ekstraksi fakta berbasis-TEKS dari string mentah libapp.so (lihat mine_strings).
     Version-proof: tak bergantung versi Dart, tanpa decompile."""
-    TLD = r"(?:id|app|com|io|net|co|org|dev|xyz|co\.id|or\.id|cloud|site|tech|info|biz|my\.id)"
+    return {**_network_facts(txt), **_crypto_facts(txt), **_secret_facts(txt), **_behavior_facts(txt),
+            **_rasp_webview_facts(txt), **_raw_lines(txt)}
+
+
+def _network_facts(txt: str) -> dict:
+    """Host backend, path API, nama paket Dart terbaca, dan URL http polos."""
     # ekstrak HOST saja (tanpa path), lalu buang domain library/dokumentasi (FP di laporan)
-    HOST_BLOCK = _HOST_BLOCK
-    # domain namespace/skema XML & dokumentasi yg sering tertanam di data library (ICU, XML,
-    # parser) -> BUKAN backend app. Dipakai menyaring cleartext_urls. TIDAK memuat localhost/
-    # 127.0.0.1: endpoint lokal/lab tetap dilaporkan apa adanya.
-    DOC_BLOCK = ("w3.org", "ibm.com", "purl.org", "xml.org", "xmlpull.org", "oasis-open.org",
-                 "apache.org", "json.org", "mozilla", "schemas.android", "android.com",
-                 "slf4j.org", "example.com", "example.org", "w3schools")
-    host_rx = re.compile(rf"https?://([A-Za-z0-9][A-Za-z0-9.-]*\.{TLD})(?![A-Za-z])", re.I)
+    host_rx = re.compile(rf"https?://([A-Za-z0-9][A-Za-z0-9.-]*\.{_TLD})(?![A-Za-z])", re.I)
     hosts = sorted({h.lower() for h in host_rx.findall(txt)
-                    if "." in h and not any(b in h.lower() for b in HOST_BLOCK)
+                    if "." in h and not any(b in h.lower() for b in _HOST_BLOCK)
                     and not _is_placeholder_host(h.lower())})
     # path API — baik berdiri sendiri ("/api/..") maupun di dalam URL penuh
     # ("http://host/api/.."). Sebelumnya hanya yang berdiri sendiri → URL penuh luput.
@@ -393,19 +416,34 @@ def _facts_from_text(txt: str) -> dict:
     # app TAK di-obfuscate menyisakan banyak nama paket utuh; --obfuscate mengacaknya habis.
     readable_dart_pkgs = len(set(re.findall(r'package:[a-z0-9_]+/[a-z0-9_/]+\.dart', txt)))
     return {
-        "hosts": hosts[:20],
-        "endpoints": endpoints[:40],          # dipakai di dalam (sensitivitas), tak pernah ditampilkan
-        "endpoint_count": len(endpoints),     # jumlah sebenarnya (daftar di atas dipotong 40)
+        "hosts": hosts[:MAX_HOSTS],
+        "endpoints": endpoints[:MAX_ENDPOINTS],   # dipakai di dalam (sensitivitas), tak pernah ditampilkan
+        "endpoint_count": len(endpoints),          # jumlah sebenarnya (daftar di atas dipotong MAX_ENDPOINTS)
         "readable_dart_pkgs": readable_dart_pkgs,
         # URL http polos (cleartext) tertanam, termasuk localhost (statis tak bisa memastikan
         # server benar melayani cleartext → temuan ditandai needs-dynamic).
         # host tanpa titik selain localhost = teks petunjuk terjemahan (http://deine-server-ip), bukan URL
-        # URL yang diikuti '@' = bagian userinfo (user:password@host), bukan host: dilewati
-        "cleartext_urls": sorted({u for u in [m.group(0) for m in re.finditer(r'http://[A-Za-z0-9.\-]+(?::\d{2,5})?(?![\w.-])(?![^\s/"\'@]*@)', txt)]
-                                  + [f"http://{h}" for h in re.findall(r'http://[^\s/@"\']+@([A-Za-z0-9.\-]+)', txt)]
-                                  if not any(b in u.lower() for b in DOC_BLOCK)
-                                  and not _is_placeholder_host(u[7:].split(":")[0].lower())
-                                  and ("." in u[7:] or u[7:].split(":")[0] == "localhost")})[:10],
+        "cleartext_urls": _cleartext_urls(txt),
+    }
+
+
+def _is_backend_http_url(u: str) -> bool:
+    host = u[len(HTTP_PREFIX):]
+    return (not any(b in u.lower() for b in _DOC_BLOCK)
+            and not _is_placeholder_host(host.split(":")[0].lower())
+            and ("." in host or host.split(":")[0] == "localhost"))
+
+
+def _cleartext_urls(txt: str) -> list[str]:
+    # URL yang diikuti '@' = bagian userinfo (user:password@host), bukan host: diganti host setelah '@'
+    found = [m.group(0) for m in re.finditer(r'http://[A-Za-z0-9.\-]+(?::\d{2,5})?(?![\w.-])(?![^\s/"\'@]*@)', txt)]
+    found += [f"http://{h}" for h in re.findall(r'http://[^\s/@"\']+@([A-Za-z0-9.\-]+)', txt)]
+    return sorted({u for u in found if _is_backend_http_url(u)})[:MAX_LISTED]
+
+
+def _crypto_facts(txt: str) -> dict:
+    """Nama cipher flutter_secure_storage dan transformasi crypto Java/Dart."""
+    return {
         # Token ber-garis-bawah = NAMA ENUM cipher flutter_secure_storage (Android), BUKAN kode
         # crypto app. v9 default CBC + RSA PKCS1; v10+ default GCM + OAEP. Nama enum yang tak
         # dipakai ikut terbuang tree-shaking, jadi CBC tanpa GCM = app memakai default v9.
@@ -414,14 +452,26 @@ def _facts_from_text(txt: str) -> dict:
         "rsa_pkcs1": "RSA_ECB_PKCS1Padding" in txt,
         "rsa_pkcs1_java": "RSA/ECB/PKCS1" in txt,   # bentuk transformasi Java: crypto app sungguhan
         "hmac": bool(re.search(r"Hmac|HMAC", txt)),
+    }
+
+
+def _secret_facts(txt: str) -> dict:
+    """Bucket Firebase, key Google, secret berketepatan tinggi, dan key Supabase/JWT di biner."""
+    return {
         # bucket Firebase Storage (tanpa skema http:// → luput dari host_rx) & key Google
         # yang terkubur di snapshot Dart (gitleaks sering lewat di .so biner)
         "fb_buckets": sorted({b.lower() for b in re.findall(
-            r'[a-z0-9][a-z0-9.-]*\.(?:firebasestorage\.app|appspot\.com)', txt, re.I)})[:10],
-        "dart_api_keys": (aiza := sorted(set(re.findall(r'AIza[A-Za-z0-9_-]{35}', txt)))[:5]),
+            r'[a-z0-9][a-z0-9.-]*\.(?:firebasestorage\.app|appspot\.com)', txt, re.I)})[:MAX_LISTED],
+        "dart_api_keys": (aiza := sorted(set(re.findall(r'AIza[A-Za-z0-9_-]{35}', txt)))[:MAX_DART_KEYS]),
         "dart_api_key_digests": [gitleaks_run.value_digest(k) for k in aiza],
         "embedded_secrets": scan_embedded_secrets(txt),   # AWS/GitHub/Stripe/PEM di biner (gitleaks lewati .so)
         "backend_keys": scan_backend_keys(txt),           # Supabase sb_*/JWT, diklasifikasi secret/public/token
+    }
+
+
+def _behavior_facts(txt: str) -> dict:
+    """Sentry, lokasi, pinning, penyimpanan aman, dan key SharedPreferences bernama sensitif."""
+    return {
         "sentry_setuser": "setUser" in txt and "Sentry" in txt,
         "sentry_disabled": bool(re.search(r"Sentry disabled|SENTRY_DSN[^\n]*(?:tidak|not|kosong|empty)", txt, re.I)),
         "loc_stream": _loc_stream(txt),
@@ -441,13 +491,25 @@ def _facts_from_text(txt: str) -> dict:
         "shared_prefs": bool(re.search(r"SharedPreferences(?!<)", txt)),
         # hanya KATA sensitifnya (password/token/...), bukan teks key: teks itu bisa saja nilai, bukan nama
         "sensitive_pref_keys": sorted({m.group(1) for m in re.finditer(
-            r'"[a-z0-9_]*(token|password|passwd|secret|api_?key|credential|jwt|refresh|session)[a-z0-9_]*"', txt)}),  # TANPA re.I: key storage = snake_case; hindari FP simbol CamelCase framework
+            r'"[a-z0-9_]*(token|password|passwd|secret|api_?key|credential|jwt|refresh|session)[a-z0-9_]*"', txt)}),  # TANPA re.I: key storage = snake_case
+    }
+
+
+def _rasp_webview_facts(txt: str) -> dict:
+    """Sinyal RASP/anti-tamper dan WebView."""
+    return {
         # RASP/anti-tamper runtime (freeRASP/Talsec/RootBeer/anti-frida)
         "rasp": bool(re.search(_RASP_RX, txt)),
-        "rasp_signals": sorted({m.lower() for m in re.findall(_RASP_RX, txt)})[:8],
+        "rasp_signals": sorted({m.lower() for m in re.findall(_RASP_RX, txt)})[:MAX_RASP_SIGNALS],
         "raw_rasp": _grep(txt, _RASP_RX),
         "webview": bool(re.search(r"webview_flutter|InAppWebView|WebViewController|android\.webkit\.WebView", txt)),
         "webview_js": bool(re.search(r"JavascriptMode\.unrestricted|setJavaScriptEnabled|addJavascriptChannel|javaScriptEnabled", txt)),
+    }
+
+
+def _raw_lines(txt: str) -> dict:
+    """Baris mentah string libapp.so sebagai bukti yang bisa ditelusuri."""
+    return {
         # baris mentah string libapp.so (bukti yang bisa ditelusuri)
         "raw_crypto": _grep(txt, r"AES_(?:GCM|CBC)|RSA_ECB_(?:PKCS1Padding|OAEPPadding|OAEPwithSHA_\d+andMGF1Padding)|Hmac|HMAC|PKCS7"),
         "raw_sentry": _grep(txt, r"setUser|beforeSend|Sentry"),

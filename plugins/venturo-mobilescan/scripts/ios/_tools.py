@@ -17,7 +17,7 @@ from typing import Callable, Iterator, List, Optional, Tuple
 from .common import Finding, redact_secret
 
 # gitleaks dipakai bareng scan APK/source: env eksplisit menang, selain itu cari di PATH.
-GITLEAKS = os.environ.get("FLUTTERSCAN_GITLEAKS") or shutil.which("gitleaks")
+GITLEAKS = os.environ.get("MOBILESCAN_GITLEAKS") or shutil.which("gitleaks")
 
 
 class StepProgress:
@@ -89,7 +89,7 @@ def run_gitleaks(target_dir: Path) -> Tuple[bool, List[Finding], str]:
     """Pindai folder aset IPA yang sudah diekstrak lewat gitleaks_run: gitleaks tak pernah mengeluarkan
     nilai secret, hanya hash bergaram (untuk ID temuan). Finding cuma menyebut jenis aturan + lokasi."""
     if not GITLEAKS or not Path(GITLEAKS).is_file():
-        return False, [], "gitleaks tidak terpasang (set FLUTTERSCAN_GITLEAKS atau pasang di PATH)"
+        return False, [], "gitleaks tidak terpasang (set MOBILESCAN_GITLEAKS atau pasang di PATH)"
     import gitleaks_run   # jalur yang sama dengan APK/source: nilai secret tak pernah keluar dari gitleaks
     (target_dir / gitleaks_run.IGNORE_FILE).unlink(missing_ok=True)   # isi IPA tak boleh membungkam gitleaks
     try:
