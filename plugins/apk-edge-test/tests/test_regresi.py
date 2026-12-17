@@ -4,10 +4,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import common  # noqa: E402
+import record  # noqa: E402
 import regresi  # noqa: E402
 import report  # noqa: E402
 
@@ -91,6 +93,100 @@ class Regresi(unittest.TestCase):
             self.assertIn(regresi.TIDAK_DIUJI, html)
             self.assertIn("Uji ulang dulu", regresi.catatan_setup(kini, Path(tmp)))
         self.assertEqual(report.regresi_section(None), "")
+
+
+
+def sesi_uji_ulang(tmp):
+    """Sesi penuh kemarin dengan 3 temuan + sesi uji ulang hari ini."""
+    lama = buat_sesi(tmp, "penuh", "a.b", "2026-12-11T10:00:00+07:00")
+    for kode, judul in (("T-01", "Login spasi tanpa validasi"), ("T-02", "Scan QR diam"), ("T-03", "Back keluar app")):
+        lama.append_jsonl("findings.jsonl", dict(temuan(kode, "edge-input", "Login", judul), langkah=["Buka login", "Isi spasi"],
+                                                 expected="Ditolak", actual="Diterima", tingkat="medium"))
+    kini = buat_sesi(tmp, "kini", "a.b", "2026-12-15T10:00:00+07:00")
+    kini.data.update(mode=regresi.UJI_ULANG, uji_ulang={"dari": "penuh", "temuan": ["T-01", "T-02", "T-03"]})
+    kini.save()
+    return lama, kini
+
+
+class UjiUlang(unittest.TestCase):
+    def test_setup_butuh_sesi_dengan_temuan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(common.Gagal):
+                regresi.temuan_uji_ulang("a.b", "2026-12-15T10:00:00+07:00", Path(tmp) / "x", Path(tmp))
+            buat_sesi(tmp, "bersih", "a.b", "2026-12-10T10:00:00+07:00")
+            with self.assertRaises(common.Gagal):  # sesi sebelumnya tanpa temuan
+                regresi.temuan_uji_ulang("a.b", "2026-12-15T10:00:00+07:00", Path(tmp) / "x", Path(tmp))
+            sesi_uji_ulang(tmp)
+            batal = buat_sesi(tmp, "batal", "a.b", "2026-12-14T10:00:00+07:00")  # sesi lebih baru tanpa temuan
+            batal.data["lingkungan"] = "production"
+            batal.save()
+            prev, items = regresi.temuan_uji_ulang("a.b", "2026-12-15T10:00:00+07:00", Path(tmp) / "kini", Path(tmp))
+            self.assertEqual((prev.dir.name, len(items)), ("penuh", 3))
+            batal.append_jsonl("findings.jsonl", temuan("T-01", "edge-input", "Login", "Prod"))
+            prev, _ = regresi.temuan_uji_ulang("a.b", "2026-12-15T10:00:00+07:00", Path(tmp) / "kini", Path(tmp))
+            self.assertEqual(prev.dir.name, "batal")  # terbaru yang punya temuan
+            lama = common.Sesi(Path(tmp) / "penuh")
+            lama.data["lingkungan"] = "staging"
+            lama.save()
+            prev, _ = regresi.temuan_uji_ulang("a.b", "2026-12-15T10:00:00+07:00", Path(tmp) / "kini", Path(tmp),
+                                               lingkungan="staging")
+            self.assertEqual(prev.dir.name, "penuh")  # lingkungan sama didahulukan
+            teks = regresi.catatan_uji_ulang(prev, items)
+            self.assertIn("MODE UJI ULANG: 3 temuan", teks)
+            self.assertIn("  2. Isi spasi", teks)
+            self.assertIn("Sebelumnya terjadi: Diterima", teks)
+
+    def test_status_dari_case_ulang(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lama, kini = sesi_uji_ulang(tmp)
+            kini.append_jsonl("findings.jsonl", temuan("T-01", "edge-input", "Login", "Login spasi masih diterima"))
+            kini.append_jsonl("findings.jsonl", temuan("T-02", "edge-navigasi", "Home", "Crash saat rotasi"))
+            for hasil, ulang, tm in (("fail", "T-01", ["T-01"]), ("pass", "T-02", []), ("blocked", "T-03", [])):
+                kini.append_jsonl("cases.jsonl", {"kategori": regresi.UJI_ULANG, "hasil": hasil, "judul": "x",
+                                                  "ulang": [ulang], "temuan": tm})
+            rows = regresi.regresi(kini, lama)[1]
+            got = [((r["lama"] or {}).get("kode"), (r["baru"] or {}).get("kode"), r["status"]) for r in rows]
+            self.assertEqual(got, [("T-01", "T-01", regresi.MASIH), ("T-02", None, regresi.DIPERBAIKI),
+                                   ("T-03", None, regresi.TIDAK_BISA), (None, "T-02", regresi.BARU)])
+            self.assertEqual(regresi.status_ulang(set()), regresi.TIDAK_BISA)  # belum dicoba
+
+    def test_laporan_uji_ulang(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lama, kini = sesi_uji_ulang(tmp)
+            kini.append_jsonl("cases.jsonl", {"kode": "TC-01", "kategori": regresi.UJI_ULANG, "hasil": "pass",
+                                              "judul": "Login spasi", "ulang": ["T-01"]})
+            kini.save_progress({regresi.UJI_ULANG: {"mulai": 1, "selesai": 601, "menit": 10.0, "batas_menit": 9}})
+            with mock.patch.object(regresi, "sesi_sebelumnya", return_value=lama):
+                html = report.render(kini)
+            self.assertIn("<title>Laporan Uji Ulang NJS", html)
+            self.assertIn("Dari 3 temuan app sebelumnya, 0 masih ada</b>, 1 sudah diperbaiki, dan 2 tidak bisa diuji ulang", html)
+            self.assertLess(html.index("Dibanding pengujian sebelumnya"), html.index('class="matrix"'))
+            self.assertIn(">Uji ulang<", html)
+            self.assertNotIn(">Baru</span>", html)  # tidak ada temuan baru: status opsional disembunyikan
+            self.assertTrue(report.nama_file(kini.data).startswith("Laporan-Uji-Ulang-NJS"))
+
+    def test_sesi_uji_ulang_bukan_pembanding_uji_penuh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lama, kini = sesi_uji_ulang(tmp)
+            penuh = buat_sesi(tmp, "penuh-lagi", "a.b", "2026-12-16T10:00:00+07:00")
+            self.assertEqual(regresi.sesi_sebelumnya(penuh, Path(tmp)).dir.name, "penuh")
+            self.assertEqual(regresi.sesi_sebelumnya(kini, Path(tmp)).dir.name, "penuh")  # dari uji_ulang.dari
+        self.assertIn("tidak terbaca", report.verdict_uji_ulang({}, None, []))
+
+    def test_record_uji_ulang(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, kini = sesi_uji_ulang(tmp)
+            self.assertEqual(record.kategori_sesi(kini), [regresi.UJI_ULANG])
+            self.assertEqual(record.batas_uji_ulang(kini), 9)
+            self.assertEqual(record.cek_ulang(kini, ["T-02", "T-02"]), ["T-02"])
+            with self.assertRaises(common.Gagal):
+                record.cek_ulang(kini, ["T-09"])
+            with self.assertRaises(common.Gagal):
+                record.check_kategori("edge-input", record.kategori_sesi(kini))
+            kini.data = {}
+            self.assertEqual(record.kategori_sesi(kini), record.KATEGORI)  # mode penuh tidak berubah
+            with self.assertRaises(common.Gagal):
+                record.cek_ulang(kini, ["T-01"])
 
 
 if __name__ == "__main__":

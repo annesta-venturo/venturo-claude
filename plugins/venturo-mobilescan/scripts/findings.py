@@ -1,7 +1,20 @@
-"""Struktur temuan + skor (sumber tunggal angka skor). Dipakai rules.py & flutterscan.py."""
+"""Struktur temuan + skor (sumber tunggal angka skor). Dipakai rules.py & mobilescan.py."""
 from __future__ import annotations
 
+from urllib.parse import urlsplit
+
 from cvss_map import rate
+from history import stable_id, unique_id
+from ios.common import HIDDEN, looks_random, safe_scheme, safe_version  # noqa: F401  (satu sumber penyaring teks)
+
+
+def host_only(url: str) -> str:
+    """URL dari file yang dipindai -> skema + host saja (userinfo, path, query bisa berisi token)."""
+    try:
+        u = urlsplit(url.strip())
+    except ValueError:
+        return ""
+    return f"{u.scheme}://{u.hostname}" if u.scheme and u.hostname else ""
 
 SEV_PENALTY = {"critical": 25, "high": 15, "medium": 8, "low": 3, "info": 0}
 # penalti ditimbang keyakinan: temuan tak-terkonfirmasi tak dihukum penuh
@@ -22,11 +35,14 @@ DANGEROUS = {
 class Findings:
     def __init__(self) -> None:
         self.items: list[dict] = []
+        self._ids: set[str] = set()
 
     def add(self, source, severity, confidence, category, title, location, evidence,
-            remediation, cwe=None, tags=None, cvss=None, **extra) -> None:
+            remediation, cwe=None, tags=None, cvss=None, content=None, **extra) -> None:
         f = {
-            "id": f"F{len(self.items) + 1:03d}",
+            # ID tetap antar scan (aturan + lokasi), bukan nomor urut: hasil scan bisa dibandingkan.
+            # content: hash nilai secret (dari gitleaks_run), supaya tanda dicek aman menempel ke nilainya
+            "id": unique_id(stable_id("F", category, location, title, content), self._ids),
             "source": source, "severity": severity, "confidence": confidence,
             "category": category, "title": title, "location": location,
             "evidence": evidence, "remediation": remediation,

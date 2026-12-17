@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import plistlib
 import re
+import shutil
 import tempfile
 import zipfile
 from pathlib import Path
@@ -12,6 +13,8 @@ from typing import List, Optional, Set, Tuple
 from xml.parsers.expat import ExpatError
 
 from .common import (
+    safe_scheme,
+    safe_version,
     Finding,
     ScanSummary,
     ats_global_loads_ignored,
@@ -190,14 +193,14 @@ def _read_info_plist(path: Path) -> dict:
 
 
 def _analyze_info_plist(info: dict, summary: ScanSummary) -> None:
-    ver = str(info.get("CFBundleShortVersionString", ""))
-    build = str(info.get("CFBundleVersion", ""))
+    ver = safe_version(info.get("CFBundleShortVersionString", ""))
+    build = safe_version(info.get("CFBundleVersion", ""))
     summary.package_name = info["CFBundleIdentifier"]
     summary.app_name = str(
         info.get("CFBundleDisplayName") or info.get("CFBundleName") or ""
     ).strip()
     summary.version = format_app_version(ver, build)
-    min_os = info.get("MinimumOSVersion")
+    min_os = safe_version(info.get("MinimumOSVersion")) or None
     summary.metadata["MinimumOSVersion"] = min_os
     summary.metadata["CFBundleExecutable"] = info.get("CFBundleExecutable")
 
@@ -313,6 +316,7 @@ def _analyze_info_plist(info: dict, summary: ScanSummary) -> None:
     for url_type in info.get("CFBundleURLTypes", []):
         if isinstance(url_type, dict):
             url_schemes.extend(url_type.get("CFBundleURLSchemes", []))
+    url_schemes = [safe_scheme(s) for s in url_schemes]
     summary.metadata["url_schemes"] = sorted(set(url_schemes))
     if url_schemes:
         scheme_lines = "\n".join(f"      <string>{s}</string>" for s in sorted(set(url_schemes))[:8])
@@ -437,7 +441,14 @@ def scan_ipa(
                     continue
                 rel = str(fpath.relative_to(app_dir))
                 base_lower = fpath.name.lower()
-                if fpath.suffix.lower() in text_exts or ".env" in base_lower:
+                is_text = fpath.suffix.lower() in text_exts or ".env" in base_lower
+                if use_gitleaks and not is_text:
+                    # gitleaks memindai SEMUA file bundle (seperti scan APK), bukan hanya ekstensi teks:
+                    # secret di .xml/.pem/tanpa ekstensi tak boleh lolos dengan status "ran: true"
+                    staged_file = assets_stage_dir / rel
+                    staged_file.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(fpath, staged_file)
+                if is_text:
                     raw = fpath.read_bytes()
                     if fpath.suffix.lower() == ".plist" and raw.startswith(b"bplist"):
                         text = _plist_bytes_to_text(raw)

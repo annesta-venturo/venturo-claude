@@ -264,7 +264,7 @@
       "name": "apk-edge-test",
       "source": "./plugins/apk-edge-test",
       "description": "Negative/destructive edge case test + audit keamanan (OWASP MASVS) untuk APK Android milik tim, langsung dari sesi Claude Code dengan HP tersambung USB. Claude memakai app lewat skrip adb (Python stdlib, tanpa server/MCP): 7 kategori edge case (input, interaksi, jaringan, navigasi, siklus, destruktif, keamanan), aksi destruktif (mode pesawat, kill, monkey, rotate, cabut izin), akun uji ditanyakan di terminal Claude (password disamarkan di log/laporan), temuan + screenshot di findings.jsonl, jeda/lanjut per kategori, audit manifest/secret/penyimpanan/log/FLAG_SECURE, dan laporan PDF lewat Edge/Chrome headless.",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "author": {
         "name": "Venturo",
         "email": "dev@venturo.id"
@@ -292,15 +292,15 @@
       ]
     },
     {
-      "name": "venturo-flutterscan",
-      "source": "./plugins/venturo-flutterscan",
-      "description": "Scan keamanan aplikasi Flutter yang deterministik (tanpa AI), statik saja - APK Android dan IPA iOS dalam satu format laporan. Temuan OWASP MASVS/MSTG dengan severity CVSS v4.0 + skor dari manifest/Info.plist, config jaringan (NSC/ATS), entitlements, secret, dan string kode Dart (tanpa decompile), plus scan kebocoran secret di source dan riwayat git (gitleaks --redact) tanpa pernah membaca nilai secret. Skill flutterscan membaca hasil JSON lalu mengarahkan ke perbaikan di source; temuan backend jadi draft tiket. Opsional, tidak dipasang arsenal-setup.sh.",
-      "version": "0.4.0",
+      "name": "venturo-mobilescan",
+      "source": "./plugins/venturo-mobilescan",
+      "description": "Scan keamanan aplikasi Flutter yang deterministik (tanpa AI), statik saja - APK Android dan IPA iOS dalam satu format laporan. Temuan OWASP MASVS/MSTG dengan severity CVSS v4.0 + skor dari manifest/Info.plist, config jaringan (NSC/ATS), entitlements, secret, dan string kode Dart (tanpa decompile), plus scan kebocoran secret di source dan riwayat git (gitleaks --redact) tanpa pernah membaca nilai secret. Skill mobilescan membaca hasil JSON lalu mengarahkan ke perbaikan di source; temuan backend jadi draft tiket. Opsional, tidak dipasang arsenal-setup.sh.",
+      "version": "0.5.0",
       "author": {
         "name": "Venturo",
         "email": "dev@venturo.id"
       },
-      "homepage": "https://github.com/venturo-id/venturo-claude/tree/production/plugins/venturo-flutterscan",
+      "homepage": "https://github.com/venturo-id/venturo-claude/tree/production/plugins/venturo-mobilescan",
       "repository": "https://github.com/venturo-id/venturo-claude",
       "license": "MIT",
       "keywords": [

@@ -80,7 +80,18 @@ Di akhir, Claude memberi path PDF di `./hasil/`, jumlah temuan per tingkat, dan 
 
 - Berhenti kapan saja: tekan **Esc**. Kembalikan setelan HP seperti sebelum tes: minta Claude "reset HP" (atau `python3 scripts/device.py reset`).
 - Lanjut: jalankan perintah yang sama dengan APK yang sama di hari yang sama. Kategori yang sudah selesai dilewati.
+- Kabel tercabut atau HP terkunci di tengah tes: waktu kategori dijeda otomatis. Colok ulang, buka kunci HP, lalu jawab pertanyaan Claude; kategori dilanjutkan tanpa mengulang test case yang sudah dicatat, dan laporan mencatat jedanya (durasi kategori memakai waktu aktif).
 - Tes ulang dari awal: hapus folder `~/.apk-edge-test/sesi/<package>-v<versi>-<staging|production>-<tanggal>/`.
+
+### Uji ulang build perbaikan
+
+Saat developer mengirim build perbaikan, cukup uji ulang temuan sesi sebelumnya (±30 menit, bukan 1-2 jam):
+
+```
+/apk-edge-test:apk-edge-test njs-fix.apk, uji ulang temuan kemarin
+```
+
+Claude menjalankan `setup --uji-ulang`: hanya temuan sesi terakhir untuk package yang sama yang diuji ulang, dengan langkah reproduksi yang sama, lalu audit keamanan dijalankan lagi. Hasilnya `hasil/Laporan-Uji-Ulang-<App>-v<versi>-<Staging|Production>-<tanggal>.pdf`: tiap temuan lama berstatus Masih ada, Sudah diperbaiki, atau Tidak bisa diuji ulang. Uji penuh tetap dipakai untuk build dengan fitur baru.
 
 ### Masalah umum
 
@@ -102,6 +113,8 @@ hasil/
   Laporan-Pengujian-NJS-QC-v1.0.7-Staging-2026-12-10.html
 ```
 
+Crash, ANR, dan Unhandled Exception Flutter dicek otomatis setelah tiap aksi di HP (kecuali saat app sengaja dimatikan); temuan crash memuat potongan logcat (maks 30 baris, password/token disamarkan) yang bisa dilipat di HTML dan tercetak di PDF.
+
 Isi laporan: kalimat kesimpulan, matriks hasil test case per kategori (Aman / Bermasalah / Tidak bisa diuji), info sesi, temuan app (T) dan audit keamanan (S) digabung urut tingkat dengan screenshot, lalu semua test case per kategori (ringkasan agen AI, langkah, seharusnya dan yang terjadi, hasil). Baris test case bermasalah tertaut ke kartu temuannya. Bila ada sesi sebelumnya untuk package yang sama (versi/HP/lingkungan boleh beda), laporan menambah bagian "Dibanding pengujian sebelumnya": tiap temuan diberi status Masih ada, Baru, Sudah diperbaiki, atau Tidak diuji ulang. HTML berdiri sendiri (screenshot tertanam), bisa dibuka di browser mana pun.
 
 Data kerja Claude (log aksi, temuan mentah `findings.jsonl`/`cases.jsonl`/`audit.json`, screenshot) disimpan terpisah di `~/.apk-edge-test/sesi/<package>-v<versi>-<staging|production>-<tanggal>/`, tidak perlu dibuka kecuali untuk debugging.
@@ -109,6 +122,18 @@ Data kerja Claude (log aksi, temuan mentah `findings.jsonl`/`cases.jsonl`/`audit
 ## Kategori edge case
 
 `charters/`: edge-input, edge-interaksi, edge-jaringan, edge-navigasi, edge-siklus, edge-destruktif, edge-keamanan. Tambah kategori: buat `charters/edge-<nama>.md` dan daftarkan namanya di `KATEGORI` pada `scripts/record.py`.
+
+## Test case yang butuh scan QR
+
+Alur inti banyak app (QC NJS, sparepart, HSO) diawali scan QR. Bila user memberi isi QR uji (mis. kode QR staging), Claude menjalankan `scripts/qr.py "<isi>"`: gambar QR dibuat (stdlib, tanpa install) lalu dibuka di layar laptop, dan user cukup mengarahkan kamera belakang HP ke layar saat diminta. Tanpa isi QR uji, langkah yang butuh scan tetap dicatat "Tidak bisa diuji".
+
+Opsi lain yang sudah diriset (2026-12-15):
+
+| Opsi | Hasil |
+|---|---|
+| QR di layar laptop, kamera HP diarahkan user (dipakai) | Jalan di HP fisik mana pun, tanpa ubah app. Semi-otomatis: user memegang HP sebentar per scan. |
+| Kamera virtual emulator (virtual scene berisi gambar QR) | Tanpa campur tangan user, tapi hanya di emulator Android (bukan HP fisik yang dipakai skill ini); QR harus kecil di kanvas besar agar terbaca, dan emulator berat bersama Gradle. Kandidat bila nanti ada mode emulator. |
+| Push gambar QR ke galeri HP (`adb push` + media scan), app memilih dari galeri | Paling otomatis di HP fisik, tapi hanya untuk app yang punya tombol "pilih dari galeri". App Qtrust (NJS QC: `mobile_scanner` kamera saja) tidak punya, jadi tidak dipakai. |
 
 ## Audit keamanan
 

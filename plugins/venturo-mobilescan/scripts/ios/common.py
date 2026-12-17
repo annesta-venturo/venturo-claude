@@ -33,6 +33,7 @@ class Finding:
     evidence: str = ""
     recommendation: str = ""
     code_snippet: str = ""
+    secret_hash: str = ""   # hash bergaram nilai secret (gitleaks_run), hanya untuk ID temuan
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -85,6 +86,92 @@ def load_patterns(rules_path: Path = RULES_PATH) -> dict:
         return json.load(fh)
 
 
+# ---------- teks dari file yang dipindai: hanya bentuk yang dikenal boleh masuk laporan ----------
+
+HIDDEN = "(tidak ditampilkan)"
+
+
+# istilah teknis berangka yang bukan rahasia (PKCS7Padding, SHA256, X509, Base64, UTF8, HS256, OAuth2, v2...)
+KNOWN_TERMS = re.compile(r"(?i)pkcs\d+|sha\d+|aes\d*|x509|base64|utf\d+|[hre]s\d{3}|oauth\d|md5|http2|ipv[46]"
+                         r"|tls\d*|api\d+|v\d+(?=[_-]|$)|\d+x\d+|android\d*|ios\d*")
+
+
+# awalan key/token yang pasti (isi sisanya bisa huruf semua, mis. AWS: AKIA + 16 huruf kapital)
+KNOWN_SECRET_PREFIX = re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}|gh[pousr]_[A-Za-z0-9]{20,}|sk_(?:live|test)_\w{10,}"
+                                 r"|AIza[\w-]{30,}|xox[baprs]-[\w-]{10,}|sb_(?:secret|publishable)_[\w-]{10,}|eyJ[\w-]{10,}")
+
+
+def looks_random(text: str) -> bool:
+    """Ada deretan 12+ karakter huruf+angka bercampur (bentuk key/token), walau dipisah `_`/`-`.
+    Istilah teknis yang dikenal (KNOWN_TERMS) dibuang dulu supaya nama algoritma tak dianggap key."""
+    if KNOWN_SECRET_PREFIX.search(text):   # bentuk key yang dikenal: selalu dianggap key, apa pun isinya
+        return True
+
+    def mixed(seg: str) -> bool:
+        return bool(re.search(r"\d", seg) and re.search(r"[A-Za-z]", seg))
+    for w in re.findall(r"[A-Za-z0-9_-]{12,}", text):
+        segs = [KNOWN_TERMS.sub("", x) for x in re.split(r"[_-]", w)]
+        if any(len(x) >= 12 and mixed(x) for x in segs) or sum(mixed(x) for x in segs) >= 2:
+            return True
+    return False
+
+
+# kolom yang TIDAK berasal dari file yang dipindai, jadi tak disaring: ID/hash buatan tool atau gitleaks,
+# dan teks tetap tulisan tool (saran, alasan, dampak) yang memuat nama algoritma seperti
+# RSA_ECB_OAEPwithSHA_256andMGF1Padding
+KEEP_RAW = frozenset({"id", "mid", "origin_id", "Commit", "commits", "vector", "previous", "time", "SecretHash",
+                      "remediation", "recommendation", "why", "impact", "must_check", "cvss_note", "basis"})
+
+
+# Token berbentuk acak yang tetap boleh tampil karena memang data publik:
+GHSA_RX = re.compile(r"(?i)GHSA(-[a-z0-9]{4}){3}")   # ID advisory (juga di URL osv.dev)
+# nama algoritma JCA: aman bila SELURUHNYA tersusun dari istilah kripto ini (RSA_ECB_OAEPwithSHA_256andMGF1Padding)
+JCA_WORDS = re.compile(r"(?i)rsa|ecb|oaep|with|sha|and|mgf\d|padding|pbkdf2|hmac|aes|gcm|cbc|pkcs\d|no|des|pbe|\d+|[_-]")
+# label host / nama file: diikuti `.domain` atau `.ext` lalu batas (bukan segmen JWT `xxx.eyJ...`)
+# hanya TLD / ekstensi dari daftar tetap: `token.toString()`, `x.length;`, `key.Then` tetap disaring
+_TLD = r"com|net|org|io|id|dev|app|co|cloud|me|ai|xyz|info|biz|us|uk|sg|my|jp|cn|in|de|fr|br|au|ru|edu|gov"
+_EXT = r"json|xml|plist|dart|kt|java|swift|m|h|gradle|kts|yaml|yml|properties|txt|env|js|html|so|dex|arsc|png|jpg"
+HOST_OR_FILE_NEXT = re.compile(rf"\.(?:(?:[A-Za-z0-9-]+\.)*(?:{_TLD})(?=$|[/:\s\"')<>,;])|(?:{_EXT})(?=$|[:\s\"')<>,;]))")
+
+
+def _public_token(text: str, m) -> bool:
+    tok = m.group(0)
+    return bool(GHSA_RX.fullmatch(tok) or not JCA_WORDS.sub("", tok) or HOST_OR_FILE_NEXT.match(text, m.end()))
+
+
+def mask_random(text: str) -> str:
+    """Jaring pengaman terakhir: deretan berbentuk key/token (huruf+angka bercampur, 12+) disembunyikan,
+    kecuali bentuk publik yang dikenal: ID GHSA, nama algoritma, label host, dan nama file."""
+    return re.sub(r"[A-Za-z0-9_-]{12,}",
+                  lambda m: m.group(0) if not looks_random(m.group(0)) or _public_token(text, m) else "(disembunyikan)",
+                  text)
+
+
+def public(x, key: str | None = None, drop_hash: bool = False):
+    """Salinan laporan yang aman ditulis/dibaca: semua teks lewat mask_random (kecuali KEEP_RAW).
+    drop_hash=True juga membuang SecretHash (untuk JSON; HTML masih butuh hash untuk ID)."""
+    if isinstance(x, dict):
+        return {k: public(v, k, drop_hash) for k, v in x.items() if not (drop_hash and k == "SecretHash")}
+    if isinstance(x, list):
+        return [public(v, key, drop_hash) for v in x]
+    return mask_random(x) if isinstance(x, str) and key not in KEEP_RAW else x
+
+
+def safe_scheme(value) -> str:
+    """Custom URL scheme: tampil hanya bila berbentuk nama biasa. Scheme seperti `twitterkit-<consumer key>`
+    / `fb<app id>` membawa kredensial/ID, jadi bentuk acak atau segmen panjang disembunyikan."""
+    s = str(value or "")
+    ok = (re.fullmatch(r"[A-Za-z][A-Za-z0-9.+-]{0,30}", s) and not looks_random(s)
+          and all(len(seg) <= 15 for seg in re.split(r"[.+-]", s)) and not re.search(r"\d{4,}", s))
+    return s if ok else "(scheme disembunyikan)"
+
+
+def safe_version(value) -> str:
+    """Nomor versi (`1.2.3`, `2.0.11+13`, `1.0.0-rc1`); bentuk lain tidak ditampilkan."""
+    v = str(value or "")
+    return v if not v or (re.fullmatch(r"[0-9][\w.+-]{0,29}", v) and not looks_random(v)) else HIDDEN
+
+
 def format_app_version(version_name: str, version_code: str) -> str:
     """Format version string without stripping closing parenthesis."""
     name = version_name.strip()
@@ -94,34 +181,18 @@ def format_app_version(version_name: str, version_code: str) -> str:
     return name or code
 
 
-def redact_secret(value: str, keep_prefix: int = 6, keep_suffix: int = 4) -> str:
-    """Mask sensitive tokens before writing evidence into reports."""
-    cleaned = value.strip()
-    if len(cleaned) <= keep_prefix + keep_suffix + 2:
-        if len(cleaned) <= 4:
-            return "****"
-        return cleaned[:2] + "*" * (len(cleaned) - 4) + cleaned[-2:]
-    return f"{cleaned[:keep_prefix]}...{cleaned[-keep_suffix:]}"
+def redact_secret(value: str, keep_prefix: int = 0, keep_suffix: int = 0) -> str:
+    """Ganti nilai sensitif dengan panjangnya saja: TIDAK ada karakter asli yang keluar (juga awal/akhir).
+    keep_prefix/keep_suffix diabaikan; dipertahankan supaya pemanggil lama tetap jalan."""
+    return f"(disembunyikan, {len(value.strip())} karakter)"
 
 
 def redact_env_preview(raw_bytes: bytes, max_lines: int = 6) -> str:
-    """Render a masked preview of .env file contents without leaking raw secret values."""
+    """Ringkasan .env TANPA isi: hanya jumlah baris berisi. Nama kunci pun tak ditampilkan (bisa saja
+    berupa secret, dan baris tanpa `=` bisa isi private key)."""
     lines = raw_bytes.decode("utf-8", errors="ignore").splitlines()
-    out: List[str] = []
-    for idx, line in enumerate(lines, start=1):
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        if "=" in stripped:
-            k, v = stripped.split("=", 1)
-            v_clean = v.strip().strip("\"'")
-            masked_v = redact_secret(v_clean) if len(v_clean) > 4 else "****"
-            out.append(f"> {idx} | {k.strip()}={masked_v}")
-        else:
-            out.append(f"> {idx} | {stripped[:80]}")
-        if len(out) >= max_lines:
-            break
-    return "\n".join(out)
+    n = sum(1 for ln in lines if ln.strip() and not ln.strip().startswith("#"))
+    return f"{n} baris berisi (isi disembunyikan)"
 
 
 def shannon_entropy(text: str) -> float:
@@ -270,26 +341,9 @@ def extract_line_context(
     show_line_numbers: bool = True,
     max_line_len: int = 140,
 ) -> str:
-    """Format a small, redacted code snippet centered around target_line_1based."""
-    if not lines or target_line_1based < 1 or target_line_1based > len(lines):
-        return ""
-    start = max(1, target_line_1based - radius)
-    end = min(len(lines), target_line_1based + radius)
-    formatted: List[str] = []
-    width = len(str(end))
-    for ln in range(start, end + 1):
-        text_line = lines[ln - 1].rstrip("\r\n")
-        for raw, masked in mask_pairs:
-            if raw and raw in text_line:
-                text_line = text_line.replace(raw, masked)
-        if len(text_line) > max_line_len:
-            text_line = text_line[: max_line_len - 3] + "..."
-        if show_line_numbers:
-            marker = ">" if ln == target_line_1based else " "
-            formatted.append(f"{marker} {ln:>{width}} | {text_line}")
-        else:
-            formatted.append(text_line)
-    return "\n".join(formatted)
+    """Dulu: potongan kode di sekitar temuan. Sekarang selalu kosong: baris sekitar (dan baris temuan
+    sendiri) bisa memuat secret lain yang tak tertangkap pola. Lokasi file:baris tetap ada di temuan."""
+    return ""
 
 
 def scan_text_with_rules(
