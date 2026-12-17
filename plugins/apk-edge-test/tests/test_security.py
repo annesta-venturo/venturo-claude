@@ -135,6 +135,14 @@ class SecurityAudit(unittest.TestCase):
         self.assertTrue(any("nilai resource" in t for t in titles))
         self.assertFalse(any("di-debug" in t for t in titles))
 
+    def test_komponen_firebase_auth_jadi_info(self):
+        opened = [{"kind": "activity", "name": "com.google.firebase.auth.internal.GenericIdpActivity"},
+                  {"kind": "activity", "name": "a.b.DeepLink"}]
+        issues = sa.component_issues(opened)
+        self.assertEqual([(i["severity"], i["title"][:1]) for i in issues], [("medium", "1"), ("info", "1")])
+        self.assertNotIn("firebase", issues[0]["evidence"])
+        self.assertEqual([i["severity"] for i in sa.component_issues(opened[:1])], ["info"])
+
     def test_password_pendek_tidak_jadi_temuan_palsu(self):
         log = "I/flutter ( 12345): selesai 1234ms"
         self.assertEqual(sa.log_issues(log, "1234"), [])

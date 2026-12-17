@@ -31,6 +31,8 @@ ROTATION = {"portrait": "0", "landscape": "1"}  # nilai settings system user_rot
 RE_GRANTED = re.compile(r"^\s*([a-zA-Z0-9_.]+\.permission\.[A-Z0-9_]+): granted=true", re.M)
 BACKGROUND_DETIK = (5, 1, 60)  # (default, min, maks)
 MONKEY_EVENT = (200, 50, 500)
+MONKEY_ONLINE = ("\nCatatan: monkey berjalan saat HP online; input acak bisa mengirim chat atau membuat transaksi. App "
+                 "dengan transaksi/chat: `destruct.py network off` dulu, lalu `network on` sesudahnya.")
 
 
 def clamp(value, bounds):
@@ -105,6 +107,7 @@ def kill(sesi, dev, _):
 def monkey(sesi, dev, a):
     sesi.cek_destruktif("monkey")
     n = clamp(opt_int(a.arg, "jumlah event"), MONKEY_EVENT)
+    online = "" if dev.offline() else MONKEY_ONLINE
     try:
         out = dev.shell(f"monkey -p {shlex.quote(sesi.pkg)} --throttle {MONKEY_THROTTLE_MS} --pct-syskeys 0 "
                         f"--pct-appswitch 0 -v {n}", timeout=MONKEY_TIMEOUT, check=False)
@@ -113,10 +116,10 @@ def monkey(sesi, dev, a):
         raise
     problems = monkey_problems(out)
     if problems:
-        return f"{n} input acak: MONKEY MENDETEKSI MASALAH (catat temuan high):\n" + "\n".join(problems)
+        return f"{n} input acak: MONKEY MENDETEKSI MASALAH (catat temuan high):\n" + "\n".join(problems) + online
     if "Events injected" not in out:
         raise Gagal(f"monkey tidak berjalan (bukan bukti app aman): {out.strip()[-OUTPUT_TAIL:]}")
-    return f"{n} input acak dikirim, tanpa crash/ANR dari monkey"
+    return f"{n} input acak dikirim, tanpa crash/ANR dari monkey{online}"
 
 
 def rotate(sesi, dev, a):

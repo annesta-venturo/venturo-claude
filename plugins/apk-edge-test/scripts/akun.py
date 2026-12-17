@@ -1,6 +1,7 @@
 """Simpan akun uji (email + password) yang diberikan user, di luar folder hasil.
 
   printf '%s' '<password>' | akun.py --email <email> [--paket <package>]
+  akun.py --google <email> [--paket ..]     login "Masuk dengan Google" (akun sudah ada di HP, tanpa password)
   akun.py --hapus [--paket ..]
 
 Claude menanyakan akun ke user di terminal Claude, lalu menyimpannya dengan
@@ -39,6 +40,25 @@ def simpan_akun(pkg, email, password):
     return path
 
 
+def simpan_google(pkg, email):
+    """Akun login Google: hanya email (dipilih di dialog akun Google HP), tanpa password."""
+    email = email.strip()
+    if "@" not in email:
+        raise Gagal("--google butuh email akun Google, mis. qa.tim@gmail.com")
+    path = akun_path(pkg)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"email": email, "google": True}), "utf-8")
+    return path
+
+
+def petunjuk_login(akun):
+    """Cara login dengan akun uji tersimpan (output setup dan akun.py)."""
+    if akun.get("google"):
+        return (f"Google {samar(akun.get('email'))}: tap tombol Masuk dengan Google lalu pilih akun itu di dialog HP "
+                "(tanpa password; akun harus sudah ada di HP)")
+    return f"{samar(akun.get('email'))} (login: ketik --akun email / --akun password)"
+
+
 def samar(email):
     name, _, domain = (email or "").partition("@")
     return f"{name[:2]}***@{domain}" if domain else f"{name[:2]}***"
@@ -48,12 +68,17 @@ def cli(argv):
     p = argparse.ArgumentParser(prog="akun.py")
     p.add_argument("--paket", help="package app (default: sesi aktif)")
     p.add_argument("--email")
+    p.add_argument("--google", metavar="EMAIL", help="akun login Google yang sudah ada di HP (tanpa password)")
     p.add_argument("--hapus", action="store_true")
     a = p.parse_args(argv)
     pkg = a.paket or Sesi.aktif().pkg
     if a.hapus:
         akun_path(pkg).unlink(missing_ok=True)
         print(f"Akun uji {pkg} dihapus.")
+        return
+    if a.google:
+        simpan_google(pkg, a.google)
+        print(f"Akun uji tersimpan untuk {pkg}: {petunjuk_login({'email': a.google, 'google': True})}")
         return
     if sys.stdin.isatty():
         raise Gagal("password dibaca dari stdin: printf '%s' '<password>' | akun.py --email <email>")

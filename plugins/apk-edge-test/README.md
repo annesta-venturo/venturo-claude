@@ -57,6 +57,7 @@ claude --plugin-dir /path/ke/apk-edge-test
 Saat akun untuk app itu belum tersimpan, Claude bertanya di terminal:
 
 - **Pakai akun uji**: pilih "Other", ketik email dan password akun uji yang valid (staging atau production, sesuai APK) dengan format `email password`, mis. `qa.njs@contoh.id Rahasia123`.
+- **Login Google**: app yang masuk lewat tombol "Masuk dengan Google". Ketik email akun Google di "Other"; akun itu harus sudah ditambahkan di HP (Setelan > Akun). Claude memilihnya di dialog akun Google, tanpa password.
 - **Tanpa login**: Claude hanya menguji layar login.
 
 Akun disimpan di `~/.apk-edge-test/akun/<package>.json` dan dipakai lagi di tes berikutnya tanpa ditanya. Password tidak ditulis di log, temuan, maupun laporan (diganti `***`). Pakai akun khusus testing, jangan akun pribadi.
@@ -65,6 +66,7 @@ Ganti atau hapus akun:
 
 ```bash
 printf '%s' '<password-baru>' | python3 scripts/akun.py --paket to.njs.njs_qc --email qa@contoh.id
+python3 scripts/akun.py --paket to.njs.njs_qc --google qa.tim@gmail.com
 python3 scripts/akun.py --paket to.njs.njs_qc --hapus
 ```
 
@@ -141,7 +143,7 @@ Opsi lain yang sudah diriset (2026-12-15):
 
 `scripts/security_audit.py` (bisa tanpa HP: `--statis app.apk`):
 
-- Manifest: `debuggable`, `allowBackup`, `usesCleartextTraffic`, komponen exported tanpa permission.
+- Manifest: `debuggable`, `allowBackup`, `usesCleartextTraffic`, komponen exported tanpa permission (komponen bawaan Firebase/Google Play services, mis. redirect login Firebase Auth, dicatat terpisah sebagai info).
 - Secret tertanam di APK (private key, AWS, GitHub, Slack, JWT, Google API key, endpoint `http://`), nilai disamarkan.
 - `shared_prefs` (hanya bila APK debuggable) dan logcat app: password akun uji / JWT / Bearer tersimpan atau tercetak.
 - FLAG_SECURE: screenshot layar pertama tidak hitam.

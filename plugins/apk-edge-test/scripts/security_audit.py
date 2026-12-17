@@ -31,6 +31,8 @@ RE_ATTR = re.compile(r"^\s*A: (?:android:)?(\w+)\([^)]*\)=(.*)$")
 RE_STR = re.compile(r'^"([^"]*)"')
 RE_HEX = re.compile(r"0x([0-9a-f]+)$")
 COMPONENTS = {"activity", "activity-alias", "service", "receiver", "provider"}
+# komponen exported bawaan library (redirect OAuth Firebase Auth, Play services): bukan kode app, jadi info
+LIB_KOMPONEN = ("com.google.firebase.", "com.google.android.gms.")
 IMPLICIT_EXPORT_SDK = 31  # sebelum Android 12, komponen ber-intent-filter otomatis exported
 HEX_BASE = 16
 APP_ATTRS = {"debuggable": "debuggable", "allowBackup": "allowBackup", "usesCleartextTraffic": "cleartext"}
@@ -137,13 +139,25 @@ def manifest_issues(m):
         out.append(issue("medium", "App mengizinkan koneksi HTTP tanpa enkripsi", "Manifest: android:usesCleartextTraffic=true.",
                          "Matikan cleartext traffic dan pakai HTTPS saja; bila perlu pengecualian, batasi per domain lewat networkSecurityConfig.",
                          ["Cek android:usesCleartextTraffic pada elemen application"]))
-    opened = open_components(m)
-    if opened:
-        names = "; ".join(f"{c['kind']} {c['name']}" for c in opened)
-        out.append(issue("medium", f"{len(opened)} komponen app bisa dibuka app lain tanpa izin",
-                         "Exported tanpa android:permission: " + names,
-                         'Set android:exported="false" bila tidak perlu dipanggil app lain, atau lindungi dengan permission dan validasi data intent.',
+    return out + component_issues(open_components(m))
+
+
+def component_issues(opened):
+    """Komponen exported tanpa permission: milik app = medium; bawaan library (LIB_KOMPONEN) = info."""
+    out = []
+    lib = [c for c in opened if c["name"].startswith(LIB_KOMPONEN)]
+    app = [c for c in opened if c not in lib]
+    if app:
+        out.append(issue("medium", f"{len(app)} komponen app bisa dibuka app lain tanpa izin",
+                         "Exported tanpa android:permission: " + "; ".join(f"{c['kind']} {c['name']}" for c in app),
+                         'Set android:exported="false" bila tidak perlu dipanggil app lain, atau lindungi dengan permission '
+                         "dan validasi data intent.",
                          ["Cek android:exported dan android:permission tiap activity/service/receiver/provider"]))
+    if lib:
+        out.append(issue("info", f"{len(lib)} komponen exported bawaan library (Firebase/Google Play services)",
+                         "Exported tanpa android:permission: " + "; ".join(f"{c['kind']} {c['name']}" for c in lib),
+                         "Umumnya bawaan library (mis. redirect login Firebase Auth), bukan kode app. Cukup pastikan "
+                         "versi library terbaru.", ["aapt dump xmltree app.apk AndroidManifest.xml"]))
     return out
 
 

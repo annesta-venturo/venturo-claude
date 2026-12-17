@@ -220,6 +220,37 @@ class DeviceParsing(unittest.TestCase):
             if os.name == "posix":
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
+    def test_akun_google_tanpa_password(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(akun, "akun_path", lambda pkg: Path(tmp) / f"{pkg}.json"):
+            with redirect_stdout(io.StringIO()) as out:
+                akun.cli(["--paket", "a.b", "--google", "qa.tim@gmail.com"])
+            data = json.loads((Path(tmp) / "a.b.json").read_text("utf-8"))
+            with self.assertRaises(common.Gagal):
+                akun.simpan_google("a.b", "bukan-email")
+        self.assertEqual(data, {"email": "qa.tim@gmail.com", "google": True})
+        self.assertIn("Masuk dengan Google", out.getvalue())
+        self.assertNotIn("qa.tim@", out.getvalue())  # email tersamar
+        self.assertIn("--akun password", akun.petunjuk_login({"email": "qa@x.id", "password": "x"}))
+
+    def test_monkey_online_diberi_panduan(self):
+        sesi, dev = mock.Mock(baca_saja=False, pkg="a.b"), mock.Mock()
+        dev.shell.return_value = "Events injected: 50"
+        dev.offline.return_value = False
+        self.assertIn("network off", destruct.monkey(sesi, dev, mock.Mock(arg="50")))
+        dev.offline.return_value = True
+        self.assertNotIn("network off", destruct.monkey(sesi, dev, mock.Mock(arg="50")))
+
+    def test_temuan_tanpa_shot_diberi_peringatan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "session.json").write_text(json.dumps({"package": "a.b"}))
+            sesi = common.Sesi(tmp)
+            sesi.device = mock.Mock()
+            a = record.build_parser().parse_args(["temuan", "--kategori", "edge-input", "--judul", "x", "--layar", "L",
+                                                  "--expected", "e", "--actual", "a", "--tingkat", "low", "--langkah", "s"])
+            with redirect_stdout(io.StringIO()) as out:
+                record.cmd_temuan(sesi, a)
+        self.assertIn("layar SAAT INI", out.getvalue())
+
     def test_crash_and_monkey(self):
         log = ("E/AndroidRuntime: FATAL EXCEPTION: main\nE/AndroidRuntime: Process: a.b, PID: 1\n"
                "E/ActivityManager: ANR in a.b\nI/flutter: [ERROR] Unhandled Exception: x\nI/Other: ok\n")

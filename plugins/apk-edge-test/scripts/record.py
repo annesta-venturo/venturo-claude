@@ -212,6 +212,8 @@ def cmd_temuan(sesi, a):
         path = sesi.shot_path(f"temuan-{n:02d}")
         sesi.device().screenshot(path)
         shot = str(path)
+        print("Catatan: tanpa --shot, bukti temuan = layar SAAT INI. Dialog/toast yang sudah hilang: catat ulang dengan "
+              "--shot <frame tap-rekam>. Screenshot tidak disamarkan: jangan rekam layar berisi token/HTTP inspector.")
     rec = {"kode": f"T-{n:02d}", "kategori": a.kategori, "judul": a.judul, "tingkat": a.tingkat,
            "layar": a.layar, "langkah": a.langkah, "expected": a.expected, "actual": a.actual,
            "screenshot": str(Path(shot).resolve()), "waktu": now_wib().isoformat(timespec="seconds")}

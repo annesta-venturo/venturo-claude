@@ -31,7 +31,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
 
-from akun import samar
+from akun import petunjuk_login
 import regresi
 from common import (ANIMATION_SETTINGS, CRASH_FILE, CRASH_MAKS_BARIS, HASIL_DIR, PLATFORM_ANDROID, PLATFORM_IOS,
                     PNG_MAGIC, PNG_SIZE, SESI_DIR, Device, Gagal, Sesi, TimeoutGagal, aapt_path, has_control,
@@ -207,9 +207,9 @@ def cmd_setup(a):
 def cetak_akun_dan_lanjutan(sesi):
     """Bagian akhir output setup (Android dan iOS): akun uji, mode baca-saja, kategori yang dilanjutkan, uji ulang."""
     akun = sesi.account()
-    print(f"Akun uji: {samar(akun.get('email'))} (login: ketik --akun email / --akun password)" if akun
+    print(f"Akun uji: {petunjuk_login(akun)}" if akun
           else "Akun uji: BELUM ADA. Tanya user di chat, lalu simpan via stdin: printf '%s' '<password>' | akun.py --email .. "
-               "(atau lanjut tanpa login)")
+               "(login Google: akun.py --google <email>; atau lanjut tanpa login)")
     if sesi.baca_saja:
         print("PRODUCTION BACA-SAJA: jangan tekan Simpan/Kirim/Hapus; monkey, kill, dan edge-destruktif ditolak skrip.")
     done = [k for k, v in sesi.progress().items() if v.get("selesai")]
