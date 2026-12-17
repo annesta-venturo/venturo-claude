@@ -94,9 +94,13 @@ class DeviceParsing(unittest.TestCase):
             device.cmd_hapus_teks(None)  # hanya hint: kosong
         self.assertIn("field kosong", out.getvalue())
         with mock.patch.object(device, "sesi_android", return_value=sesi), \
-                mock.patch.object(device, "dump_ui", return_value=ui("rahasia")), \
-                self.assertRaisesRegex(common.Gagal, "masih berisi 7 karakter"):
-            device.cmd_hapus_teks(None)  # tetap berisi: GAGAL, bukan OK
+                mock.patch.object(device, "dump_ui", side_effect=[ui("rahasia"), ui("rahasi")]), \
+                self.assertRaisesRegex(common.Gagal, "masih berisi 6 karakter"):
+            device.cmd_hapus_teks(None)  # berkurang tapi tetap berisi: GAGAL, bukan OK
+        with mock.patch.object(device, "sesi_android", return_value=sesi), \
+                mock.patch.object(device, "dump_ui", return_value=ui("Email")), redirect_stdout(io.StringIO()) as out:
+            device.cmd_hapus_teks(None)  # placeholder di `text` tanpa atribut hint: tidak berkurang, bukan GAGAL
+        self.assertIn("PERINGATAN: field masih menampilkan 5 karakter", out.getvalue())
         with mock.patch.object(device, "sesi_android", return_value=sesi), \
                 mock.patch.object(device, "dump_ui", return_value=None), redirect_stdout(io.StringIO()) as out:
             device.cmd_hapus_teks(None)  # layar bergerak: tidak bisa dicek, dikatakan terus terang
@@ -353,6 +357,11 @@ class OutputJujur(unittest.TestCase):
         dev.run.return_value = png(2560, 1600)
         self.assertIn("layar diputar ke landscape", destruct.rotate(sesi, dev, a))
         self.assertIn("user_rotation 0", dev.shell.call_args[0][0])
+        tablet = common.Device.__new__(common.Device)
+        with mock.patch.object(common.Device, "screen_size", return_value=(2560, 1600)), \
+                mock.patch.object(common.Device, "shell") as shell:
+            tablet.reset_state()
+        self.assertIn("user_rotation 1", shell.call_args[0][0])  # potret di tablet yang bawaannya landscape
         dev.screen_size.side_effect = common.Gagal("ukuran layar tidak terbaca")
         destruct.rotate(sesi, dev, mock.Mock(arg="portrait"))
         self.assertIn("user_rotation 0", dev.shell.call_args[0][0])  # dianggap bawaan portrait

@@ -167,10 +167,11 @@ def aapt_path():
     return path
 
 
-def run(cmd, timeout=120, check=True):
-    """Jalankan perintah, kembalikan stdout (bytes)."""
+def run(cmd, timeout=120, check=True, masukan=None):
+    """Jalankan perintah, kembalikan stdout (bytes). masukan = stdin (bytes), mis. teks rahasia yang tidak boleh
+    lewat argumen."""
     try:
-        p = subprocess.run(cmd, capture_output=True, timeout=timeout)
+        p = subprocess.run(cmd, capture_output=True, timeout=timeout, input=masukan)
     except subprocess.TimeoutExpired:
         raise TimeoutGagal(f"perintah terlalu lama (> {timeout} dtk): {' '.join(cmd[:4])}") from None
     except OSError as e:  # tool tidak ada/tidak bisa dieksekusi: GAGAL dengan pesan, bukan traceback
@@ -295,9 +296,11 @@ class Device:
         return radios_off(out[:-1]) and out[-1:] == ["OFFLINE"]
 
     def reset_state(self):
-        """Mode pesawat mati, WiFi + data nyala, layar potret (kondisi normal antar kategori)."""
+        """Mode pesawat mati, WiFi + data nyala, layar potret (kondisi normal antar kategori; tablet yang bawaannya
+        landscape juga potret, lihat user_rotation)."""
         self.shell("cmd connectivity airplane-mode disable; svc wifi enable; svc data enable; "
-                   "settings put system accelerometer_rotation 0; settings put system user_rotation 0", check=False)
+                   "settings put system accelerometer_rotation 0; "
+                   f"settings put system user_rotation {user_rotation(self, 'portrait')}", check=False)
 
     def snapshot_settings(self):
         """Setelan HP yang diubah skrip, dibaca saat setup agar bisa dikembalikan."""
@@ -420,6 +423,7 @@ def restore_cmd(orig):
 
 
 RE_WM = re.compile(r"(Physical|Override) size: (\d+)x(\d+)")
+ROTATION = {"portrait": 0, "landscape": 1}  # settings system user_rotation di HP yang bawaannya portrait (user_rotation())
 RE_AM_ERROR = re.compile(r"^Error", re.M)  # baris error `am start`, bukan nama activity yang memuat "Error"
 
 
@@ -432,6 +436,18 @@ def parse_wm_size(out):
     if not w or not h:
         raise Gagal(f"ukuran layar tidak terbaca: {out!r}")
     return w, h
+
+
+def user_rotation(dev, arah):
+    """user_rotation 0 = orientasi bawaan HP (`wm size`): di tablet yang bawaannya landscape, portrait = 1.
+    `wm size` tidak terbaca: dianggap bawaan portrait (seperti HP pada umumnya)."""
+    try:
+        w, h = dev.screen_size()
+    except Terputus:
+        raise
+    except Gagal:
+        w = h = 0
+    return ROTATION[arah] ^ (w > h)
 
 
 RE_PKG = re.compile(r"^package: name='([^']+)'", re.M)

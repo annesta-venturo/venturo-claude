@@ -619,25 +619,41 @@ def hapus_del_cmd(sisa):
     return f"input keyevent {KEY_MOVE_END} " + " ".join([str(KEY_DEL)] * min(len(sisa), CLEAR_KEYS))
 
 
-def cmd_hapus_teks(_):
-    """Ctrl+A + DEL (hapus_teks_cmd), lalu isi field fokus dicek lewat dump UI: masih berisi = Ctrl+Backspace per kata
-    (Android 13+; Android lama tanpa `input keycombination` langsung ke DEL), lalu DEL sepanjang sisa teks. Tetap
-    berisi = GAGAL, bukan OK."""
-    sesi = sesi_android()
-    dev = sesi.device()
-    dev.shell(hapus_teks_cmd())
-    sisa = teks_fokus(dev)
+def hapus_berulang(dev, sisa):
+    """Putaran Ctrl+Backspace (Android 13+) lalu DEL selama field masih berisi; isi field sesudahnya."""
     kombinasi = dev.shell(f"{cek_sdk_kombinasi()} && echo YA", check=False) == "YA"
     for putaran in (hapus_kata_cmd, hapus_del_cmd)[not kombinasi:]:
         if not sisa:
             break
         dev.shell(putaran(sisa), timeout=HAPUS_TIMEOUT)
         sisa = teks_fokus(dev)
-    if sisa:  # panjang saja: isi field bisa password
+    return sisa
+
+
+def catatan_hapus(sisa):
+    """Keterangan hasil hapus-teks. Teks yang tidak berkurang sama sekali biasanya placeholder field kosong: dump UI
+    sebagian Android menaruhnya di `text` tanpa atribut hint (teks_fokus tidak bisa membedakannya)."""
+    if sisa == "":
+        return ": field kosong"
+    if sisa is None:
+        return " (isi field tidak bisa dicek: dump UI tidak tersedia atau tidak ada field fokus)"
+    return (f" (PERINGATAN: field masih menampilkan {len(sisa)} karakter yang tidak berkurang saat dihapus: biasanya "
+            "placeholder field kosong, atau field tidak bisa diedit. Cek `layar` sebelum mencatat hasil)")
+
+
+def cmd_hapus_teks(_):
+    """Ctrl+A + DEL (hapus_teks_cmd), lalu isi field fokus dicek lewat dump UI: masih berisi = Ctrl+Backspace per kata
+    (Android 13+; Android lama tanpa `input keycombination` langsung ke DEL), lalu DEL sepanjang sisa teks. Tetap
+    berisi dan sempat berkurang = GAGAL, bukan OK; tidak berubah sama sekali = peringatan (placeholder)."""
+    sesi = sesi_android()
+    dev = sesi.device()
+    dev.shell(hapus_teks_cmd(), timeout=HAPUS_TIMEOUT)
+    awal = teks_fokus(dev)
+    sisa = hapus_berulang(dev, awal)
+    if sisa and sisa != awal:  # panjang saja: isi field bisa password
         raise Gagal(f"hapus-teks: field masih berisi {len(sisa)} karakter setelah dihapus berulang; isi lama akan ikut "
                     "terkirim. Catat case ini blocked")
-    catatan = (": field kosong" if sisa == "" else
-               " (isi field tidak bisa dicek: dump UI tidak tersedia atau tidak ada field fokus)")
+    catatan = catatan_hapus(sisa)
     sesi.log("hapus-teks" + catatan)
     print(f"OK hapus-teks{catatan} | {sesi.alive_note(dev)}")
 

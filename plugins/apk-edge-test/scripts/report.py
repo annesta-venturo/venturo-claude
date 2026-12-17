@@ -106,16 +106,24 @@ def angka(n):
     return ANGKA[n] if n < len(ANGKA) else str(n)
 
 
+def png_sesi(path, shots_dir):
+    """Path PNG di folder shots/ sesi (hanya header yang dibaca), atau None."""
+    p = Path(path or "").resolve()
+    try:
+        with p.open("rb") as f:
+            ok = Path(shots_dir).resolve() in p.parents and f.read(len(PNG_MAGIC)) == PNG_MAGIC
+    except OSError:
+        return None
+    return p if ok else None
+
+
 def img_data(path, shots_dir):
     """Data URI screenshot; hanya PNG di folder shots/ sesi yang ikut ke laporan."""
-    p = Path(path or "").resolve()
-    if Path(shots_dir).resolve() not in p.parents or not p.is_file():
-        return ""
+    p = png_sesi(path, shots_dir)
     try:
-        data = p.read_bytes()
+        return DATA_URI_PREFIX + base64.b64encode(p.read_bytes()).decode() if p else ""
     except OSError:
         return ""
-    return DATA_URI_PREFIX + base64.b64encode(data).decode() if data.startswith(PNG_MAGIC) else ""
 
 
 def buat_thumbnail(paths, thumb_dir):
@@ -153,12 +161,12 @@ def shot_case(path, shots_dir):
     """Data URI thumbnail bukti case (buat_thumbnail); kosong bila thumbnail tidak ada/basi atau screenshot bukan PNG
     di shots/ sesi. Tidak jatuh ke screenshot utuh: 40+ PNG utuh membuat HTML puluhan MB dan cetak PDF timeout."""
     thumb = Path(shots_dir) / THUMB_DIR / Path(path or "").name
-    return img_data(path, shots_dir) and thumbnail_segar(path, thumb) and img_data(thumb, shots_dir) or ""
+    return png_sesi(path, shots_dir) and thumbnail_segar(path, thumb) and img_data(thumb, shots_dir) or ""
 
 
 def thumbnail_case(cases, shots):
     """Case + data URI thumbnail-nya ("shot"); case yang screenshot-nya ada tapi thumbnail gagal dicatat di stderr."""
-    ada = [Path(c["screenshot"]) for c in cases if img_data(c.get("screenshot"), shots)]
+    ada = [Path(c["screenshot"]) for c in cases if png_sesi(c.get("screenshot"), shots)]
     buat_thumbnail(ada, shots / THUMB_DIR)
     bukti = [{**c, "shot": shot_case(c.get("screenshot"), shots)} for c in cases]  # hanya PNG di shots/ sesi
     tanpa = len(ada) - sum(bool(c["shot"]) for c in bukti)

@@ -64,8 +64,9 @@ TIMEOUT_INSTALL = 600
 AXE_FORMULA = "cameroncooke/axe/axe"
 TIMEOUT_BREW = 900  # detik; brew install AXe pertama kali bisa sekalian update Homebrew
 SIM_BUILD = "iPhoneSimulator"
+TEKS_STDIN = {"axe"}  # tool yang menerima teks `ketik` lewat stdin: password tidak terlihat di daftar proses (ps)
 UI_CMD = {  # argumen tiap aksi UI per tool; tanpa UDID, `--udid <udid>` ditambahkan di akhir
-    "axe": {"tap": lambda x, y: ["tap", "-x", x, "-y", y], "text": lambda t: ["type", "--udid", UDID, "--", t],
+    "axe": {"tap": lambda x, y: ["tap", "-x", x, "-y", y], "text": lambda t: ["type", "--stdin", "--udid", UDID],
             "swipe": lambda x1, y1, x2, y2: ["swipe", "--start-x", x1, "--start-y", y1, "--end-x", x2, "--end-y", y2,
                                              "--duration", SWIPE_DETIK],
             "keys": lambda codes: ["key-sequence", "--keycodes", ",".join(map(str, codes))],
@@ -162,8 +163,9 @@ class IosDevice:
             argv[argv.index(UDID)] = self.serial
         else:
             argv += ["--udid", self.serial]
+        masukan = str(args[0]).encode() if aksi == "text" and tool in TEKS_STDIN else None
         try:
-            return run([tool, *argv]).decode("utf-8", "replace")
+            return run([tool, *argv], masukan=masukan).decode("utf-8", "replace")
         except Terputus:
             raise Terputus(PESAN_TERPUTUS_IOS) from None
         except TimeoutGagal:
@@ -547,7 +549,7 @@ def cmd_hapus_teks(_):
         sebelum = sesudah
     else:
         if any(sebelum):  # putaran terakhir mengosongkan field: bukan GAGAL
-                raise Gagal(f"hapus-teks: isi field masih berkurang setelah {HAPUS_PUTARAN_MAKS * KEYS_PER_PERINTAH} "
+            raise Gagal(f"hapus-teks: isi field masih berkurang setelah {HAPUS_PUTARAN_MAKS * KEYS_PER_PERINTAH} "
                         "backspace; field belum kosong, jalankan hapus-teks lagi")
     selesai_aksi(sesi, dev, "hapus-teks" + catatan_hapus(awal, sebelum))
 

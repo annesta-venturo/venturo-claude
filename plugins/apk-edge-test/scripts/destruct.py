@@ -12,8 +12,8 @@ import re
 import shlex
 import struct
 
-from common import (NETWORK_SETTINGS, PLATFORM_ANDROID, PNG_MAGIC, PNG_SIZE, Gagal, Terputus, jadi_platform, main,
-                    radios_off, sesi_android, to_int)
+from common import (NETWORK_SETTINGS, PLATFORM_ANDROID, PNG_MAGIC, PNG_SIZE, ROTATION, Gagal, jadi_platform, main,
+                    radios_off, sesi_android, to_int, user_rotation)
 
 MONKEY_THROTTLE_MS = 150
 MONKEY_TIMEOUT = 600  # detik
@@ -30,7 +30,6 @@ NETWORK_ON = "cmd connectivity airplane-mode disable; svc wifi enable; svc data 
 # Android < 11 tidak punya `cmd connectivity airplane-mode`: WiFi + data selalu ikut dimatikan
 NETWORK_OFF = "cmd connectivity airplane-mode enable; svc wifi disable; svc data disable"
 KEY_HOME = 3
-ROTATION = {"portrait": 0, "landscape": 1}  # settings system user_rotation di HP yang bawaannya portrait (user_rotation())
 RE_GRANTED = re.compile(r"^\s*([a-zA-Z0-9_.]+\.permission\.[A-Z0-9_]+): granted=true", re.M)
 BACKGROUND_DETIK = (5, 1, 60)  # (default, min, maks)
 MONKEY_EVENT = (200, 50, 500)
@@ -123,18 +122,6 @@ def monkey(sesi, dev, a):
     if "Events injected" not in out:
         raise Gagal(f"monkey tidak berjalan (bukan bukti app aman): {out.strip()[-OUTPUT_TAIL:]}")
     return f"{n} input acak dikirim, tanpa crash/ANR dari monkey{online}"
-
-
-def user_rotation(dev, arah):
-    """user_rotation 0 = orientasi bawaan HP (`wm size`): di tablet yang bawaannya landscape, portrait = 1.
-    `wm size` tidak terbaca: dianggap bawaan portrait (seperti HP pada umumnya)."""
-    try:
-        w, h = dev.screen_size()
-    except Terputus:
-        raise
-    except Gagal:
-        w = h = 0
-    return ROTATION[arah] ^ (w > h)
 
 
 def rotate(sesi, dev, a):

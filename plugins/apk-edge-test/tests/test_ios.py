@@ -143,7 +143,8 @@ class Simulator(unittest.TestCase):
         with mock.patch.object(ios.shutil, "which", side_effect=lambda n: n if n == "axe" else None), \
                 mock.patch.object(ios, "run", return_value=b"") as run:
             ios.IosDevice("U1").ui("text", "-Rahasia1")
-        self.assertEqual(run.call_args[0][0], ["axe", "type", "--udid", "U1", "--", "-Rahasia1"])
+        self.assertEqual(run.call_args[0][0], ["axe", "type", "--stdin", "--udid", "U1"])  # password tidak di argv (ps)
+        self.assertEqual(run.call_args[1]["masukan"], b"-Rahasia1")
         gagal = common.Gagal("axe type --udid U1: Error: element not found")
         with mock.patch.object(ios.shutil, "which", return_value="axe"), mock.patch.object(ios, "run", side_effect=gagal), \
                 self.assertRaises(common.Gagal) as ctx:
@@ -163,7 +164,8 @@ class Simulator(unittest.TestCase):
         with mock.patch.object(ios.shutil, "which", side_effect=lambda n: n if n == "axe" else None), \
                 mock.patch.object(ios, "run", return_value=b"") as run:
             ios.IosDevice("U1").ui("text", ios.UDID)  # teks yang kebetulan sama dengan penanda tetap diketik apa adanya
-        self.assertEqual(run.call_args[0][0], ["axe", "type", "--udid", "U1", "--", ios.UDID])
+        self.assertEqual(run.call_args[0][0], ["axe", "type", "--stdin", "--udid", "U1"])
+        self.assertEqual(run.call_args[1]["masukan"], ios.UDID.encode())
 
     def test_simulator_mati_saat_check_false_dan_penjaga_android(self):
         dev = ios.IosDevice("U1")
