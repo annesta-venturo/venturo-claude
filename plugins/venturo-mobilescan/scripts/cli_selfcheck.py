@@ -4,9 +4,13 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import plistlib
+import re
+import struct
 import sys
 import tempfile
-from contextlib import redirect_stdout
+import zipfile
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -96,7 +100,7 @@ def run_selfcheck(ap: argparse.ArgumentParser) -> int:
     import ios_bridge
     ios_bridge._selfcheck()
     assert cli.ios_ready()[0], "lib wajib scan iOS (cvss) ada -> kemampuan iOS aktif"
-    cli._selfcheck_ios_cli()
+    check_ios_cli()
     import merge
     merge._selfcheck()
     _check_stable_ids()
@@ -208,3 +212,173 @@ def _check_no_gitleaks_history() -> None:
         assert not diff["fixed"] and len(diff["unchecked"]) == 1, diff
         assert "belum dicek ulang" in cli.history_line(diff), cli.history_line(diff)
 
+
+# ---------- CLI untuk IPA (dulu cli._selfcheck_ios_cli) ----------
+IOS_INFO = {"CFBundleIdentifier": "com.example.fixture", "CFBundleExecutable": "Fixture"}
+IOS_ATS = {"NSAllowsArbitraryLoads": True}
+# tata letak Mach-O palsu (nilai dari mach-o/loader.h dan codesign): header 32 byte + 2 load command
+# (40 byte) = data mulai byte 72
+MH_MAGIC_64, CPU_ARM64, MH_EXECUTE, MH_PIE = 0xFEEDFACF, 0x0100000C, 2, 0x200000
+LC_ENCRYPTION_INFO_64, LC_CODE_SIGNATURE, ENC_CMD_SIZE, SIG_CMD_SIZE = 0x2C, 0x1D, 24, 16
+MACHO_CMDS_SIZE, MACHO_DATA_OFF = 40, 72
+CSMAGIC_SUPERBLOB, CSMAGIC_ENTITLEMENTS, CSSLOT_ENTITLEMENTS = 0xFADE0CC0, 0xFADE7171, 5
+BLOB_HDR, SUPERBLOB_HDR = 8, 20   # header blob entitlements; header superblob + satu indeks
+
+
+def _ios_invoke(ipa: Path, *args: str, quiet: bool = True) -> tuple[int, str, str]:
+    import history
+    stdout, stderr = io.StringIO(), io.StringIO()
+    argv = ["mobilescan", str(ipa), "--stdout", *args]
+    if quiet:
+        argv.append("--quiet")
+    # riwayat ke folder sementara: tanpa ini app palsu fixture masuk /mobilescan-status user
+    with patch.object(sys, "argv", argv), history.temp_history_dir(), \
+            redirect_stdout(stdout), redirect_stderr(stderr):
+        code = cli.main()
+    return code, stdout.getvalue(), stderr.getvalue()
+
+
+def _write_ios_fixture(ipa: Path, plist: bytes | None, *, has_executable: bool = True,
+                       dart_bytes: bytes | None = None, main_bytes: bytes = b"fixture") -> None:
+    with zipfile.ZipFile(ipa, "w") as archive:
+        bundle = "Payload/Fixture.app"
+        archive.writestr(f"{bundle}/Frameworks/Flutter.framework/Flutter", "fixture")
+        if has_executable:
+            archive.writestr(f"{bundle}/Fixture", main_bytes)
+        if plist is not None:
+            archive.writestr(f"{bundle}/Info.plist", plist)
+        if dart_bytes is not None:
+            archive.writestr(f"{bundle}/Frameworks/App.framework/App", dart_bytes)
+
+
+def _check_ios_no_gitleaks(ipa: Path, gitleaks) -> None:
+    code, out, err = _ios_invoke(ipa, "--no-gitleaks")
+    assert code == 0 and not err, err
+    report = json.loads(out)
+    assert report["scan_meta"]["gitleaks"] == cli.gitleaks_status(False, True)
+    assert report["scan_meta"]["dart"]["ran"] is False
+    assert report["scan_meta"]["entitlements"]["ran"] is False
+    assert "dinonaktifkan (--no-gitleaks)" in cli.rnd.render(report)
+    global_ats, = [f for f in report["findings"] if f["rule_id"] == "IOS-ATS-ARBITRARY-LOADS"]
+    assert global_ats["severity"] == "high" and report["controls"][0]["state"] == "absent"
+    gitleaks.assert_not_called()
+
+
+def _check_ios_gitleaks_stages(ipa: Path, gitleaks) -> None:
+    code, out, err = _ios_invoke(ipa, quiet=False)
+    assert code == 0, err
+    gl_meta = json.loads(out)["scan_meta"]["gitleaks"]
+    assert gl_meta == {**cli.gitleaks_status(True, True), "not_scanned": list(cli.gitleaks_run.NOT_SCANNED)}, gl_meta
+    for stage in ("Ekstraksi IPA", "Info.plist, Mach-O, dan entitlements",
+                  "Analisis aset dan string Dart", "Gitleaks pada aset IPA"):
+        assert re.search(rf"{re.escape(stage)} \([\d.]+ dtk\)", err), err
+    gitleaks.assert_called_once()
+
+
+def _check_ios_gitleaks(ipa: Path) -> None:
+    _write_ios_fixture(ipa, plistlib.dumps({**IOS_INFO, "NSAppTransportSecurity": IOS_ATS}))
+    with patch("ios.ios_scanner.run_gitleaks", return_value=(True, [], "")) as gitleaks:
+        _check_ios_no_gitleaks(ipa, gitleaks)
+        _check_ios_gitleaks_stages(ipa, gitleaks)
+    _write_ios_fixture(ipa, plistlib.dumps(IOS_INFO), dart_bytes=b"https://api.fixture.dev")
+    with patch("ios.ios_scanner.run_gitleaks", return_value=(False, [], "gitleaks timeout")):
+        code, out, err = _ios_invoke(ipa)
+        assert code == 0, err
+        report = json.loads(out)
+        coverage = report["scan_meta"]
+        assert coverage["dart"]["ran"] and coverage["macho"]["ran"] is False
+        assert report["endpoints"]["hosts"] == ["api.fixture.dev"]
+        assert coverage["gitleaks"] == {"requested": True, "ran": False, "reason": "gitleaks timeout"}
+        assert "gitleaks timeout" in cli.rnd.render(report)
+
+
+def _ios_binaries() -> dict[str, bytes]:
+    """Mach-O palsu: terenkripsi FairPlay (dengan entitlements get-task-allow), Mach-O polos, string Dart polos."""
+    entitlements = plistlib.dumps({"get-task-allow": True})
+    signature = struct.pack(">7I", CSMAGIC_SUPERBLOB, SUPERBLOB_HDR + BLOB_HDR + len(entitlements), 1,
+                            CSSLOT_ENTITLEMENTS, SUPERBLOB_HDR,
+                            CSMAGIC_ENTITLEMENTS, BLOB_HDR + len(entitlements)) + entitlements
+    payload = b"http://encrypted.fixture.dev"
+    encrypted = (struct.pack("<18I", MH_MAGIC_64, CPU_ARM64, 0, MH_EXECUTE, 2, MACHO_CMDS_SIZE, 0, 0,
+                             LC_ENCRYPTION_INFO_64, ENC_CMD_SIZE, MACHO_DATA_OFF, len(payload), 1, 0,
+                             LC_CODE_SIGNATURE, SIG_CMD_SIZE, MACHO_DATA_OFF + len(payload), len(signature))
+                 + payload + signature)
+    clear_main = struct.pack("<8I", MH_MAGIC_64, CPU_ARM64, 0, MH_EXECUTE, 0, 0, MH_PIE, 0)
+    return {"encrypted": encrypted, "clear_main": clear_main,
+            "clear_dart": b"https://api.fixture.dev"}
+
+
+def _check_ios_fairplay_case(ipa: Path, bins: dict[str, bytes], case: tuple) -> None:
+    executable, dart, paths = case
+    encrypted = executable == bins["encrypted"]
+    _write_ios_fixture(ipa, plistlib.dumps({**IOS_INFO, "NSAppTransportSecurity": IOS_ATS}),
+                       main_bytes=executable, dart_bytes=dart)
+    with patch("ios.macho_analyzer._analyze_with_lief", return_value=None):
+        code, out, err = _ios_invoke(ipa, "--no-gitleaks")
+    assert code == 0, err
+    report = json.loads(out)
+    coverage = report["scan_meta"]
+    assert coverage["encrypted_binaries"] == paths
+    assert coverage["macho"]["ran"] == (executable == bins["clear_main"])
+    if encrypted:
+        assert "FairPlay" in coverage["macho"]["reason"]
+    assert coverage["entitlements"]["ran"] == encrypted
+    assert coverage["dart"]["ran"] == (dart == bins["clear_dart"])
+    expected = ["IOS-ATS-ARBITRARY-LOADS", "IOS-GET-TASK-ALLOW" if encrypted else "IOS-NO-STACK-CANARY"]
+    rules = [f["rule_id"] for f in report["findings"]]
+    assert rules == expected, (paths, rules)
+    html = cli.rnd.render(report)
+    assert "Analisis kode terbatas karena enkripsi FairPlay" in html and "Skor cakupan terbatas" in html
+
+
+def _check_ios_fairplay(ipa: Path) -> None:
+    bins = _ios_binaries()
+    enc, main, dart = bins["encrypted"], bins["clear_main"], bins["clear_dart"]
+    for case in ((enc, enc, ["Fixture", "Frameworks/App.framework/App"]),
+                 (main, enc, ["Frameworks/App.framework/App"]),
+                 (enc, dart, ["Fixture"])):
+        _check_ios_fairplay_case(ipa, bins, case)
+
+
+def _check_ios_bad_input(ipa: Path, tmp: str) -> None:
+    code, out, err = _ios_invoke(ipa, "--source", tmp)
+    assert code == 2 and not out and "--source" in err, (code, err)
+    for plist, message in (
+        (None, "Info.plist tidak ditemukan"),
+        (plistlib.dumps(["fixture"]), "Info.plist harus berisi dictionary"),
+        (b'<?xml version="1.0"?><plist>', "Info.plist tidak bisa dibaca"),
+    ):
+        _write_ios_fixture(ipa, plist)
+        code, out, err = _ios_invoke(ipa, "--fail-under", "90")
+        assert code == 2 and not out and message in err, (code, err)
+    _write_ios_fixture(ipa, plistlib.dumps(IOS_INFO), has_executable=False)
+    code, out, err = _ios_invoke(ipa)
+    assert code == 2 and not out and "CFBundleExecutable" in err, (code, err)
+    invalid = Path(tmp) / "invalid.ipa"
+    with zipfile.ZipFile(invalid, "w") as archive:
+        archive.writestr("Payload/Fixture.app", "file, bukan direktori")
+    code, out, err = _ios_invoke(invalid)
+    assert code == 2 and not out and "Payload/*.app" in err, (code, err)
+
+
+def _check_ios_web_ats(ipa: Path) -> None:
+    for enabled, expected in ((False, "present"), (True, "absent")):
+        mixed_ats = {**IOS_ATS, "NSAllowsArbitraryLoadsInWebContent": enabled}
+        _write_ios_fixture(ipa, plistlib.dumps({**IOS_INFO, "NSAppTransportSecurity": mixed_ats}))
+        code, out, err = _ios_invoke(ipa, "--no-gitleaks")
+        assert code == 0, err
+        report = json.loads(out)
+        findings = {f["rule_id"]: f for f in report["findings"]}
+        global_ats = findings["IOS-ATS-ARBITRARY-LOADS"]
+        assert global_ats["severity"] == "info" and "iOS 10" in global_ats["impact"]
+        assert ("IOS-ATS-WEB-ARBITRARY-LOADS" in findings) == enabled
+        assert report["controls"][0]["state"] == expected
+
+
+def check_ios_cli() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        ipa = Path(tmp) / "fixture.ipa"
+        _check_ios_gitleaks(ipa)
+        _check_ios_fairplay(ipa)
+        _check_ios_bad_input(ipa, tmp)
+        _check_ios_web_ats(ipa)

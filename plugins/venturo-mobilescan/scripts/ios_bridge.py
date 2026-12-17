@@ -304,6 +304,25 @@ def _scan_coverage(summary: ScanSummary, *, use_gitleaks: bool) -> dict:
     }
 
 
+NON_BACKEND_DOMAINS = ("llvm.org", "tensorflow.org", "apple.com", "goo.gl")   # muncul di string bawaan toolchain
+
+
+def _backend_hosts(dart: dict) -> list:
+    return [h for h in dart.get("hosts", []) if not any(h == d or h.endswith("." + d) for d in NON_BACKEND_DOMAINS)]
+
+
+def _target(summary: ScanSummary, in_scope: bool, min_os) -> dict:
+    return {
+        "app_name": summary.app_name or summary.package_name or "IPA",
+        "package": summary.package_name or None,
+        "version_name": summary.version or None,
+        "flutter": in_scope,
+        "platform": "ios",
+        "platform_label": "Flutter (iOS IPA)" if in_scope else "iOS (bukan Flutter)",
+        "sdk_label": f"MinimumOSVersion {min_os}" if min_os else "iOS",
+    }
+
+
 def _report(summary: ScanSummary, *, use_gitleaks: bool = True) -> dict:
     """Laporan berbentuk sama dengan build() APK supaya render.render() memakainya apa adanya."""
     F = _to_findings(summary)
@@ -314,21 +333,11 @@ def _report(summary: ScanSummary, *, use_gitleaks: bool = True) -> dict:
     meta = summary.metadata or {}
     min_os = meta.get("MinimumOSVersion")
     dart = meta.get("dart_facts", {})
-    hosts = [h for h in dart.get("hosts", []) if not any(
-        h == d or h.endswith("." + d) for d in ("llvm.org", "tensorflow.org", "apple.com", "goo.gl")
-    )]
+    hosts = _backend_hosts(dart)
     context = _sensitivity({}, dart) if dart else {"level": "unknown", "signals": []}
     return {
         "tool": "mobilescan", "schema": "0.1-ios",
-        "target": {
-            "app_name": summary.app_name or summary.package_name or "IPA",
-            "package": summary.package_name or None,
-            "version_name": summary.version or None,
-            "flutter": in_scope,
-            "platform": "ios",
-            "platform_label": "Flutter (iOS IPA)" if in_scope else "iOS (bukan Flutter)",
-            "sdk_label": f"MinimumOSVersion {min_os}" if min_os else "iOS",
-        },
+        "target": _target(summary, in_scope, min_os),
         "scan": {
             "static_tools": summary.tools_used,
             "timestamp": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),

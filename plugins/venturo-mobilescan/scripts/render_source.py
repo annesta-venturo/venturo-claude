@@ -88,6 +88,13 @@ def outside_app_section(src: dict) -> str:
             f'<h3>File kredensial ter-commit</h3>{_cred_html(out)}</section>')
 
 
+def _source_meta(rep: dict, cfg: dict, lib: dict) -> str:
+    sdk = cfg.get("sdk") or {}
+    return meta_dl([("Repo", esc(rep.get("repo")), True), ("Folder app", esc(rep.get("app_dir")), True),
+                    ("SDK", f'min {esc(sdk.get("min") or "?")} / target {esc(sdk.get("target") or "?")}', False),
+                    ("Paket dicek", esc(lib.get("checked", "-")), False)])
+
+
 def render_source(rep: dict) -> str:
     # ID dihitung dari laporan MENTAH (sama persis dengan riwayat/JSON), baru teksnya disaring:
     # menyaring dulu mengubah path -> ID beda -> `--cek <ID dari HTML>` gagal
@@ -99,12 +106,9 @@ def render_source(rep: dict) -> str:
     cfg, lib = rep.get("config") or {}, rep.get("libraries") or {}
     configs = sorted(cfg.get("findings") or [], key=lambda f: SEV_ORDER.get(f["severity"], UNKNOWN_SEV_RANK))
     summary = _counts_summary(secrets + configs + libs)
-    sdk = cfg.get("sdk") or {}
     name = esc(cfg.get("app_label") or (rep.get("repo") or "").rstrip("/").rsplit("/", 1)[-1])
     head = masthead("Laporan pindai source · mobilescan", name)
-    meta = meta_dl([("Repo", esc(rep.get("repo")), True), ("Folder app", esc(rep.get("app_dir")), True),
-                    ("SDK", f'min {esc(sdk.get("min") or "?")} / target {esc(sdk.get("target") or "?")}', False),
-                    ("Paket dicek", esc(lib.get("checked", "-")), False)])
+    meta = _source_meta(rep, cfg, lib)
     verdict = (summary + ".") if summary else "Tidak ada temuan."
     body = f"""{head}
 <main>

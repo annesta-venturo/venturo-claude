@@ -141,19 +141,23 @@ def _is_secret(x: dict) -> bool:
     return x.get("kind") == "secret" or (x.get("source") == "gitleaks" and x.get("cwe") == "CWE-798")
 
 
-def merge(apk_rep: dict, src_rep: dict) -> dict:
-    cfg = src_rep.get("config") or {}
+def _collect(apk_rep: dict, src_rep: dict, cfg: dict) -> list:
+    """Temuan APK (dicocokkan ke config source) + secret + library dari source."""
     apk_items = [x for x in apk_rep.get("findings", []) if not x.get("positive")]
     merged = _match_config(apk_items, cfg.get("findings") or [], cfg.get("application_id"))
     merged += [{**x, "origin": "source", "fix_in": x["location"]} for x in secret_items(src_rep)]
     merged += [{**x, "origin": "source", "fix_in": "pubspec.lock"} for x in library_items(src_rep.get("libraries") or {})]
-    uncertain = _resolve_uncertain(cfg.get("uncertain") or [], apk_rep.get("target") or {})
-    _link_placeholders(merged, uncertain)
+    return merged
+
+
+def _point_signing_to_gradle(merged: list, cfg: dict) -> None:
     gradle = (cfg.get("sdk") or {}).get("gradle")
     for x in merged:   # kunci penanda tangan diatur di signingConfigs gradle
         if gradle and (x.get("cvss") or {}).get("id") == "DEBUG_SIGNED":
             x["fix_in"] = f"{gradle} (signingConfigs.release)"
-    merged.sort(key=lambda x: (SEV_ORDER.get(x["severity"], 9), ORIGIN_ORDER[x["origin"]], x["title"], x["location"]))
+
+
+def _assign_merged_ids(merged: list) -> None:
     # ID tetap antar scan: kunci sama dengan pencocokan (kategori + lokasi + judul). Di laporan gabungan
     # `id` = M-ID (yang dicatat riwayat dan dipakai --cek); ID asal APK/source disimpan di `origin_id`.
     # Secret: ID asal (sudah memuat hash nilai) ikut kunci, supaya tanda dicek aman di M-ID juga menempel
@@ -162,14 +166,34 @@ def merge(apk_rep: dict, src_rep: dict) -> dict:
                field="mid")
     for x in merged:
         x["origin_id"], x["id"] = x.get("id"), x["mid"]
+
+
+def _merged_items(apk_rep: dict, src_rep: dict, cfg: dict) -> tuple[list, list]:
+    """(temuan gabungan berurutan dengan ID M, hal tak pasti dari config)."""
+    merged = _collect(apk_rep, src_rep, cfg)
+    uncertain = _resolve_uncertain(cfg.get("uncertain") or [], apk_rep.get("target") or {})
+    _link_placeholders(merged, uncertain)
+    _point_signing_to_gradle(merged, cfg)
+    merged.sort(key=lambda x: (SEV_ORDER.get(x["severity"], 9), ORIGIN_ORDER[x["origin"]], x["title"], x["location"]))
+    _assign_merged_ids(merged)
+    return merged, uncertain
+
+
+def _merge_summary(apk_rep: dict, merged: list) -> dict:
+    return {"score": (apk_rep.get("summary") or {}).get("score"),
+            "counts": {s: sum(1 for x in merged if x["severity"] == s) for s in SEV_ORDER},
+            "by_origin": {o: sum(1 for x in merged if x["origin"] == o) for o in ORIGIN_ORDER}}
+
+
+def merge(apk_rep: dict, src_rep: dict) -> dict:
+    cfg = src_rep.get("config") or {}
+    merged, uncertain = _merged_items(apk_rep, src_rep, cfg)
     app_id, pkg = cfg.get("application_id"), (apk_rep.get("target") or {}).get("package")
     return {
         "tool": "mobilescan", "schema": "0.2-combined",
         "package_match": None if not app_id or not pkg else app_id == pkg,
         "package": pkg, "application_id": app_id,
-        "summary": {"score": (apk_rep.get("summary") or {}).get("score"),
-                    "counts": {s: sum(1 for x in merged if x["severity"] == s) for s in SEV_ORDER},
-                    "by_origin": {o: sum(1 for x in merged if x["origin"] == o) for o in ORIGIN_ORDER}},
+        "summary": _merge_summary(apk_rep, merged),
         "merged": merged,
         "uncertain": uncertain,
         "good": [x for x in apk_rep.get("findings", []) if x.get("positive")],

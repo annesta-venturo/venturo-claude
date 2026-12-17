@@ -47,21 +47,28 @@ def ios_ready() -> tuple[bool, str, str]:
             "" if lief_ok else 'LIEF opsional untuk parsing Mach-O lebih teliti: pip install "lief>=0.15.0"')
 
 
-def doctor(gitleaks: Path) -> int:
-    """Seperti `flutter doctor`: cek tool, tampilkan kemampuan yang terbuka. Exit 1 hanya
-    kalau yang WAJIB kurang; tool opsional yang absen cuma menutup kemampuan terkait."""
+def gitleaks_check(gitleaks: Path) -> tuple:
+    """(ok, detail, cara) untuk gitleaks + git: ada, cukup baru, dan git tersedia."""
     import gitleaks_run
     gl_ok = gitleaks.is_file()
     gl_old = gitleaks_run.too_old(str(gitleaks)) if gl_ok else None
+    if not gl_ok:
+        detail = "gitleaks tidak ditemukan"
+    else:
+        detail = gl_old or f"gitleaks {_tool_version([str(gitleaks), 'version'])}, git"
+    if gl_ok and not gl_old:
+        return bool(shutil.which("git")), detail, ""
     need = ".".join(map(str, gitleaks_run.MIN_VERSION))
+    return False, detail, (f"pasang gitleaks {need} atau lebih baru (brew/paket distro/rilis GitHub); dicari di PATH atau "
+                           "MOBILESCAN_GITLEAKS")
+
+
+def doctor(gitleaks: Path) -> int:
+    """Seperti `flutter doctor`: cek tool, tampilkan kemampuan yang terbuka. Exit 1 hanya
+    kalau yang WAJIB kurang; tool opsional yang absen cuma menutup kemampuan terkait."""
     checks = [
         ("wajib", "scan APK statik", check_python()),
-        ("opsional", "secret di APK + scan kebocoran source/riwayat git",
-         (gl_ok and not gl_old and bool(shutil.which("git")),
-          gl_old or (f"gitleaks {_tool_version([str(gitleaks), 'version'])}, git" if gl_ok
-                     else "gitleaks tidak ditemukan"), "" if gl_ok and not gl_old else
-          f"pasang gitleaks {need} atau lebih baru (brew/paket distro/rilis GitHub); dicari di PATH atau "
-          "MOBILESCAN_GITLEAKS")),
+        ("opsional", "secret di APK + scan kebocoran source/riwayat git", gitleaks_check(gitleaks)),
         ("opsional", "scan IPA iOS statik (Info.plist, entitlements, Mach-O, string Dart)", ios_ready()),
     ]
     print("\nmobilescan doctor")

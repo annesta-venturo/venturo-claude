@@ -333,15 +333,22 @@ def _checked(path: Path) -> dict | None:
     return _load(path, lambda d: isinstance(d, dict) and all(isinstance(v, dict) for v in d.values()))
 
 
+def _apps_named(app: str | None) -> list:
+    """(folder, entri) semua app di riwayat, atau yang cocok dengan `app`; disebut tapi tak ada = error."""
+    found = [(p.parent.parent, e) for p in history_dir().glob("*/*/last.json") if (e := _entry(p))]
+    if not app:
+        return found
+    chosen = _match_apps(found, app)
+    if not chosen:
+        raise ValueError(f"app '{app}' tidak ada di riwayat scan (cek nama di /mobilescan-status)")
+    return chosen
+
+
 def _one_app(finding_id: str, app: str | None) -> Path:
     """Folder riwayat satu-satunya app yang memuat ID itu.
     `app` dicocokkan ke SEMUA app dulu (persis didahulukan); app yang disebut tapi tak punya ID itu
     = error, bukan pindah diam-diam ke app lain yang namanya mirip."""
-    found = [(p.parent.parent, e) for p in history_dir().glob("*/*/last.json") if (e := _entry(p))]
-    chosen = _match_apps(found, app) if app else found
-    if app and not chosen:
-        raise ValueError(f"app '{app}' tidak ada di riwayat scan (cek nama di /mobilescan-status)")
-    apps = sorted({folder for folder, e in chosen if finding_id in _seen(e)})
+    apps = sorted({folder for folder, e in _apps_named(app) if finding_id in _seen(e)})
     if not apps:
         where = f" app '{app}'" if app else " mana pun"
         raise ValueError(f"{finding_id} tidak ada di riwayat scan{where} (cek ID di /mobilescan-status <app>)")

@@ -185,6 +185,7 @@ def _attr_files(root: Path) -> list[Path]:
     return tree + [local if local.is_absolute() else root / local, glob]
 
 
+SHORT_PART = 3   # bagian huruf+angka sependek ini (mis. `v2`, `x86`) dianggap nama biasa
 LONG_WORD = 16   # deretan huruf satu jenis sepanjang ini jarang nama file biasa (ref Supabase = 20 huruf kecil)
 CAMEL_MAX = 40   # CamelCase kata 3+ huruf (nama kelas/target iOS) boleh sepanjang ini
 CAMEL_WORDS = re.compile(r"(?:[A-Z][a-z]{2,12})+")   # tiap kata 3-13 huruf: `Qzkvhxwpmrtlbnyfdgjc` bukan kata
@@ -193,15 +194,35 @@ CAMEL_WORDS = re.compile(r"(?:[A-Z][a-z]{2,12})+")   # tiap kata 3-13 huruf: `Qz
 def _key_like_part(part: str) -> bool:
     """Bagian pola berbentuk key: huruf+angka bercampur, huruf besar-kecil acak (`lyCZyLPmiB`), huruf panjang
     tanpa pemisah, atau huruf non-ASCII. Lolos: kata biasa (`fonts`, `LICENSE`) dan CamelCase dari kata
-    3-13 huruf (`GoogleService`, `MainActivity`). Batas: huruf acak satu jenis < 16 karakter tetap tampil."""
+    3-13 huruf (`GoogleService`, `MainActivity`). Batas: huruf acak satu jenis < 16 karakter,
+    atau berbentuk kata Kapital (`Xqzkvhwpmr`), tetap tampil."""
     if CAMEL_WORDS.fullmatch(part) and len(part) <= CAMEL_MAX:   # GeneratedPluginRegistrant
         return False
     if not part.isascii() or (len(part) >= LONG_WORD and part.isalpha()):
         return True
-    if len(part) > 3 and re.search(r"\d", part) and re.search(r"[A-Za-z]", part):
+    if len(part) > SHORT_PART and re.search(r"\d", part) and re.search(r"[A-Za-z]", part):
         return True
     mixed_case = re.search(r"[a-z]", part) and re.search(r"[A-Z]", part)
     return bool(mixed_case)
+
+
+MAX_PATTERN = 80   # pola lebih panjang dari ini tak ditampilkan
+
+
+def _blind_entry(where: str, ln: str) -> str | None:
+    """Satu baris atribut jadi "file: pola atribut"; None bila komentar atau bukan aturan buta-diff."""
+    m = ATTR_BLIND_RX.search(ln)
+    if ln.lstrip().startswith("#") or not m:
+        return None
+    # pola glob + nama atributnya saja; teks lain di baris itu (bisa apa saja) tak ditampilkan
+    pat = ln.split()[0]
+    # pola glob / path biasa; bagian yang mencampur huruf+angka (bentuk key) membuat seluruh pola disembunyikan
+    parts = re.split(r"[/._*\[\]{}?!-]+", pat)
+    ok = (len(pat) <= MAX_PATTERN and re.fullmatch(r"[\w/.*\[\]{}?!-]+", pat) and not looks_random(pat)
+          and not any(_key_like_part(x) for x in parts))
+    pat = pat if ok else "(pola tidak ditampilkan)"
+    attr = m.group(2) if not m.group(2).startswith("diff=") else "diff=<driver>"
+    return f"{where}: {pat} {attr}"
 
 
 def history_blind(root: Path) -> list[str]:
@@ -216,18 +237,8 @@ def history_blind(root: Path) -> list[str]:
             continue
         where = f.relative_to(root).as_posix() if f.is_relative_to(root) else str(f)
         for ln in lines:
-            m = ATTR_BLIND_RX.search(ln)
-            if ln.lstrip().startswith("#") or not m:
-                continue
-            # pola glob + nama atributnya saja; teks lain di baris itu (bisa apa saja) tak ditampilkan
-            pat = ln.split()[0]
-            # pola glob / path biasa; bagian yang mencampur huruf+angka (bentuk key) membuat seluruh pola disembunyikan
-            parts = re.split(r"[/._*\[\]{}?!-]+", pat)
-            ok = (len(pat) <= 80 and re.fullmatch(r"[\w/.*\[\]{}?!-]+", pat) and not looks_random(pat)
-                  and not any(_key_like_part(x) for x in parts))
-            pat = pat if ok else "(pola tidak ditampilkan)"
-            attr = m.group(2) if not m.group(2).startswith("diff=") else "diff=<driver>"
-            out.append(f"{where}: {pat} {attr}")
+            if entry := _blind_entry(where, ln):
+                out.append(entry)
     return out
 
 
@@ -325,6 +336,16 @@ def _split_outside_app(report: dict, prefix: str) -> dict:
     return out
 
 
+def _add_gitleaks_notes(report: dict, root: Path) -> None:
+    """Catatan di bagian gitleaks: yang tak dipindai, aturan atribut buta-diff, celah scan, file ignore repo."""
+    report["gitleaks"]["not_scanned"] = list(gitleaks_run.NOT_SCANNED_REPO)
+    if blind := history_blind(root):
+        report["gitleaks"]["history_blind"] = blind
+    report["gitleaks"].update(scan_gaps(root))
+    if (root / gitleaks_run.IGNORE_FILE).is_file():   # riwayat git tetap mematuhinya (tak bisa dimatikan)
+        report["gitleaks"]["repo_ignore_file"] = gitleaks_run.IGNORE_FILE
+
+
 def scan(repo: Path, gitleaks: Path | None, use_gitleaks: bool = True) -> dict:
     assets = pubspec_assets(repo)
     try:
@@ -362,18 +383,13 @@ def scan(repo: Path, gitleaks: Path | None, use_gitleaks: bool = True) -> dict:
     except gitleaks_run.Unavailable as e:   # versi lama / garam gagal: tidak dicek, BUKAN 0 secret
         report["gitleaks"] = {"ran": False, "reason": str(e)}
         return _split_outside_app(report, prefix)
-    report["gitleaks"]["not_scanned"] = list(gitleaks_run.NOT_SCANNED_REPO)
-    if blind := history_blind(root):
-        report["gitleaks"]["history_blind"] = blind
-    report["gitleaks"].update(scan_gaps(root))
-    if (root / gitleaks_run.IGNORE_FILE).is_file():   # riwayat git tetap mematuhinya (tak bisa dimatikan)
-        report["gitleaks"]["repo_ignore_file"] = gitleaks_run.IGNORE_FILE
+    _add_gitleaks_notes(report, root)
     report["history"] = tag(history)
     report["working_tree"] = tag(tree)
     return _split_outside_app(report, prefix)
 
 
-def _selfcheck(gitleaks: Path | None) -> None:
+def _check_ships_rules() -> None:
     assert ships_in_apk("lib/a.dart", []) and not ships_in_apk("test/a.dart", [])
     assert ships_in_apk(".env", [".env"]) and ships_in_apk("assets/y.json", ["assets/"])
     assert not ships_in_apk("assets/x/y.json", ["assets/"]), "subfolder tak ikut tanpa entri sendiri"
@@ -381,6 +397,9 @@ def _selfcheck(gitleaks: Path | None) -> None:
     assert not ships_in_apk("lib/config.json", []) and ships_in_apk("lib/config.json", ["lib/config.json"])
     assert not ships_in_apk("assets2/y", ["assets/"])
     assert ships_in_apk("mobile/lib/a.dart", [], "mobile/") and not ships_in_apk("lib/a.dart", [], "mobile/")
+
+
+def _check_cred_severity() -> None:
     for p in ("android/app/upload.jks", "android/key.properties", ".env", ".env.prod",
               "android/app/google-services.json"):
         assert CRED_FILE_RX.search(p), p
@@ -391,116 +410,162 @@ def _selfcheck(gitleaks: Path | None) -> None:
     assert sev("generic-api-key", True) == "medium" and sev("generic-api-key", False) == "medium", "secret generik"
     assert sev("gcp-api-key", False) == "medium" and rate_secret("gcp-api-key", False)["cvss"]["score"] == 5.3
 
+
+def _check_pubspec(repo: Path) -> None:
+    (repo / "pubspec.yaml").write_text(
+        "name: x\nflutter:\n  uses-material-design: true\n  assets:\n    - .env\n    - assets/\n")
+    assert pubspec_assets(repo) == [".env", "assets/"], pubspec_assets(repo)
+    (repo / "pubspec.yaml").write_text(   # bentuk map (Flutter 3.19+): path + flavors
+        "name: x\nflutter:\n  assets:\n    - path: assets/config/\n      flavors:\n        - prod\n"
+        "    - flavors:\n        - dev\n      path: assets/dev/\n    - assets/img/\n")
+    assert pubspec_assets(repo) == ["assets/config/", "assets/dev/", "assets/img/"], pubspec_assets(repo)
+    (repo / "pubspec.yaml").write_text(   # cek ulang PR #25 (e): flow map + daftar sejajar `assets:`
+        "name: x\nflutter:\n  assets:\n  - {path: assets/config/, flavors: [prod]}\n  - {flavors: [dev], path: assets/dev/}\n"
+        "  - {flavors: [x]}\n  - assets/img/\n  fonts:\n  - family: F\n")
+    assert pubspec_assets(repo) == ["assets/config/", "assets/dev/", "assets/img/"], pubspec_assets(repo)
+    (repo / "pubspec.yaml").write_text(
+        "name: x\nflutter:\n  uses-material-design: true\n  assets:\n    - .env\n    - assets/\n")
+
+
+def _plant_secrets(repo: Path) -> tuple[str, str, str, Path]:
+    """Tanam secret palsu (dirakit runtime supaya file ini sendiri tak memicu scanner)."""
+    fake = "AKIA" + "Z7Q3LPKW4RHN2XVD"
+    (repo / "lib").mkdir()
+    (repo / "lib" / "k.dart").write_text(f'const awsKey = "{fake}";\n')
+    # nilai multi-baris: nama tak boleh ditebak dari baris lanjutan (yang isinya nilai)
+    (repo / "lib" / "m.dart").write_text(f'final multi =\n    "{fake}";\n')
+    # secret di POSISI nama (kunci YAML): nama = secret itu sendiri -> wajib tak keluar
+    (repo / "k.yaml").write_text(f"{fake}: true\n")
+    (repo / ".env").write_text(f"AWS_KEY={fake}\n")
+    # audit: dua secret satu baris, yang satu di posisi nama -> nama tak boleh keluar (itu secret)
+    fake2 = "AKIA" + "MXQ7PLRTWZKBNHJD"   # <4 angka: lolos filter angka, harus ditahan aturan lain
+    (repo / "lib" / "two.dart").write_text(f'final {fake2} = "{fake}";\n')
+    (repo / "two.env").write_text(f"{fake2}={fake}\n")
+    # audit ulang: token acak (tak dikenali gitleaks) di posisi nama juga tak boleh keluar
+    rnd = "tok" + "QwErTyUiOpAsDfGhJkLzXcVbNm"
+    (repo / "lib" / "rnd.dart").write_text(f'final {rnd} = "{fake}";\n')
+    # Review atasan #5: symlink ke file di LUAR repo tak boleh ikut dipindai
+    outside = Path(tempfile.mkdtemp())
+    (outside / "s.env").write_text("AWS_KEY=" + "AKIA" + "Q8W2ERTY5UIOPLKJ" + "\n")
+    (repo / "link.env").symlink_to(outside / "s.env")
+    return fake, fake2, rnd, outside
+
+
+def _plant_shipped(repo: Path) -> None:
+    """File gitignore / native / .gitattributes untuk tes ships_in_apk dan history_blind."""
+    # audit: file di-gitignore tapi ikut APK (asset) tetap dipindai; build/ yang di-ignore tidak
+    (repo / ".gitignore").write_text("assets/secret.env\nbuild/\nlib/secrets/\n")
+    (repo / "android/app/src/main/res/values").mkdir(parents=True)
+    (repo / "android/app/src/main/res/values/strings.xml").write_text(
+        "<resources><string name='k'>" + "AKIA" + "H7GFDSA2QWERTYUP" + "</string></resources>\n")
+    (repo / "lib" / "secrets").mkdir(parents=True)
+    (repo / "lib" / "secrets" / "keys.dart").write_text("const k = '" + "AKIA" + "P5LKJHGF4DSAQWER" + "';\n")
+    (repo / "assets").mkdir(exist_ok=True)
+    (repo / "assets" / "secret.env").write_text("AWS_KEY=" + "AKIA" + "W3RTYU7IOPLKJHGF" + "\n")
+    (repo / "build").mkdir()
+    (repo / "build" / "out.env").write_text("AWS_KEY=" + "AKIA" + "W3RTYU7IOPLKJHGF" + "\n")
+    (repo / ".gitattributes").write_text("# komentar -diff\n*.lock -diff\n*.png binary\n*.dart text\n"
+                                         "lyCZyLPmiB_CWFfcSSJzz-wGbYyYzt.bin binary\nassets/Runner/*.ttf -diff\n"
+                                         "qzkvhxwpmrtlbnyfdgjc.bin binary\nGoogleService-Info.plist -diff\nGeneratedPluginRegistrant.m -diff\n"
+                                         "ξψζκ.bin binary\n", encoding="utf-8")
+
+
+def _check_gitattributes(repo: Path) -> list[str]:
+    blind = [b for b in history_blind(repo) if b.startswith(".gitattributes")]
+    assert blind == [".gitattributes: *.lock -diff", ".gitattributes: *.png binary",
+                     ".gitattributes: (pola tidak ditampilkan) binary",
+                     ".gitattributes: assets/Runner/*.ttf -diff", ".gitattributes: (pola tidak ditampilkan) binary",
+                     ".gitattributes: GoogleService-Info.plist -diff",
+                     ".gitattributes: GeneratedPluginRegistrant.m -diff",
+                     ".gitattributes: (pola tidak ditampilkan) binary"], blind   # nama huruf acak tanpa angka ikut disembunyikan
+    return blind
+
+
+def _check_version(repo: Path) -> None:
+    g = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    (repo / "pubspec.yaml").write_text((repo / "pubspec.yaml").read_text() + "version: 1.2.0+5\n")
+    assert version_check(repo, "1.2.0")["status"] == "sama" and version_check(repo, "1.3.0")["status"] == "versi_beda"
+    assert version_check(Path(tempfile.mkdtemp()), "1.2.0")["status"] == "tidak_diketahui", "bukan repo git -> tak crash"
+    subprocess.run(["git", "-C", str(repo), "tag", "v1.2.0"], check=True)
+    (repo / "x.txt").write_text("x")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(repo), *g, "commit", "-qm", "y"], check=True)
+    vc = version_check(repo, "1.2.0")
+    assert (vc["status"], vc["tag"], vc["ahead"]) == ("repo_lebih_baru", "v1.2.0", 1), vc
+
+
+def _check_no_leak(rep: dict, fake: str, fake2: str, rnd: str) -> None:
+    assert not any(f["File"] == "link.env" for f in rep["working_tree"]), "symlink ke luar repo ikut dipindai"
+    dumped = json.dumps(rep)
+    core, core2 = fake[len("AKIA"):], fake2[len("AKIA"):]   # bagian acak tanpa awalan tetap
+    assert fake not in dumped and core not in dumped, "NILAI SECRET BOCOR ke output"
+    assert fake2 not in dumped and core2 not in dumped, "secret di posisi nama BOCOR lewat Name"
+    assert rnd not in dumped, "token acak di posisi nama BOCOR lewat Name"
+    assert any(f["File"] == "lib/k.dart" and f["ships_in_apk"] and f["severity"] == "critical"
+               for f in rep["history"]), rep
+    assert all(f["severity"] == "high" for f in rep["working_tree"] if f["File"] == "k.yaml"), "repo saja = high"
+    assert all("Name" not in f for f in rep["working_tree"] + rep["history"]), "isi file tak dibaca: tanpa Name"
+
+
+def _check_working_tree(rep: dict) -> None:
+    shipped = [f for f in rep["working_tree"] if f["File"] == "assets/secret.env"]
+    assert shipped and shipped[0]["gitignored"] and shipped[0]["ships_in_apk"], "di-gitignore tapi ikut APK: dipindai"
+    res = [f for f in rep["working_tree"] if f["File"] == "android/app/src/main/res/values/strings.xml"]
+    assert res and res[0]["ships_in_apk"] and not res[0].get("gitignored"), "res ter-track ikut APK (review ke-3)"
+
+
+def _check_ignored_dirs(rep: dict) -> None:
+    assert any(f["File"] == "lib/secrets/keys.dart" and f["gitignored"] for f in rep["working_tree"]), \
+        "folder lib/ yang di-gitignore (ikut libapp.so) tetap dipindai"
+    assert not any(f["File"].startswith("build/") for f in rep["working_tree"]), "build/ yang di-ignore tak dipindai"
+
+
+def _check_gaps(repo: Path) -> None:
+    subprocess.run(["git", "-C", str(repo), "update-index", "--add", "--cacheinfo",
+                    "160000,1111111111111111111111111111111111111111,lib/sub"], check=True)
+    assert scan_gaps(repo) == {"submodules_skipped": ["lib/sub"]}, scan_gaps(repo)
+    shallow = Path(tempfile.mkdtemp()) / "c"
+    subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{repo}", str(shallow)], check=True)
+    assert scan_gaps(shallow) == {"history_shallow": True}, scan_gaps(shallow)
+    shutil.rmtree(shallow.parent)
+
+
+def _check_report(rep: dict, blind: list[str]) -> None:
+    assert blind == [b for b in rep["gitleaks"].get("history_blind", []) if b.startswith(".gitattributes")]
+    assert {"path": ".env", "template": False, "ships_in_apk": True} in rep["credential_files"], rep
+    hashes = {f["File"]: f["SecretHash"] for f in rep["working_tree"]}
+    assert hashes["lib/k.dart"] == hashes[".env"], "nilai sama di dua file = hash sama (tanda ikut nilai)"
+
+
+def _selfcheck(gitleaks: Path | None) -> None:
+    _check_ships_rules()
+    _check_cred_severity()
     with tempfile.TemporaryDirectory() as td:
         repo = Path(td)
-        (repo / "pubspec.yaml").write_text(
-            "name: x\nflutter:\n  uses-material-design: true\n  assets:\n    - .env\n    - assets/\n")
-        assert pubspec_assets(repo) == [".env", "assets/"], pubspec_assets(repo)
-        (repo / "pubspec.yaml").write_text(   # bentuk map (Flutter 3.19+): path + flavors
-            "name: x\nflutter:\n  assets:\n    - path: assets/config/\n      flavors:\n        - prod\n"
-            "    - flavors:\n        - dev\n      path: assets/dev/\n    - assets/img/\n")
-        assert pubspec_assets(repo) == ["assets/config/", "assets/dev/", "assets/img/"], pubspec_assets(repo)
-        (repo / "pubspec.yaml").write_text(   # cek ulang PR #25 (e): flow map + daftar sejajar `assets:`
-            "name: x\nflutter:\n  assets:\n  - {path: assets/config/, flavors: [prod]}\n  - {flavors: [dev], path: assets/dev/}\n"
-            "  - {flavors: [x]}\n  - assets/img/\n  fonts:\n  - family: F\n")
-        assert pubspec_assets(repo) == ["assets/config/", "assets/dev/", "assets/img/"], pubspec_assets(repo)
-        (repo / "pubspec.yaml").write_text(
-            "name: x\nflutter:\n  uses-material-design: true\n  assets:\n    - .env\n    - assets/\n")
+        _check_pubspec(repo)
         if not gitleaks or not gitleaks.is_file():
             print("source_scan selfcheck OK (tes anti-bocor DILEWATI: gitleaks tak ada)")
             return
-        # Tes anti-bocor: tanam secret palsu (dirakit runtime supaya file ini sendiri tak memicu
-        # scanner), commit, scan, lalu pastikan nilainya tak muncul DI MANA PUN di output.
-        fake = "AKIA" + "Z7Q3LPKW4RHN2XVD"
-        (repo / "lib").mkdir()
-        (repo / "lib" / "k.dart").write_text(f'const awsKey = "{fake}";\n')
-        # nilai multi-baris: nama tak boleh ditebak dari baris lanjutan (yang isinya nilai)
-        (repo / "lib" / "m.dart").write_text(f'final multi =\n    "{fake}";\n')
-        # secret di POSISI nama (kunci YAML): nama = secret itu sendiri -> wajib tak keluar
-        (repo / "k.yaml").write_text(f"{fake}: true\n")
-        (repo / ".env").write_text(f"AWS_KEY={fake}\n")
-        # audit: dua secret satu baris, yang satu di posisi nama -> nama tak boleh keluar (itu secret)
-        fake2 = "AKIA" + "MXQ7PLRTWZKBNHJD"   # <4 angka: lolos filter angka, harus ditahan aturan lain
-        (repo / "lib" / "two.dart").write_text(f'final {fake2} = "{fake}";\n')
-        (repo / "two.env").write_text(f"{fake2}={fake}\n")
-        # audit ulang: token acak (tak dikenali gitleaks) di posisi nama juga tak boleh keluar
-        rnd = "tok" + "QwErTyUiOpAsDfGhJkLzXcVbNm"
-        (repo / "lib" / "rnd.dart").write_text(f'final {rnd} = "{fake}";\n')
-        # Review atasan #5: symlink ke file di LUAR repo tak boleh ikut dipindai
-        outside = Path(tempfile.mkdtemp())
-        (outside / "s.env").write_text("AWS_KEY=" + "AKIA" + "Q8W2ERTY5UIOPLKJ" + "\n")
-        (repo / "link.env").symlink_to(outside / "s.env")
-        # audit: file di-gitignore tapi ikut APK (asset) tetap dipindai; build/ yang di-ignore tidak
-        (repo / ".gitignore").write_text("assets/secret.env\nbuild/\nlib/secrets/\n")
-        (repo / "android/app/src/main/res/values").mkdir(parents=True)
-        (repo / "android/app/src/main/res/values/strings.xml").write_text(
-            "<resources><string name='k'>" + "AKIA" + "H7GFDSA2QWERTYUP" + "</string></resources>\n")
-        (repo / "lib" / "secrets").mkdir(parents=True)
-        (repo / "lib" / "secrets" / "keys.dart").write_text("const k = '" + "AKIA" + "P5LKJHGF4DSAQWER" + "';\n")
-        (repo / "assets").mkdir(exist_ok=True)
-        (repo / "assets" / "secret.env").write_text("AWS_KEY=" + "AKIA" + "W3RTYU7IOPLKJHGF" + "\n")
-        (repo / "build").mkdir()
-        (repo / "build" / "out.env").write_text("AWS_KEY=" + "AKIA" + "W3RTYU7IOPLKJHGF" + "\n")
-        (repo / ".gitattributes").write_text("# komentar -diff\n*.lock -diff\n*.png binary\n*.dart text\n"
-                                             "lyCZyLPmiB_CWFfcSSJzz-wGbYyYzt.bin binary\nassets/Runner/*.ttf -diff\n"
-                                             "qzkvhxwpmrtlbnyfdgjc.bin binary\nGoogleService-Info.plist -diff\nGeneratedPluginRegistrant.m -diff\n"
-                                             "\u03be\u03c8\u03b6\u03ba.bin binary\n", encoding="utf-8")
-        g = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
-        subprocess.run(["git", "init", "-q", str(repo)], check=True)
-        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
-        subprocess.run(["git", "-C", str(repo), *g, "commit", "-qm", "x"], check=True)
+        # Tes anti-bocor: tanam secret palsu, commit, scan, lalu pastikan nilainya tak muncul DI MANA PUN di output.
+        fake, fake2, rnd, outside = _plant_secrets(repo)
+        _plant_shipped(repo)
+        _git_commit_all(repo)
         import history
         with history.temp_history_dir():   # garam hash ditulis ke riwayat sementara, bukan ~/.venturo
             rep = scan(repo, gitleaks)
         shutil.rmtree(outside)
-        blind = [b for b in history_blind(repo) if b.startswith(".gitattributes")]
-        assert blind == [".gitattributes: *.lock -diff", ".gitattributes: *.png binary",
-                         ".gitattributes: (pola tidak ditampilkan) binary",
-                         ".gitattributes: assets/Runner/*.ttf -diff", ".gitattributes: (pola tidak ditampilkan) binary",
-                         ".gitattributes: GoogleService-Info.plist -diff",
-                         ".gitattributes: GeneratedPluginRegistrant.m -diff",
-                         ".gitattributes: (pola tidak ditampilkan) binary"], blind   # nama huruf acak tanpa angka ikut disembunyikan
+        blind = _check_gitattributes(repo)
         if gitleaks_run.too_old(str(gitleaks)):
             assert rep["gitleaks"]["ran"] is False and "terlalu lama" in rep["gitleaks"]["reason"], rep["gitleaks"]
             assert "working_tree" not in rep and "history" not in rep, "versi lama: tidak dicek, bukan 0 secret"
             print("source_scan selfcheck OK (gitleaks terlalu lama: secret ditandai tidak dicek)")
             return
-        (repo / "pubspec.yaml").write_text((repo / "pubspec.yaml").read_text() + "version: 1.2.0+5\n")
-        assert version_check(repo, "1.2.0")["status"] == "sama" and version_check(repo, "1.3.0")["status"] == "versi_beda"
-        assert version_check(Path(tempfile.mkdtemp()), "1.2.0")["status"] == "tidak_diketahui", "bukan repo git -> tak crash"
-        subprocess.run(["git", "-C", str(repo), "tag", "v1.2.0"], check=True)
-        (repo / "x.txt").write_text("x")
-        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
-        subprocess.run(["git", "-C", str(repo), *g, "commit", "-qm", "y"], check=True)
-        vc = version_check(repo, "1.2.0")
-        assert (vc["status"], vc["tag"], vc["ahead"]) == ("repo_lebih_baru", "v1.2.0", 1), vc
-        assert not any(f["File"] == "link.env" for f in rep["working_tree"]), "symlink ke luar repo ikut dipindai"
-        dumped = json.dumps(rep)
-        assert fake not in dumped and fake[4:] not in dumped, "NILAI SECRET BOCOR ke output"
-        assert fake2 not in dumped and fake2[4:] not in dumped, "secret di posisi nama BOCOR lewat Name"
-        assert rnd not in dumped, "token acak di posisi nama BOCOR lewat Name"
-        assert any(f["File"] == "lib/k.dart" and f["ships_in_apk"] and f["severity"] == "critical"
-                   for f in rep["history"]), rep
-        assert all(f["severity"] == "high" for f in rep["working_tree"] if f["File"] == "k.yaml"), "repo saja = high"
-        assert all("Name" not in f for f in rep["working_tree"] + rep["history"]), "isi file tak dibaca: tanpa Name"
-        shipped = [f for f in rep["working_tree"] if f["File"] == "assets/secret.env"]
-        assert shipped and shipped[0]["gitignored"] and shipped[0]["ships_in_apk"], "di-gitignore tapi ikut APK: dipindai"
-        res = [f for f in rep["working_tree"] if f["File"] == "android/app/src/main/res/values/strings.xml"]
-        assert res and res[0]["ships_in_apk"] and not res[0].get("gitignored"), "res ter-track ikut APK (review ke-3)"
-        assert any(f["File"] == "lib/secrets/keys.dart" and f["gitignored"] for f in rep["working_tree"]), \
-            "folder lib/ yang di-gitignore (ikut libapp.so) tetap dipindai"
-        assert not any(f["File"].startswith("build/") for f in rep["working_tree"]), "build/ yang di-ignore tak dipindai"
-        subprocess.run(["git", "-C", str(repo), "update-index", "--add", "--cacheinfo",
-                        "160000,1111111111111111111111111111111111111111,lib/sub"], check=True)
-        assert scan_gaps(repo) == {"submodules_skipped": ["lib/sub"]}, scan_gaps(repo)
-        shallow = Path(tempfile.mkdtemp()) / "c"
-        subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{repo}", str(shallow)], check=True)
-        assert scan_gaps(shallow) == {"history_shallow": True}, scan_gaps(shallow)
-        shutil.rmtree(shallow.parent)
-        assert blind == [b for b in rep["gitleaks"].get("history_blind", []) if b.startswith(".gitattributes")]
-        assert {"path": ".env", "template": False, "ships_in_apk": True} in rep["credential_files"], rep
-        hashes = {f["File"]: f["SecretHash"] for f in rep["working_tree"]}
-        assert hashes["lib/k.dart"] == hashes[".env"], "nilai sama di dua file = hash sama (tanda ikut nilai)"
+        _check_version(repo)
+        _check_no_leak(rep, fake, fake2, rnd)
+        _check_working_tree(rep)
+        _check_ignored_dirs(rep)
+        _check_gaps(repo)
+        _check_report(rep, blind)
     print("source_scan selfcheck OK (termasuk tes anti-bocor)")
 
 

@@ -130,7 +130,7 @@ def report_path(apk: Path, out_dir: Path, fmt: str) -> Path:
 
 
 def remember(kind: str, report: dict, items: list[dict], who: tuple[str | None, str | None],
-             where: Path | str, moved: list[str] = ()) -> dict:
+             where: Path | str) -> dict:
     """Catat scan di riwayat lokal (~/.venturo, bukan repo) + pasang perbandingannya di report["previous_scan"].
     `who` = (app/paket, nama tampilan). Bukan report["history"]: key itu milik secret riwayat git di laporan source."""
     import history
@@ -138,8 +138,18 @@ def remember(kind: str, report: dict, items: list[dict], who: tuple[str | None, 
     e = history.entry(kind, app or name or "app", name, (report.get("summary") or {}).get("score"), items, str(where))
     report["previous_scan"] = history.record({**e, "gitleaks_skipped": gitleaks_skipped(report),
                                               "gitleaks_ids": [x["id"] for x in items if history.is_gitleaks(x)],
-                                              "moved_ids": list(moved)})
+                                              "moved_ids": _moved_ids(kind, report)})
     return report["previous_scan"]
+
+
+def _moved_ids(kind: str, report: dict) -> list[str]:
+    """ID secret monorepo yang kini di luar folder app: dikenali riwayat, tak dicatat "beres".
+    Gabungan memakai M-ID (rumus sama dengan merge), source memakai ID asal."""
+    import history
+    if kind == "gabungan":
+        return [history.stable_id("M", x["category"], x["location"], x["title"], x["id"])
+                for x in _outside_secrets(report.get("source") or {})]
+    return [x["id"] for x in _outside_secrets(report)]
 
 
 def gitleaks_skipped(report: dict) -> bool:
@@ -158,12 +168,15 @@ def remember_app(kind: str, report: dict, artifact: Path, where: Path | str) -> 
                     (t.get("package") or t.get("app_name") or artifact.stem, t.get("app_name")), where)
 
 
+MINUTE_STAMP = len("YYYY-MM-DDTHH:MM")
+
+
 def history_line(diff: dict | None) -> str | None:
     if not diff or not diff.get("previous"):
         return None
     unchecked = (f" ({len(diff['unchecked'])} di antaranya belum dicek ulang, gitleaks tak jalan)"
                  if diff.get("unchecked") else "")
-    return (f"dibanding scan {diff['previous'][:16].replace('T', ' ')}: {len(diff['new'])} baru, "
+    return (f"dibanding scan {diff['previous'][:MINUTE_STAMP].replace('T', ' ')}: {len(diff['new'])} baru, "
             f"{len(diff['fixed'])} beres, {len(diff['still'])} masih ada{unchecked}")
 
 
@@ -360,10 +373,8 @@ def run_combined(apk_report: dict, apk: Path, repo: Path, a: argparse.Namespace)
     comb["version"] = source_scan.version_check(repo, (apk_report.get("target") or {}).get("version_name"))
     fmt = a.format or SOURCE_DEFAULT_FORMAT
     out_dir = Path(a.out_dir).expanduser() if a.out_dir else apk.parent
-    import history
     remember("gabungan", comb, comb["merged"], (comb["package"] or comb["application_id"],
-             (apk_report.get("target") or {}).get("app_name")), _combined_record_path(comb, apk, out_dir, fmt, a.stdout),
-             moved=[history.stable_id("M", x["category"], x["location"], x["title"], x["id"]) for x in _outside_secrets(src)])
+             (apk_report.get("target") or {}).get("app_name")), _combined_record_path(comb, apk, out_dir, fmt, a.stdout))
     if a.stdout:
         _write_combined_stdout(comb, fmt)
     else:
@@ -417,7 +428,7 @@ def outside_app_line(src: dict) -> str | None:
         return None
     secrets = f"{len(merge.secret_items(out))} secret" if "history" in out else "secret tidak dicek"
     return (f"  di luar folder app {public(out['app_dir'])} (tidak dihitung, tidak ikut APK): "
-            f"{secrets}, {len(out['credential_files'])} file kredensial")
+            f"{secrets}, {len(out.get('credential_files') or [])} file kredensial")
 
 
 def fail_under_gate(score: int | None, threshold: int | None, name: str) -> int:
@@ -450,8 +461,7 @@ def run_source(repo: Path, a: argparse.Namespace) -> int:
     stem = out_dir / f"source-{Path(rep['repo']).name}"
     cfg = rep.get("config") or {}
     remember("source", rep, _source_items(rep), (cfg.get("application_id") or Path(rep["repo"]).name,
-             cfg.get("app_label")), "(stdout)" if a.stdout else _source_record_path(stem, fmt),
-             moved=[x["id"] for x in _outside_secrets(rep)])
+             cfg.get("app_label")), "(stdout)" if a.stdout else _source_record_path(stem, fmt))
     html = render_source.render_source(rep) if fmt in ("html", "both") else None
     write_report(rep, html, stem, fmt, a.stdout)
     if not a.quiet:
@@ -543,150 +553,6 @@ def write_stdout(report: dict, fmt_arg: str | None) -> None:
     fmt = fmt_arg if fmt_arg in ("json", "html") else "json"
     out = rnd.render(report) if fmt == "html" else to_json(report)
     sys.stdout.write(out + ("\n" if not out.endswith("\n") else ""))
-
-
-def _selfcheck_ios_cli() -> None:
-    import io
-    import plistlib
-    import struct
-    import tempfile
-    from contextlib import redirect_stderr, redirect_stdout
-    from unittest.mock import patch
-
-    import history
-
-    def invoke(ipa: Path, *args: str, quiet: bool = True) -> tuple[int, str, str]:
-        stdout, stderr = io.StringIO(), io.StringIO()
-        argv = ["mobilescan", str(ipa), "--stdout", *args]
-        if quiet:
-            argv.append("--quiet")
-        # riwayat ke folder sementara: tanpa ini app palsu fixture masuk /mobilescan-status user
-        with patch.object(sys, "argv", argv), history.temp_history_dir(), \
-                redirect_stdout(stdout), redirect_stderr(stderr):
-            code = main()
-        return code, stdout.getvalue(), stderr.getvalue()
-
-    with tempfile.TemporaryDirectory() as tmp:
-        ipa = Path(tmp) / "fixture.ipa"
-        info = {"CFBundleIdentifier": "com.example.fixture", "CFBundleExecutable": "Fixture"}
-
-        def write_fixture(plist: bytes | None, *, has_executable: bool = True,
-                          dart_bytes: bytes | None = None, main_bytes: bytes = b"fixture") -> None:
-            with zipfile.ZipFile(ipa, "w") as archive:
-                bundle = "Payload/Fixture.app"
-                archive.writestr(f"{bundle}/Frameworks/Flutter.framework/Flutter", "fixture")
-                if has_executable:
-                    archive.writestr(f"{bundle}/Fixture", main_bytes)
-                if plist is not None:
-                    archive.writestr(f"{bundle}/Info.plist", plist)
-                if dart_bytes is not None:
-                    archive.writestr(f"{bundle}/Frameworks/App.framework/App", dart_bytes)
-
-        ats = {"NSAllowsArbitraryLoads": True}
-        write_fixture(plistlib.dumps({**info, "NSAppTransportSecurity": ats}))
-
-        with patch("ios.ios_scanner.run_gitleaks", return_value=(True, [], "")) as gitleaks:
-            code, out, err = invoke(ipa, "--no-gitleaks")
-            assert code == 0 and not err, err
-            report = json.loads(out)
-            assert report["scan_meta"]["gitleaks"] == gitleaks_status(False, True)
-            assert report["scan_meta"]["dart"]["ran"] is False
-            assert report["scan_meta"]["entitlements"]["ran"] is False
-            assert "dinonaktifkan (--no-gitleaks)" in rnd.render(report)
-            global_ats, = [f for f in report["findings"] if f["rule_id"] == "IOS-ATS-ARBITRARY-LOADS"]
-            assert global_ats["severity"] == "high" and report["controls"][0]["state"] == "absent"
-            gitleaks.assert_not_called()
-
-            code, out, err = invoke(ipa, quiet=False)
-            assert code == 0, err
-            gl_meta = json.loads(out)["scan_meta"]["gitleaks"]
-            assert gl_meta == {**gitleaks_status(True, True), "not_scanned": list(gitleaks_run.NOT_SCANNED)}, gl_meta
-            for stage in ("Ekstraksi IPA", "Info.plist, Mach-O, dan entitlements",
-                          "Analisis aset dan string Dart", "Gitleaks pada aset IPA"):
-                assert re.search(rf"{re.escape(stage)} \([\d.]+ dtk\)", err), err
-            gitleaks.assert_called_once()
-
-        write_fixture(plistlib.dumps(info), dart_bytes=b"https://api.fixture.dev")
-        with patch("ios.ios_scanner.run_gitleaks", return_value=(False, [], "gitleaks timeout")):
-            code, out, err = invoke(ipa)
-            assert code == 0, err
-            report = json.loads(out)
-            coverage = report["scan_meta"]
-            assert coverage["dart"]["ran"] and coverage["macho"]["ran"] is False
-            assert report["endpoints"]["hosts"] == ["api.fixture.dev"]
-            assert coverage["gitleaks"] == {"requested": True, "ran": False, "reason": "gitleaks timeout"}
-            assert "gitleaks timeout" in rnd.render(report)
-
-        entitlements = plistlib.dumps({"get-task-allow": True})
-        signature = struct.pack(">7I", 0xFADE0CC0, 28 + len(entitlements), 1, 5, 20,
-                                0xFADE7171, 8 + len(entitlements)) + entitlements
-        payload = b"http://encrypted.fixture.dev"
-        encrypted = (struct.pack("<18I", 0xFEEDFACF, 0x0100000C, 0, 2, 2, 40, 0, 0,
-                                 0x2C, 24, 72, len(payload), 1, 0, 0x1D, 16, 72 + len(payload), len(signature))
-                     + payload + signature)
-        clear_main = struct.pack("<8I", 0xFEEDFACF, 0x0100000C, 0, 2, 0, 0, 0x200000, 0)
-        clear_dart = b"https://api.fixture.dev"
-        for executable, dart, paths in (
-            (encrypted, encrypted, ["Fixture", "Frameworks/App.framework/App"]),
-            (clear_main, encrypted, ["Frameworks/App.framework/App"]),
-            (encrypted, clear_dart, ["Fixture"]),
-        ):
-            write_fixture(plistlib.dumps({**info, "NSAppTransportSecurity": ats}),
-                          main_bytes=executable, dart_bytes=dart)
-            with patch("ios.macho_analyzer._analyze_with_lief", return_value=None):
-                code, out, err = invoke(ipa, "--no-gitleaks")
-            assert code == 0, err
-            report = json.loads(out)
-            coverage = report["scan_meta"]
-            assert coverage["encrypted_binaries"] == paths
-            assert coverage["macho"]["ran"] == (executable == clear_main)
-            if executable == encrypted:
-                assert "FairPlay" in coverage["macho"]["reason"]
-            assert coverage["entitlements"]["ran"] == (executable == encrypted)
-            assert coverage["dart"]["ran"] == (dart == clear_dart)
-            expected = ["IOS-ATS-ARBITRARY-LOADS"]
-            if executable == encrypted:
-                expected.append("IOS-GET-TASK-ALLOW")
-            else:
-                expected.append("IOS-NO-STACK-CANARY")
-            rules = [f["rule_id"] for f in report["findings"]]
-            assert rules == expected, (paths, rules)
-            html = rnd.render(report)
-            assert "Analisis kode terbatas karena enkripsi FairPlay" in html and "Skor cakupan terbatas" in html
-
-        code, out, err = invoke(ipa, "--source", tmp)
-        assert code == 2 and not out and "--source" in err, (code, err)
-
-        for plist, message in (
-            (None, "Info.plist tidak ditemukan"),
-            (plistlib.dumps(["fixture"]), "Info.plist harus berisi dictionary"),
-            (b'<?xml version="1.0"?><plist>', "Info.plist tidak bisa dibaca"),
-        ):
-            write_fixture(plist)
-            code, out, err = invoke(ipa, "--fail-under", "90")
-            assert code == 2 and not out and message in err, (code, err)
-
-        write_fixture(plistlib.dumps(info), has_executable=False)
-        code, out, err = invoke(ipa)
-        assert code == 2 and not out and "CFBundleExecutable" in err, (code, err)
-
-        for enabled, expected in ((False, "present"), (True, "absent")):
-            mixed_ats = {**ats, "NSAllowsArbitraryLoadsInWebContent": enabled}
-            write_fixture(plistlib.dumps({**info, "NSAppTransportSecurity": mixed_ats}))
-            code, out, err = invoke(ipa, "--no-gitleaks")
-            assert code == 0, err
-            report = json.loads(out)
-            findings = {f["rule_id"]: f for f in report["findings"]}
-            global_ats = findings["IOS-ATS-ARBITRARY-LOADS"]
-            assert global_ats["severity"] == "info" and "iOS 10" in global_ats["impact"]
-            assert ("IOS-ATS-WEB-ARBITRARY-LOADS" in findings) == enabled
-            assert report["controls"][0]["state"] == expected
-
-        invalid = Path(tmp) / "invalid.ipa"
-        with zipfile.ZipFile(invalid, "w") as archive:
-            archive.writestr("Payload/Fixture.app", "file, bukan direktori")
-        code, out, err = invoke(invalid)
-        assert code == 2 and not out and "Payload/*.app" in err, (code, err)
 
 
 # ---------- entrypoint ----------
