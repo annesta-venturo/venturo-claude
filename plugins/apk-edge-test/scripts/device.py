@@ -48,7 +48,9 @@ SWIPE_FRACTION_Y, SWIPE_FRACTION_X = 0.3, 0.35  # jarak swipe relatif tinggi/leb
 SWIPE_COORDS = 4  # x1 y1 x2 y2
 ERROR_TAIL = 300  # karakter terakhir output adb yang ditampilkan saat install gagal
 STAY_ON_ALL_SOURCES = 7  # layar tetap menyala saat dicas lewat AC/USB/wireless
-KEY_MOVE_END, KEY_DEL, KEY_BACK, KEY_CTRL_LEFT, KEY_A = 123, 67, 4, 113, 29  # keycode Android
+KEY_MOVE_END, KEY_DEL, KEY_BACK, KEY_CTRL_LEFT, KEY_A, KEY_ENTER = 123, 67, 4, 113, 29, 66  # keycode Android
+TAP_ULANG_MAKS = 20  # `tap --ulang`: batas tap beruntun per perintah
+TAP_JEDA = 0.1  # detik antar tap beruntun: `input tap` dijalankan di background, tiap proses ±0,2-0,5 detik
 REKAM_DIR_HP = "/sdcard/apk-edge-rekam"  # frame tap-rekam sementara di HP, dihapus setelah ditarik
 REKAM_DETIK = 4  # lama rekam default setelah tap
 REKAM_MAKS_DETIK = 15
@@ -375,10 +377,26 @@ def posisi_tap(sesi, pos):
     raise Gagal("pakai: tap n (elemen dari `layar`) atau tap x y")
 
 
+def tap_ulang_cmd(x, y, n):
+    """n tap beruntun dalam satu perintah shell di HP: tiap `input tap` jalan di background berjarak TAP_JEDA, jadi
+    tidak menunggu proses sebelumnya selesai (5 tap < 1 detik); `wait` menunggu semuanya terkirim."""
+    return f"for i in $(seq {n}); do input tap {x} {y} & sleep {TAP_JEDA}; done; wait"
+
+
 def cmd_tap(a):
     sesi = sesi_android()
     x, y = posisi_tap(sesi, a.pos)
-    act(sesi, f"tap {x},{y}", f"input tap {x} {y}")
+    if not 1 <= a.ulang <= TAP_ULANG_MAKS:
+        raise Gagal(f"--ulang harus 1-{TAP_ULANG_MAKS}")
+    if a.ulang == 1:
+        act(sesi, f"tap {x},{y}", f"input tap {x} {y}")
+    else:
+        act(sesi, f"tap {x},{y} {a.ulang}x beruntun", tap_ulang_cmd(x, y, a.ulang))
+
+
+def cmd_enter(_):
+    """Tombol Enter/Search keyboard: submit field (mis. pencarian) tanpa tombol di layar."""
+    act(sesi_android(), "enter", f"input keyevent {KEY_ENTER}")
 
 
 def rekam_cmd(x, y, detik):
@@ -668,6 +686,7 @@ def build_parser():
     s.set_defaults(fn=cmd_layar)
     s = sub.add_parser("tap")
     s.add_argument("pos", nargs="+")
+    s.add_argument("--ulang", type=int, default=1, help=f"tap beruntun di titik yang sama (maks {TAP_ULANG_MAKS})")
     s.set_defaults(fn=cmd_tap)
     s = sub.add_parser("tap-rekam")
     s.add_argument("pos", nargs="+")
@@ -687,7 +706,8 @@ def build_parser():
     s = sub.add_parser("crash")
     s.add_argument("--clear", action="store_true")
     s.set_defaults(fn=cmd_crash)
-    for name, fn in (("hapus-teks", cmd_hapus_teks), ("back", cmd_back), ("buka", cmd_buka), ("reset", cmd_reset)):
+    for name, fn in (("hapus-teks", cmd_hapus_teks), ("enter", cmd_enter), ("back", cmd_back), ("buka", cmd_buka),
+                     ("reset", cmd_reset)):
         sub.add_parser(name).set_defaults(fn=fn)
     return p
 

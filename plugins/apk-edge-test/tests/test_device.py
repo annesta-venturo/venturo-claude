@@ -79,6 +79,21 @@ class DeviceParsing(unittest.TestCase):
             device.cmd_hapus_teks(None)  # layar bergerak: tidak bisa dicek, dikatakan terus terang
         self.assertIn("tidak bisa dicek", out.getvalue())
 
+    def test_enter_dan_tap_beruntun(self):
+        sesi = mock.Mock(data={})
+        with mock.patch.object(device, "sesi_android", return_value=sesi), mock.patch.object(device, "act") as act:
+            device.cli(["enter"])
+            self.assertEqual(act.call_args[0][1:], ("enter", "input keyevent 66"))
+            device.cli(["tap", "10", "20", "--ulang", "5"])
+            label, cmd = act.call_args[0][1:]
+            self.assertEqual(cmd.count("input tap 10 20 &"), 1)  # satu perintah shell, tap di background
+            self.assertIn("seq 5", cmd)
+            self.assertIn("5x", label)
+            device.cli(["tap", "10", "20"])
+            self.assertEqual(act.call_args[0][2], "input tap 10 20")
+            with self.assertRaises(common.Gagal):
+                device.cli(["tap", "10", "20", "--ulang", "0"])
+
     def test_ketik_teks_diawali_strip(self):
         self.assertEqual(device.build_parser().parse_args(["ketik", "--", "-x"]).teks, "-x")
 

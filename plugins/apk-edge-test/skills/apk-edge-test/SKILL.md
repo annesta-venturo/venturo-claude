@@ -75,6 +75,8 @@ Input `.app`/`.zip` berisi `.app` = app iOS. Hanya iOS Simulator di macOS + Xcod
 |---|---|
 | `device.py layar [nama]` | screenshot + daftar elemen `#n Class text=.. (x,y) clickable`. Animasi HP dimatikan selama sesi (dikembalikan saat `reset`), jadi carousel/transisi biasanya tetap terbaca. Di layar kamera/scan QR, atau carousel yang terus berganti sendiri, daftar elemen bisa tidak tersedia (dump dihentikan setelah 8 detik): baca screenshot, pakai `tap x y`. Layar diam juga begitu (HP lambat) → minta user set env `APK_EDGE_DUMP_DETIK=20` |
 | `device.py tap n` / `tap x y` | tap elemen nomor n dari `layar` terakhir (tulis `tap 3`, bukan `tap #3`: `#` tanpa kutip dibaca shell sebagai komentar) / koordinat |
+| `device.py tap n --ulang N` | N tap beruntun (maks 20) dalam satu perintah shell, jarak ±0,1 detik: uji tekan ganda/beruntun (Android saja) |
+| `device.py enter` | tombol Enter keyboard: submit field pencarian/form (Android saja), cek crash seperti aksi lain |
 | `device.py tap-rekam n` / `tap-rekam x y [--detik 4] [--nama login-300]` | tap lalu screenshot beruntun tanpa daftar elemen; hanya frame yang berubah disimpan ke `shots/`. Pakai bila aksi memunculkan dialog/toast/snackbar yang hilang sendiri dalam 1-2 detik (mis. error login, info offline); `layar` (3-4 detik) sering melewatkannya. Jadikan bukti: `record.py temuan ... --shot <path frame>` |
 | `device.py ketik "<teks>"` / `ketik --akun email\|password` | ketik ke field fokus (tap field dulu). Teks diawali `-`: `ketik -- "-12"` |
 | `device.py pasang-keyboard <ADBKeyboard.apk>` | pasang ADB Keyboard untuk `ketik` non-ASCII (hanya setelah user setuju) |
