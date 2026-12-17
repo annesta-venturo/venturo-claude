@@ -1,8 +1,9 @@
 """Simpan akun uji (email + password) yang diberikan user, di luar folder hasil.
 
   printf '%s' '<password>' | akun.py --email <email> [--paket <package>]
-  akun.py --google <email> [--paket ..]     login "Masuk dengan Google" (akun sudah ada di HP, tanpa password)
+  akun.py --google <email> [--paket ..]     Android: login "Masuk dengan Google" (akun sudah ada di HP, tanpa password)
   akun.py --hapus [--paket ..]
+  (--paket tanpa sesi aktif: akun Android; akun iOS: APK_PLATFORM=ios di depan perintah)
 
 Claude menanyakan akun ke user di terminal Claude, lalu menyimpannya dengan
 perintah ini. Password dibaca dari stdin (UTF-8, bukan argumen, agar tidak terlihat
@@ -16,7 +17,7 @@ import json
 import os
 import sys
 
-from common import ENV_PLATFORM, PLATFORM_IOS, Gagal, Sesi, akun_path, main, untypeable
+from common import ENV_PLATFORM, PLATFORM_ANDROID, PLATFORM_IOS, Gagal, Sesi, akun_path, main, untypeable
 
 PRIVATE_FILE_MODE = 0o600  # hanya pemilik yang bisa baca/tulis
 
@@ -61,6 +62,36 @@ def petunjuk_login(akun):
     return f"{samar(akun.get('email'))} (login: ketik --akun email / --akun password)"
 
 
+def paket_platform(paket):
+    """(package, platform akun): dari sesi aktif, atau --paket + APK_PLATFORM (tanpa itu: akun Android)."""
+    if not paket:
+        sesi = Sesi.aktif()
+        return sesi.pkg, sesi.data.get("platform")
+    platform = os.environ.get(ENV_PLATFORM)
+    if platform not in (None, PLATFORM_ANDROID, PLATFORM_IOS):
+        raise Gagal(f"{ENV_PLATFORM}={platform!r} tidak dikenal; pakai `android` atau `ios`")
+    return paket, platform
+
+
+def cli_google(pkg, email, platform):
+    if platform == PLATFORM_IOS:
+        raise Gagal("--google hanya untuk Android: iOS Simulator tidak punya akun Google di perangkat, login Google "
+                    "meminta password. Simpan email + password akun itu: printf '%s' '<password>' | akun.py --email ..")
+    path = simpan_google(pkg, email)
+    print(f"Akun uji tersimpan untuk {pkg} ({path.name}): {petunjuk_login({'email': email.strip(), 'google': True})}")
+
+
+def hapus_akun(pkg, platform):
+    """Hapus akun uji platform ini. iOS tanpa akun iOS memakai akun Android: disebut, tidak diaku terhapus."""
+    path = akun_path(pkg, platform)
+    if platform == PLATFORM_IOS and not path.exists() and akun_path(pkg).exists():
+        print(f"Sesi iOS {pkg} tidak punya akun sendiri; yang dipakai akun Android ({akun_path(pkg).name}). "
+              f"Hapus akun itu: {ENV_PLATFORM}=android akun.py --paket {pkg} --hapus")
+        return
+    path.unlink(missing_ok=True)
+    print(f"Akun uji {pkg} dihapus ({path.name}).")
+
+
 def samar(email):
     name, _, domain = (email or "").partition("@")
     return f"{name[:2]}***@{domain}" if domain else f"{name[:2]}***"
@@ -73,26 +104,21 @@ def cli(argv):
     p.add_argument("--google", metavar="EMAIL", help="Android: akun login Google yang sudah ada di HP (tanpa password)")
     p.add_argument("--hapus", action="store_true")
     a = p.parse_args(argv)
-    sesi = None if a.paket else Sesi.aktif()
-    pkg = a.paket or sesi.pkg
-    platform = sesi.data.get("platform") if sesi else os.environ.get(ENV_PLATFORM)  # --paket: APK_PLATFORM=ios
+    pkg, platform = paket_platform(a.paket)
     if a.hapus:
-        akun_path(pkg, platform).unlink(missing_ok=True)
-        print(f"Akun uji {pkg} dihapus.")
+        hapus_akun(pkg, platform)
         return
     if a.google is not None:
-        if platform == PLATFORM_IOS:
-            raise Gagal("--google hanya untuk Android: iOS Simulator tidak punya akun Google di perangkat, login Google "
-                        "meminta password. Simpan email + password akun itu: printf '%s' '<password>' | akun.py --email ..")
-        simpan_google(pkg, a.google)
-        print(f"Akun uji tersimpan untuk {pkg}: {petunjuk_login({'email': a.google.strip(), 'google': True})}")
+        cli_google(pkg, a.google, platform)
         return
     if sys.stdin.isatty():
         raise Gagal("password dibaca dari stdin: printf '%s' '<password>' | akun.py --email <email>")
     if hasattr(sys.stdin, "reconfigure"):
         sys.stdin.reconfigure(encoding="utf-8")  # Windows: default cp1252 merusak password non-ASCII
-    simpan_akun(pkg, a.email or "", sys.stdin.read(), platform)
-    print(f"Akun uji tersimpan untuk {pkg} (email {samar(a.email)}). Login: device.py ketik --akun email / --akun password")
+    path = simpan_akun(pkg, a.email or "", sys.stdin.read(), platform)
+    skrip = "ios.py" if platform == PLATFORM_IOS else "device.py"
+    print(f"Akun uji tersimpan untuk {pkg} ({path.name}, email {samar(a.email)}). "
+          f"Login: {skrip} ketik --akun email / --akun password")
 
 
 if __name__ == "__main__":

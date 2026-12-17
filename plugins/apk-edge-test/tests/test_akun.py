@@ -78,6 +78,14 @@ class Akun(unittest.TestCase):
                 akun.cli(["--email", "ios@x.id"])
             self.assertEqual(akun_ios()["email"], "ios@x.id")
             self.assertEqual(common.baca_akun(common.akun_path("a.b"))["email"], "qa@x.id")  # Android tidak tertimpa
+            with mock.patch.object(akun.Sesi, "aktif", return_value=ios_sesi), redirect_stdout(io.StringIO()) as out:
+                akun.cli(["--hapus"])
+                akun.cli(["--hapus"])  # sudah tidak punya akun iOS: akun Android yang dipakai disebut, tidak dihapus
+            self.assertIn("APK_PLATFORM=android akun.py --paket a.b --hapus", out.getvalue())
+            self.assertEqual(akun_ios()["email"], "qa@x.id")
+            with mock.patch.dict(os.environ, {common.ENV_PLATFORM: "iOS"}), \
+                    self.assertRaisesRegex(common.Gagal, "tidak dikenal"):
+                akun.cli(["--paket", "a.b", "--google", "q@gmail.com"])  # salah ketik tidak jadi akun Android
 
 
 if __name__ == "__main__":
