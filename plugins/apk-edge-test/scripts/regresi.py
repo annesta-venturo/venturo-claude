@@ -2,7 +2,7 @@
 
 Sesi sebelumnya = folder di ~/.apk-edge-test/sesi dengan package sama dan waktu mulai paling akhir sebelum sesi ini
 (versi APK, HP, dan lingkungan boleh beda). Temuan dicocokkan per kategori lewat kemiripan kata judul + layar;
-temuan audit (S) lewat judul yang sama. Status: Masih ada, Baru, Sudah diperbaiki, Tidak diuji ulang.
+temuan audit (S) hanya bila kata judulnya sama persis (angka diabaikan). Status: Masih ada, Baru, Sudah diperbaiki, Tidak diuji ulang.
 Mode uji ulang (device.py setup --uji-ulang): temuan app lama dinilai dari case `record.py case uji-ulang --ulang T-xx`.
 """
 import datetime
@@ -20,7 +20,6 @@ UJI_ULANG = "uji-ulang"  # mode sesi dan nama kategorinya
 AUDIT = "audit"  # kategori semu untuk temuan audit keamanan (S)
 MIN_SKOR = 0.4  # kemiripan minimum agar dua temuan dianggap masalah yang sama
 BONUS_LAYAR = 0.2  # tambahan skor bila layarnya sama
-BONUS_JUDUL_SAMA = 0.5  # temuan audit: kata judul persis sama (hanya jumlah beda) didahulukan dari yang sekadar mirip
 MIN_KATA_SAMA = 2  # minimal kata judul yang sama
 MIN_KATA = 3  # kata lebih pendek (di, ke, qr) diabaikan saat membandingkan judul
 KATA_UMUM = {"yang", "dan", "dengan", "saat", "lalu", "atau", "untuk", "dari", "pada", "ini", "itu", "app", "layar"}
@@ -116,23 +115,30 @@ def kata(text):
     return {w for w in RE_KATA.findall(str(text or "").lower()) if len(w) >= MIN_KATA and w not in KATA_UMUM}
 
 
+def tanpa_angka(words):
+    return {w for w in words if not w.isdigit()}
+
+
 def layar_inti(text):
     """'Scan QR (Check QR)' dan 'Scan QR' dianggap layar yang sama."""
     return " ".join(RE_KATA.findall(RE_KURUNG.sub("", str(text or "")).lower()))
 
 
 def skor(a, b):
-    """0..1.7: overlap kata judul (dibagi judul terpendek) + bonus layar sama; 0 bila kategori beda."""
+    """0..1.2: overlap kata judul (dibagi judul terpendek) + bonus layar sama; 0 bila kategori beda.
+    Temuan audit: 1 hanya bila kata judulnya sama persis tanpa angka. Judul audit tetap per pemeriksaan, jadi judul
+    yang sekadar mirip (komponen app vs komponen bawaan library) adalah pemeriksaan lain."""
     if a["kategori"] != b["kategori"]:
         return 0.0
     ka, kb = kata(a["judul"]), kata(b["judul"])
+    if a["kategori"] == AUDIT:
+        return 1.0 if ka and tanpa_angka(ka) == tanpa_angka(kb) else 0.0
     if not ka or not kb:
         return 0.0
     sama = len(ka & kb)
     if sama < min(MIN_KATA_SAMA, len(ka), len(kb)):  # satu kata umum layar (mis. "login") belum berarti masalah sama
         return 0.0
     bonus = BONUS_LAYAR if layar_inti(a.get("layar")) == layar_inti(b.get("layar")) else 0.0
-    bonus += BONUS_JUDUL_SAMA if ka == kb and a["kategori"] == AUDIT else 0.0  # temuan app: layar yang menentukan
     return sama / min(len(ka), len(kb)) + bonus
 
 

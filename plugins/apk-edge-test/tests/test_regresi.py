@@ -92,15 +92,15 @@ class Regresi(unittest.TestCase):
                 temuan("T-02", "edge-input", "Checkout", "Crash saat tombol bayar ditekan cepat")]
         self.assertEqual(regresi.pasangkan(lama, baru), {0: 1})
 
-    def test_komponen_library_cocok_dengan_judul_lama(self):
-        lama = [temuan("S-01", regresi.AUDIT, "", "2 komponen app bisa dibuka app lain tanpa izin")]  # sebelum dipisah
+    def test_komponen_library_bukan_komponen_app(self):
+        lama = [temuan("S-01", regresi.AUDIT, "", "1 komponen app bisa dibuka app lain tanpa izin")]
         opened = [{"kind": "activity", "name": "com.google.firebase.auth.internal.GenericIdpActivity"}]
         baru = [temuan("S-01", regresi.AUDIT, "", i["title"]) for i in sa.component_issues(opened)]
-        rows = regresi.bandingkan(lama, baru, [], {regresi.AUDIT})
-        self.assertEqual([r["status"] for r in rows], [regresi.MASIH])  # bukan "Sudah diperbaiki" + "Baru"
-        app_lib = [{"kind": "activity", "name": "id.x.DeepLink"}] + opened
+        rows = regresi.bandingkan(lama, baru, [], {regresi.AUDIT})  # komponen app diperbaiki, Firebase ditambah
+        self.assertEqual([r["status"] for r in rows], [regresi.BARU, regresi.DIPERBAIKI])
+        app_lib = [{"kind": "activity", "name": "id.x.DeepLink"}, {"kind": "service", "name": "id.x.Sync"}] + opened
         dua = [temuan(f"S-0{n}", regresi.AUDIT, "", i["title"]) for n, i in enumerate(sa.component_issues(app_lib), 1)]
-        rows = regresi.bandingkan(lama, dua, [], {regresi.AUDIT})  # komponen app tetap ada + library baru dipisah
+        rows = regresi.bandingkan(lama, dua, [], {regresi.AUDIT})  # jumlah komponen app berubah: tetap temuan sama
         self.assertEqual([(r["baru"]["kode"], r["status"]) for r in rows], [("S-01", regresi.MASIH), ("S-02", regresi.BARU)])
         rows = regresi.bandingkan(dua, dua[:1], [], {regresi.AUDIT})  # library (Firebase) dihapus dari app
         self.assertEqual([(r["lama"]["kode"], r["status"]) for r in rows], [("S-01", regresi.MASIH), ("S-02", regresi.DIPERBAIKI)])

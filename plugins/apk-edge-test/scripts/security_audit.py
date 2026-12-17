@@ -143,8 +143,8 @@ def manifest_issues(m):
 
 
 def component_issues(opened):
-    """Komponen exported tanpa permission: milik app = medium; bawaan library (LIB_KOMPONEN) = info. Judul library
-    memakai kata judul app agar uji ulang sesi lama (sebelum dipisah) tetap mencocokkannya (regresi.skor)."""
+    """Komponen exported tanpa permission: milik app = medium; bawaan library (LIB_KOMPONEN) = info. Uji ulang
+    mencocokkan keduanya sebagai temuan berbeda (regresi.skor: judul audit harus sama persis)."""
     out = []
     lib = [c for c in opened if c["name"].startswith(LIB_KOMPONEN)]
     app = [c for c in opened if c not in lib]
