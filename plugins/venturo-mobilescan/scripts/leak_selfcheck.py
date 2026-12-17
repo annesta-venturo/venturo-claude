@@ -155,7 +155,7 @@ def _repo(root: Path, c: dict[str, str]) -> None:
 
 def _run(cli, argv: list[str]) -> str:
     out, err = io.StringIO(), io.StringIO()
-    with patch.object(sys, "argv", ["flutterscan", *argv, "--quiet"]), redirect_stdout(out), redirect_stderr(err):
+    with patch.object(sys, "argv", ["mobilescan", *argv, "--quiet"]), redirect_stdout(out), redirect_stderr(err):
         code = cli.main()
     assert code in (0, 1), (argv, code, err.getvalue())
     return out.getvalue() + err.getvalue()

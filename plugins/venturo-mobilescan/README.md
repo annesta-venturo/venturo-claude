@@ -1,8 +1,8 @@
-# venturo-flutterscan
+# venturo-mobilescan
 
 Scan keamanan aplikasi Flutter yang **deterministik, tanpa AI** — APK Android dan IPA iOS,
 **statik saja**. Mesin menghasilkan temuan (OWASP MASVS/MSTG) plus skor 0-100 dalam satu
-format laporan. Claude lewat skill `flutterscan` membaca JSON-nya dan mengarahkan ke
+format laporan. Claude lewat skill `mobilescan` membaca JSON-nya dan mengarahkan ke
 perbaikan di source code.
 
 Plugin ini **opsional**: tidak dipasang oleh `arsenal-setup.sh`. Pasang kalau kamu
@@ -12,7 +12,7 @@ mengurus app mobile atau keamanan.
 
 ```
 /plugin marketplace add venturo-id/venturo-claude
-/plugin install venturo-flutterscan@venturo-tools
+/plugin install venturo-mobilescan@venturo-tools
 ```
 
 ## Prasyarat bertingkat
@@ -29,7 +29,7 @@ di laporan, bukan error.
 Cek kondisi mesinmu, mirip `flutter doctor`:
 
 ```bash
-"$FLUTTERSCAN_PY" scripts/cli.py --selfcheck
+"$MOBILESCAN_PY" scripts/cli.py --selfcheck
 ```
 
 ```
@@ -42,12 +42,12 @@ Cek kondisi mesinmu, mirip `flutter doctor`:
 Exit 1 hanya kalau yang wajib kurang.
 
 ```bash
-python3 -m venv ~/.venturo/flutterscan-venv
-~/.venturo/flutterscan-venv/bin/pip install "androguard==4.1.4" lxml loguru "cvss==3.6"
-# path ini dipakai otomatis oleh skill; set FLUTTERSCAN_PY hanya kalau venv di tempat lain
+python3 -m venv ~/.venturo/mobilescan-venv
+~/.venturo/mobilescan-venv/bin/pip install "androguard==4.1.4" lxml loguru "cvss==3.6"
+# path ini dipakai otomatis oleh skill; set MOBILESCAN_PY hanya kalau venv di tempat lain
 ```
 
-gitleaks dicari otomatis di `PATH`; set `FLUTTERSCAN_GITLEAKS` hanya kalau letaknya di luar PATH.
+gitleaks dicari otomatis di `PATH`; set `MOBILESCAN_GITLEAKS` hanya kalau letaknya di luar PATH.
 
 Semua jalan di mana saja Python jalan (Linux, macOS, Windows lewat WSL). Kode Dart dibaca
 dari string mentah `libapp.so`, jadi APK harus build Flutter **rilis**.
@@ -58,7 +58,7 @@ penilaiannya. Keyakinan (`confirmed` / `suspected` / `needs-dynamic`) dicatat te
 bagian dari skor CVSS. Aturan akses Firebase/Supabase tetap medium karena tak terlihat dari APK,
 dengan peringatan: bila ternyata terbuka, nilainya CVSS 9,1 (critical).
 
-**iOS (IPA):** `flutterscan app.ipa` memindai IPA secara statis — Info.plist (App Transport
+**iOS (IPA):** `mobilescan app.ipa` memindai IPA secara statis — Info.plist (App Transport
 Security, file sharing, URL scheme), entitlements (`get-task-allow`), hardening Mach-O
 (PIE, stack canary) lewat parser bawaan (LIEF opsional), pola secret, dan string Dart dari
 `App.framework`. Temuannya masuk ke **skema laporan yang sama** dengan scan APK (severity +
@@ -79,7 +79,7 @@ peta untuk penyerang.
 
 ## Pakai
 
-Di Claude Code: `/flutterscan` atau minta "cek keamanan APK ini". Skill akan:
+Di Claude Code: `/mobilescan` atau minta "cek keamanan APK ini". Skill akan:
 
 1. cek prasyarat (`--selfcheck`),
 2. scan APK yang kamu tunjuk, baca JSON-nya,
@@ -91,8 +91,8 @@ Di Claude Code: `/flutterscan` atau minta "cek keamanan APK ini". Skill akan:
 Untuk temuan secret, Claude hanya menunjukkan lokasi dan langkah perbaikan; kamu yang
 mengedit baris itu dan merotasi secret-nya.
 
-Status scan terakhir tanpa membuka laporan: `/flutterscan-status` (semua app) atau
-`/flutterscan-status <nama app/paket>`. Contoh: `Todo [APK] 70 | sisa 2 dari 6 (1 critical, 1 high) | 3 beres, 1 dicek aman | 2 hari lalu`.
+Status scan terakhir tanpa membuka laporan: `/mobilescan-status` (semua app) atau
+`/mobilescan-status <nama app/paket>`. Contoh: `Todo [APK] 70 | sisa 2 dari 6 (1 critical, 1 high) | 3 beres, 1 dicek aman | 2 hari lalu`.
 Dengan nama app, status juga menampilkan checklist tiap temuan: `[ ] belum`, `[v] dicek aman` (masih terdeteksi,
 sudah diperiksa orang dan dinyatakan aman, dengan alasannya), `[x] beres` (hilang di scan terakhir, tetap tercatat
 walau di-scan ulang). Scan tanpa gitleaks (`--no-gitleaks` atau gitleaks tak terpasang) tidak membuat secret jadi
@@ -101,7 +101,7 @@ beres: secret dari scan sebelumnya tetap `[ ] belum` dengan catatan "belum dicek
 Tanda berlaku untuk satu app; kalau ID yang sama ada di beberapa app, tambahkan `--app <nama app>`.
 Tanda pada secret menempel ke nilai secret-nya (hash bergaram, nilai aslinya tidak pernah dibaca), bukan
 ke nomor baris: secret yang dirotasi atau diganti muncul lagi sebagai temuan baru. Garamnya per laptop
-(`~/.venturo/flutterscan-history/secret-salt`), jadi ID secret berbeda antar laptop. Tanda pada secret
+(`~/.venturo/mobilescan-history/secret-salt`), jadi ID secret berbeda antar laptop. Tanda pada secret
 perlu diulang kalau file garam itu terhapus, atau kalau gitleaks di-update dan aturan yang mendeteksi
 secret itu berganti nama. Kalau gitleaks tidak jalan (tidak terpasang / terlalu lama), secret dari scan
 sebelumnya ditandai "belum dicek ulang", bukan beres.
@@ -114,20 +114,20 @@ Tanda ini hanya mengubah checklist, bukan skor atau laporan.
 `belum di-scan` berarti tidak ada data, bukan aman; hasil lebih dari 7 hari ditandai sudah lama.
 
 Setiap scan (APK, IPA, source, gabungan) dicatat di riwayat lokal laptop ini,
-`~/.venturo/flutterscan-history/<paket>/<jenis>/` (`last.json` + `prev.json`, plus `dicek.json` per app), **tidak** di repo mana pun.
+`~/.venturo/mobilescan-history/<paket>/<jenis>/` (`last.json` + `prev.json`, plus `dicek.json` per app), **tidak** di repo mana pun.
 ID temuan tetap antar scan (dari aturan + lokasi, mis. `F-3a9c1e`), jadi laporan JSON (`previous_scan`)
 dan HTML menandai temuan yang baru, masih ada, dan sudah beres dibanding scan sebelumnya.
-Lokasi riwayat bisa dipindah dengan env `FLUTTERSCAN_HISTORY_DIR`.
+Lokasi riwayat bisa dipindah dengan env `MOBILESCAN_HISTORY_DIR`.
 
 Langsung dari terminal, tanpa Claude:
 
 ```bash
-"$FLUTTERSCAN_PY" scripts/cli.py app-release.apk -o ./hasil --format json
-"$FLUTTERSCAN_PY" scripts/cli.py app-release.ipa -o ./hasil            # iOS: scan IPA statik
-"$FLUTTERSCAN_PY" scripts/cli.py app-release.apk --fail-under 70 --quiet   # gate CI
-"$FLUTTERSCAN_PY" scripts/cli.py app-release.apk --source ./my_app -o ./hasil   # APK + repo, satu laporan
-"$FLUTTERSCAN_PY" scripts/cli.py app-release.apk --source ./my_app -o ./hasil --format html   # + 3 laporan HTML: gabungan, apk, source
-"$FLUTTERSCAN_PY" scripts/cli.py --source ./monorepo/mobile --no-gitleaks   # cepat: tanpa scan secret gitleaks
+"$MOBILESCAN_PY" scripts/cli.py app-release.apk -o ./hasil --format json
+"$MOBILESCAN_PY" scripts/cli.py app-release.ipa -o ./hasil            # iOS: scan IPA statik
+"$MOBILESCAN_PY" scripts/cli.py app-release.apk --fail-under 70 --quiet   # gate CI
+"$MOBILESCAN_PY" scripts/cli.py app-release.apk --source ./my_app -o ./hasil   # APK + repo, satu laporan
+"$MOBILESCAN_PY" scripts/cli.py app-release.apk --source ./my_app -o ./hasil --format html   # + 3 laporan HTML: gabungan, apk, source
+"$MOBILESCAN_PY" scripts/cli.py --source ./monorepo/mobile --no-gitleaks   # cepat: tanpa scan secret gitleaks
 ```
 
 Monorepo (app Flutter di subfolder, mis. `mobile/` di samping `server/` dan `web/`): tunjuk folder app-nya.
@@ -136,22 +136,22 @@ Secret dan file kredensial di luar folder itu tetap dilaporkan, tapi di bagian t
 
 ## Isi plugin
 
-- `skills/flutterscan/SKILL.md`: instruksi untuk Claude.
-- `commands/flutterscan-status.md`: perintah `/flutterscan-status`.
+- `skills/mobilescan/SKILL.md`: instruksi untuk Claude.
+- `commands/mobilescan-status.md`: perintah `/mobilescan-status`.
 - `scripts/`: mesin scan **statik**. `cli.py` (pintu masuk), `cli_selfcheck.py` (`--selfcheck`), `doctor.py` (cek tool di mesin), `facts.py` (ambil fakta dari
   APK), `rules.py` (fakta jadi temuan, urutan aturan + postur baik), `rules_manifest.py`
   (aturan manifest, sertifikat, NSC), `rules_dart.py` (aturan resources, secret gitleaks,
   kode Dart), `cvss_map.py` (vektor CVSS v4.0 tiap aturan),
   `findings.py` (temuan + skor), `source_config.py` (konfigurasi Android dari source,
   aturan sama dengan scan APK), `osv.py` (library dengan celah dikenal dari
-  pubspec.lock, database OSV offline), `flutterscan.py`
+  pubspec.lock, database OSV offline), `mobilescan.py`
   (rakit laporan), `render.py` (HTML, dipakai APK & iOS), `render_source.py` (HTML scan source / gabungan, hanya bila diminta), `merge.py`
   (gabung APK + source jadi satu laporan, deterministik), `history.py` (ID temuan tetap,
   riwayat scan lokal, perbandingan, status; hanya stdlib), `source_scan.py` (scan repo),
   `ios_bridge.py` (jembatan: petakan temuan iOS ke skema `Findings` + skor di sini),
   `ios/` (mesin statik iOS: `ios_scanner.py` baca IPA, `macho_analyzer.py` parser Mach-O
   LIEF/bawaan, `common.py` tipe & pola, `_tools.py` helper, `patterns.json` aturan). Cek mandiri:
-  `"$FLUTTERSCAN_PY" scripts/cli.py --selfcheck`.
+  `"$MOBILESCAN_PY" scripts/cli.py --selfcheck`.
 
 Kode di sini milik plugin sendiri. Scan APK/source berasal dari riset flutterscan (commit
 `0837025`, 2026-12-09); scan statik iOS diadaptasi dari plugin venturo-flutter-security dan

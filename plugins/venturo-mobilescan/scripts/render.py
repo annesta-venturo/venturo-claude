@@ -300,7 +300,7 @@ IOS_SCOPE = (
 )
 DART_SCOPE = ("<li>Deteksi kripto/pinning/WebView berbasis pola pada string kode Dart: "
               "<b>keberadaan pola ≠ bukti pasti</b> implementasi aman/tidak.</li>")
-FOOT_HEAD = "<p>flutterscan, laporan klasifikasi statis (non-AI). Kategori: OWASP MASVS/MSTG. Nilai kredensial diredaksi.</p>"
+FOOT_HEAD = "<p>mobilescan, laporan klasifikasi statis (non-AI). Kategori: OWASP MASVS/MSTG. Nilai kredensial diredaksi.</p>"
 FOOT_SCORE = """<p>Skor = 100 − Σ(penalti tingkat × faktor keyakinan); critical 25 / high 15 / medium 8 / low 3, dikali terkonfirmasi 1,0 · dugaan 0,5 · perlu uji dinamis 0,35.
 Temuan positif &amp; info = 0. Ada critical: skor maks 60 (maks 50 bila terkonfirmasi/perlu uji dinamis); ada high: maks 85 (maks 70 bila terkonfirmasi/perlu uji dinamis). Skor adalah panduan, bukan vonis, baca temuannya.</p>"""
 FOOT_CVSS = "<p>Tingkat aturan high/medium mengikuti pita skor CVSS v4.0 (FIRST): 9,0+ critical, 7,0+ high, 4,0+ medium, di bawahnya low.</p>"
@@ -422,7 +422,7 @@ def _posture_html(data, v, counts):
 def _head_html(t, v, counts):
     right = (f'<div class="score"><span class="n">{esc(v["score_display"])}{v["score_unit"]}</span>'
              f'<span class="cap">{v["score_cap"]}</span>{_high_flag(counts) if v["in_scope"] else ""}</div>')
-    return masthead(f"Laporan pindai keamanan statis {v['artifact']} · flutterscan", v["app"],
+    return masthead(f"Laporan pindai keamanan statis {v['artifact']} · mobilescan", v["app"],
                     esc(t.get("version_name") or ""), right)
 
 
@@ -484,7 +484,7 @@ def render(data):
             f"{_footer(bool(v['score_unit']))}")
     artifact = v["artifact"]
     foot = f"{t.get('app_name') or t.get('package') or artifact} {t.get('version_name') or ''}, laporan pindai statis {artifact}"
-    return page(f"flutterscan · {v['app']}", foot, body)
+    return page(f"mobilescan · {v['app']}", foot, body)
 
 
 def _selfcheck():

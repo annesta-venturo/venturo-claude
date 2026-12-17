@@ -1,4 +1,4 @@
-"""Cek mandiri flutterscan (`cli.py --selfcheck`): aturan, renderer, modul lain, dan perilaku CLI tanpa APK."""
+"""Cek mandiri mobilescan (`cli.py --selfcheck`): aturan, renderer, modul lain, dan perilaku CLI tanpa APK."""
 from __future__ import annotations
 
 import argparse
@@ -50,7 +50,7 @@ def _check_skipped_gitleaks_history() -> None:
             subprocess.run(["git", "-C", str(repo), *cmd], check=True)
         for old in (False, True):
             out = io.StringIO()
-            with patch.object(sys, "argv", ["flutterscan", "--source", str(repo), "--stdout", "--quiet"]), \
+            with patch.object(sys, "argv", ["mobilescan", "--source", str(repo), "--stdout", "--quiet"]), \
                     patch.object(cli.gitleaks_run, "too_old", (lambda g: "terlalu lama") if old else cli.gitleaks_run.too_old), \
                     redirect_stdout(out), redirect_stderr(io.StringIO()):
                 assert cli.main() == 0, old
@@ -152,7 +152,7 @@ def _run_main(argv: list[str]) -> dict:
     """Jalankan cli.main dengan --stdout; biner gitleaks dibuat tak ada supaya lupa melewatinya kelihatan."""
     import history
     out = io.StringIO()
-    with patch.object(sys, "argv", ["flutterscan", *argv, "--stdout", "--quiet"]), \
+    with patch.object(sys, "argv", ["mobilescan", *argv, "--stdout", "--quiet"]), \
             patch.object(cli, "GITLEAKS", Path("/tidak-ada/gitleaks")), history.temp_history_dir(), redirect_stdout(out):
         assert cli.main() == 0, argv
     return json.loads(out.getvalue())
@@ -201,7 +201,7 @@ def _check_no_gitleaks_history() -> None:
         source_scan._git_commit_all(repo)
         for extra in ([], ["--no-gitleaks"]):
             out = io.StringIO()
-            with patch.object(sys, "argv", ["flutterscan", "--source", str(repo), *extra, "--stdout", "--quiet"]), \
+            with patch.object(sys, "argv", ["mobilescan", "--source", str(repo), *extra, "--stdout", "--quiet"]), \
                     redirect_stdout(out):
                 assert cli.main() == 0, extra
         diff = json.loads(out.getvalue())["previous_scan"]

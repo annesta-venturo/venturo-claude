@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""flutterscan — satu CLI: interaktif (tanpa argumen) / parametrik (untuk CI/CD).
+"""mobilescan — satu CLI: interaktif (tanpa argumen) / parametrik (untuk CI/CD).
 
-  flutterscan                      # wizard tanya-jawab
-  flutterscan app.apk              # non-interaktif
-  flutterscan app.apk --fail-under 70   # CI: exit 1 bila skor < 70
-  flutterscan --source ~/proj/app  # scan kebocoran secret dari repo (riwayat git + file)
-  flutterscan --selfcheck
+  mobilescan                      # wizard tanya-jawab
+  mobilescan app.apk              # non-interaktif
+  mobilescan app.apk --fail-under 70   # CI: exit 1 bila skor < 70
+  mobilescan --source ~/proj/app  # scan kebocoran secret dari repo (riwayat git + file)
+  mobilescan --selfcheck
 
-Bagian dari plugin venturo-flutterscan: STATIK saja (tanpa uji dinamis/AI).
+Bagian dari plugin venturo-mobilescan: STATIK saja (tanpa uji dinamis/AI).
 Pesan status ke stderr; stdout hanya berisi hasil (ringkasan, atau JSON/HTML dgn --stdout).
 """
 from __future__ import annotations
@@ -24,7 +24,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import flutterscan as fscan  # noqa: E402  (classifier)
+import mobilescan as fscan  # noqa: E402  (classifier)
 import gitleaks_run  # noqa: E402
 from ios.common import public  # noqa: E402
 import render as rnd         # noqa: E402  (renderer)
@@ -32,7 +32,7 @@ from doctor import check_python, doctor, ios_ready  # noqa: E402  (cek tool di m
 
 VERSION = "0.3"
 # gitleaks: env eksplisit menang, selain itu cari di PATH (instalasi normal brew/distro)
-GITLEAKS = Path(os.environ.get("FLUTTERSCAN_GITLEAKS") or shutil.which("gitleaks") or "gitleaks")
+GITLEAKS = Path(os.environ.get("MOBILESCAN_GITLEAKS") or shutil.which("gitleaks") or "gitleaks")
 
 
 def status(msg: str) -> None:
@@ -41,14 +41,14 @@ def status(msg: str) -> None:
 
 EPILOG = """\
 contoh:
-  flutterscan                              wizard interaktif (pilih APK dari daftar/menu)
-  flutterscan app.apk                      scan APK Android (file di folder ini)
-  flutterscan app.ipa                      scan IPA iOS (statis) — laporan & skor satu format
-  flutterscan ~/proj/build/app.apk         APK di folder lain — kasih path saja
-  flutterscan "/path/with spaces/app.apk"  path berspasi → pakai tanda kutip
-  flutterscan ./folder/                    folder berisi APK (dipilih bila cuma satu)
-  flutterscan app.apk --format json --stdout | jq .summary.score   # untuk CI/integrasi
-  flutterscan app.apk --fail-under 70 --quiet                      # gate CI (exit 1 bila kurang)
+  mobilescan                              wizard interaktif (pilih APK dari daftar/menu)
+  mobilescan app.apk                      scan APK Android (file di folder ini)
+  mobilescan app.ipa                      scan IPA iOS (statis) — laporan & skor satu format
+  mobilescan ~/proj/build/app.apk         APK di folder lain — kasih path saja
+  mobilescan "/path/with spaces/app.apk"  path berspasi → pakai tanda kutip
+  mobilescan ./folder/                    folder berisi APK (dipilih bila cuma satu)
+  mobilescan app.apk --format json --stdout | jq .summary.score   # untuk CI/integrasi
+  mobilescan app.apk --fail-under 70 --quiet                      # gate CI (exit 1 bila kurang)
 
 output: findings-<App>.json + report-<App>.html (default di folder APK; ubah dgn -o).
 path APK boleh relatif atau absolut, dari folder mana pun.
@@ -90,7 +90,7 @@ def gitleaks_status(requested: bool, binary_exists: bool) -> dict:
     if not requested:
         return {"requested": False, "ran": False, "reason": "dinonaktifkan (--no-gitleaks)"}
     if not binary_exists:
-        return {"requested": True, "ran": False, "reason": f"biner gitleaks tak ditemukan ({GITLEAKS}); pasang gitleaks atau set FLUTTERSCAN_GITLEAKS"}
+        return {"requested": True, "ran": False, "reason": f"biner gitleaks tak ditemukan ({GITLEAKS}); pasang gitleaks atau set MOBILESCAN_GITLEAKS"}
     return {"requested": True, "ran": True, "reason": None}
 
 
@@ -249,7 +249,7 @@ def resolve_apk_interactive() -> Path | None:
 
 
 def wizard() -> int:
-    print("flutterscan — mode interaktif (Enter = default)")
+    print("mobilescan — mode interaktif (Enter = default)")
     apk = resolve_apk_interactive()
     if apk is None:
         print("  (batal)")
@@ -425,7 +425,7 @@ def fail_under_gate(score: int | None, threshold: int | None, name: str) -> int:
     if threshold is None:
         return 0
     if score is None:
-        print(f"[flutterscan] --fail-under dilewati: {name} di luar cakupan (native, tak diberi skor)", file=sys.stderr)
+        print(f"[mobilescan] --fail-under dilewati: {name} di luar cakupan (native, tak diberi skor)", file=sys.stderr)
         return 0
     if score < threshold:
         print(f"GAGAL: skor {score} < ambang {threshold}", file=sys.stderr)
@@ -557,10 +557,10 @@ def _selfcheck_ios_cli() -> None:
 
     def invoke(ipa: Path, *args: str, quiet: bool = True) -> tuple[int, str, str]:
         stdout, stderr = io.StringIO(), io.StringIO()
-        argv = ["flutterscan", str(ipa), "--stdout", *args]
+        argv = ["mobilescan", str(ipa), "--stdout", *args]
         if quiet:
             argv.append("--quiet")
-        # riwayat ke folder sementara: tanpa ini app palsu fixture masuk /flutterscan-status user
+        # riwayat ke folder sementara: tanpa ini app palsu fixture masuk /mobilescan-status user
         with patch.object(sys, "argv", argv), history.temp_history_dir(), \
                 redirect_stdout(stdout), redirect_stderr(stderr):
             code = main()
@@ -693,7 +693,7 @@ def _selfcheck_ios_cli() -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        prog="flutterscan", description="Scan statis APK Flutter (non-AI) → findings.json + report.html.",
+        prog="mobilescan", description="Scan statis APK Flutter (non-AI) → findings.json + report.html.",
         epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("apk", nargs="?", metavar="APK|IPA|FOLDER",
                     help="path APK Android, IPA iOS (.ipa → scan statis iOS), atau folder berisi APK; "
@@ -712,7 +712,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--update-osv", action="store_true",
                     help="unduh database celah library Dart (OSV, ~25 KB) ke ~/.venturo; hanya bila user setuju")
     ap.add_argument("--selfcheck", action="store_true", help="tes aturan classifier + renderer, tanpa APK")
-    ap.add_argument("-V", "--version", action="version", version=f"flutterscan {VERSION}")
+    ap.add_argument("-V", "--version", action="version", version=f"mobilescan {VERSION}")
     return ap
 
 
@@ -760,7 +760,7 @@ def main() -> int:
     if not a.apk:
         if sys.stdin.isatty():
             return wizard()
-        ap.error("APK wajib di mode non-interaktif. Contoh: flutterscan app.apk  (lihat --help)")
+        ap.error("APK wajib di mode non-interaktif. Contoh: mobilescan app.apk  (lihat --help)")
     return run_target(Path(a.apk).expanduser(), mode, a)
 
 
@@ -783,7 +783,7 @@ def run_target(target: Path, mode: str, a: argparse.Namespace) -> int:
 def print_pipeline_summary(report: dict) -> None:
     s = report["summary"]
     sc = f"skor {s['score']}/100" if s.get("score") is not None else "di luar cakupan (native)"
-    print(f"[flutterscan] {report['target'].get('package','?')} {sc}", file=sys.stderr)
+    print(f"[mobilescan] {report['target'].get('package','?')} {sc}", file=sys.stderr)
 
 
 if __name__ == "__main__":

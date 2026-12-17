@@ -101,7 +101,7 @@ def render_source(rep: dict) -> str:
     summary = _counts_summary(secrets + configs + libs)
     sdk = cfg.get("sdk") or {}
     name = esc(cfg.get("app_label") or (rep.get("repo") or "").rstrip("/").rsplit("/", 1)[-1])
-    head = masthead("Laporan pindai source · flutterscan", name)
+    head = masthead("Laporan pindai source · mobilescan", name)
     meta = meta_dl([("Repo", esc(rep.get("repo")), True), ("Folder app", esc(rep.get("app_dir")), True),
                     ("SDK", f'min {esc(sdk.get("min") or "?")} / target {esc(sdk.get("target") or "?")}', False),
                     ("Paket dicek", esc(lib.get("checked", "-")), False)])
@@ -117,7 +117,7 @@ def render_source(rep: dict) -> str:
 {_section("Konfigurasi Android", configs, "Tidak ada temuan konfigurasi.")}
 {_section("Library dengan celah dikenal", libs, "Tidak ada celah dikenal di database OSV untuk versi yang dipakai.")}
 </main>
-<footer class="foot"><p>flutterscan: laporan pindai source statis (non-AI). Nilai secret tidak pernah dibaca: hanya jenis, file, baris,
+<footer class="foot"><p>mobilescan: laporan pindai source statis (non-AI). Nilai secret tidak pernah dibaca: hanya jenis, file, baris,
 dan commit dari gitleaks. Severity mengikuti pita CVSS v4.0 (FIRST).</p></footer>"""
     return page(f"Scan source {name}", f"{name}, laporan pindai source", body)
 
@@ -164,7 +164,7 @@ def _combined_head(t: dict, summ: dict) -> tuple[str, str]:
     name = esc(t.get("app_name") or t.get("package") or "app")
     score = esc(summ["score"] if summ["score"] is not None else "-")
     right = f'<div class="score"><span class="n">{score}<small>/100</small></span><span class="cap">Skor APK</span></div>'
-    return name, masthead("Laporan pindai APK + source · flutterscan", name, esc(t.get("version_name") or ""), right)
+    return name, masthead("Laporan pindai APK + source · mobilescan", name, esc(t.get("version_name") or ""), right)
 
 
 def _combined_meta(t: dict, src: dict) -> str:
@@ -196,7 +196,7 @@ hanya APK: {origin["apk"]}, hanya source: {origin["source"]}. Skor hanya dari AP
 <section class="findings-sec"><h2>Temuan</h2>{merged}</section>{outside}
 {good_sec}
 </main>
-<footer class="foot"><p>flutterscan: laporan gabungan APK + source (non-AI, deterministik). Nilai secret tidak pernah dibaca. Severity
+<footer class="foot"><p>mobilescan: laporan gabungan APK + source (non-AI, deterministik). Nilai secret tidak pernah dibaca. Severity
 mengikuti pita CVSS v4.0 (FIRST); temuan di APK dan source dihitung sekali.</p></footer>"""
     return page(f"Laporan {name}", f"{name}, laporan APK + source", body)
 

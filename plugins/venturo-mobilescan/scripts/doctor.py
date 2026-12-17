@@ -1,4 +1,4 @@
-"""flutterscan doctor: tool apa yang ada di mesin -> kemampuan scan apa yang terbuka (mirip `flutter doctor`)."""
+"""mobilescan doctor: tool apa yang ada di mesin -> kemampuan scan apa yang terbuka (mirip `flutter doctor`)."""
 from __future__ import annotations
 
 import shutil
@@ -26,14 +26,14 @@ def check_python() -> tuple[bool, str, str]:
     py = ".".join(map(str, sys.version_info[:PY_VERSION_PARTS]))
     if sys.version_info[:2] < MIN_PY or missing:
         why = f"Python {py}" + (f", kurang: {', '.join(missing)}" if missing else " (butuh >= 3.9)")
-        return False, why, ('python3 -m venv ~/.venturo/flutterscan-venv && ~/.venturo/flutterscan-venv/bin/pip '
-                            'install "androguard==4.1.4" lxml loguru "cvss==3.6"  (path ini dipakai otomatis; lokasi lain: set FLUTTERSCAN_PY)')
+        return False, why, ('python3 -m venv ~/.venturo/mobilescan-venv && ~/.venturo/mobilescan-venv/bin/pip '
+                            'install "androguard==4.1.4" lxml loguru "cvss==3.6"  (path ini dipakai otomatis; lokasi lain: set MOBILESCAN_PY)')
     return True, f"Python {py}, androguard {md.version('androguard')}, lxml, loguru, cvss {md.version('cvss')}", ""
 
 
 IOS_REQUIRED_PY = ("cvss",)   # severity secret iOS dihitung CVSS; lief opsional
-IOS_INSTALL_HINT = ('pasang venv yang sama dengan scan APK: python3 -m venv ~/.venturo/flutterscan-venv && '
-                    '~/.venturo/flutterscan-venv/bin/pip install "cvss==3.6"  (lief opsional: pip install "lief>=0.15.0")')
+IOS_INSTALL_HINT = ('pasang venv yang sama dengan scan APK: python3 -m venv ~/.venturo/mobilescan-venv && '
+                    '~/.venturo/mobilescan-venv/bin/pip install "cvss==3.6"  (lief opsional: pip install "lief>=0.15.0")')
 
 
 def ios_ready() -> tuple[bool, str, str]:
@@ -61,10 +61,10 @@ def doctor(gitleaks: Path) -> int:
           gl_old or (f"gitleaks {_tool_version([str(gitleaks), 'version'])}, git" if gl_ok
                      else "gitleaks tidak ditemukan"), "" if gl_ok and not gl_old else
           f"pasang gitleaks {need} atau lebih baru (brew/paket distro/rilis GitHub); dicari di PATH atau "
-          "FLUTTERSCAN_GITLEAKS")),
+          "MOBILESCAN_GITLEAKS")),
         ("opsional", "scan IPA iOS statik (Info.plist, entitlements, Mach-O, string Dart)", ios_ready()),
     ]
-    print("\nflutterscan doctor")
+    print("\nmobilescan doctor")
     for level, unlocks, (ok, detail, hint) in checks:
         print(f"[{'✓' if ok else '✗' if level == 'wajib' else '!'}] {unlocks}  ({level})")
         print(f"    {detail}")

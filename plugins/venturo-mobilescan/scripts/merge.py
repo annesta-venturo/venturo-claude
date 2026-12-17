@@ -164,7 +164,7 @@ def merge(apk_rep: dict, src_rep: dict) -> dict:
         x["origin_id"], x["id"] = x.get("id"), x["mid"]
     app_id, pkg = cfg.get("application_id"), (apk_rep.get("target") or {}).get("package")
     return {
-        "tool": "flutterscan", "schema": "0.2-combined",
+        "tool": "mobilescan", "schema": "0.2-combined",
         "package_match": None if not app_id or not pkg else app_id == pkg,
         "package": pkg, "application_id": app_id,
         "summary": {"score": (apk_rep.get("summary") or {}).get("score"),

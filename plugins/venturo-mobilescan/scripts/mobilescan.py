@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""flutterscan: classifier statis non-AI untuk APK Flutter.
+"""mobilescan: classifier statis non-AI untuk APK Flutter.
 
 APK (+ opsional gitleaks) -> laporan (dict/JSON).
 Deterministik, tanpa AI: fakta (facts.py) -> aturan (rules.py) -> temuan + skor (findings.py).
@@ -18,7 +18,7 @@ from rules import apply_rules, rasp_view
 from rules_dart import NOT_OBF_TITLE, _backend_key_findings
 from rules_manifest import cleartext_policy
 
-# dipakai cli.py lewat `import flutterscan as fscan`
+# dipakai cli.py lewat `import mobilescan as fscan`
 __all__ = ["apk_facts", "mine_strings", "run_gitleaks", "Findings", "apply_rules",
            "build", "compute_score"]
 
@@ -105,7 +105,7 @@ def build(apk_path, facts, re_facts, F) -> dict:
     in_scope = bool(facts.get("is_flutter"))   # P4: native di luar cakupan utk sekarang
     score = compute_score(F.items, in_scope)
     return {
-        "tool": "flutterscan", "schema": "0.1",
+        "tool": "mobilescan", "schema": "0.1",
         "target": {
             "app_name": facts.get("app_label") or facts.get("package", "?"), "package": facts.get("package"),
             "version_name": safe_version(facts.get("version_name")), "flutter": facts.get("is_flutter"),

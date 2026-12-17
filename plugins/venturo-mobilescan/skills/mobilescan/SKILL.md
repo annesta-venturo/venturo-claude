@@ -1,11 +1,11 @@
 ---
-name: flutterscan
-description: Use when the user wants a security check of a Flutter app (Android APK or iOS IPA, static only), asks for /flutterscan, has an APK or IPA to audit, wants a security review of a Flutter repo before building, wants to know if secrets leaked from a Flutter repo or its git history, or asks what to fix before a mobile release.
+name: mobilescan
+description: Use when the user wants a security check of a Flutter app (Android APK or iOS IPA, static only), asks for /mobilescan, has an APK or IPA to audit, wants a security review of a Flutter repo before building, wants to know if secrets leaked from a Flutter repo or its git history, or asks what to fix before a mobile release.
 ---
 
-# flutterscan: fakta dari mesin, perbaikan di source
+# mobilescan: fakta dari mesin, perbaikan di source
 
-flutterscan membongkar APK Flutter dan mengeluarkan temuan keamanan (OWASP MASVS/MSTG)
+mobilescan membongkar APK Flutter dan mengeluarkan temuan keamanan (OWASP MASVS/MSTG)
 plus skor 0-100. Mesinnya **deterministik, tanpa AI**: apa yang ditemukan, severity, dan
 skornya berasal dari aturan, bukan tebakan. Tugasmu: menjalankan mesinnya, membaca
 JSON-nya, lalu mengarahkan user ke perbaikan nyata di source code mereka.
@@ -24,27 +24,27 @@ dipakai user.
 2. **Nilai secret tidak pernah kamu lihat.** Untuk temuan secret: sebutkan jenis, file,
    baris, commit, lalu langkah perbaikan. **User yang mengedit baris itu sendiri.** Jangan
    `Read` file yang berisi secret, jangan `cat`/`grep` nilainya, jangan menjalankan gitleaks
-   sendiri (selalu lewat `cli.py`), dan jangan membuka folder riwayat `~/.venturo/flutterscan-history`
+   sendiri (selalu lewat `cli.py`), dan jangan membuka folder riwayat `~/.venturo/mobilescan-history`
    (isinya dibaca lewat `history.py`; file `secret-salt` di sana tak boleh dibaca). Secret yang sudah ter-commit wajib **dirotasi** di layanannya, bukan
    cuma dihapus dari kode, karena riwayat git tetap menyimpannya.
 3. **Scan APK yang benar-benar dirilis.** Tanyakan APK mana. Kalau user minta cek repo
    sebelum build atau tidak punya APK, lewati Langkah 1 dan jangan mem-build sendiri. Kalau kamu yang mem-build,
    tulis di laporan: "APK di-build Claude, bukan build rilis" (flavor/obfuscate bisa beda).
    Build debug tidak punya `libapp.so`, jadi analisis kode Dart pasti terlewat.
-4. **Jangan memodifikasi, repackage, atau sign ulang APK.** flutterscan hanya membaca.
+4. **Jangan memodifikasi, repackage, atau sign ulang APK.** mobilescan hanya membaca.
 5. **Plugin ini statik saja.** Tidak ada uji dinamis (app dijalankan di perangkat). Kalau
    user butuh konfirmasi saat app berjalan, katakan itu di luar plugin ini.
 
 ## Langkah 0: prasyarat (jalankan dulu, jangan diasumsikan)
 
 ```bash
-PY="${FLUTTERSCAN_PY:-$HOME/.venturo/flutterscan-venv/bin/python}"
+PY="${MOBILESCAN_PY:-$HOME/.venturo/mobilescan-venv/bin/python}"
 [ -x "$PY" ] || PY=python3
 "$PY" "${CLAUDE_PLUGIN_ROOT}/scripts/cli.py" --selfcheck
 ```
 
-Venv di `~/.venturo/flutterscan-venv` (dibuat dari baris `cara:` doctor) otomatis dipakai
-lagi di sesi berikutnya; tidak perlu set `FLUTTERSCAN_PY`. Pakai `$PY` ini untuk semua
+Venv di `~/.venturo/mobilescan-venv` (dibuat dari baris `cara:` doctor) otomatis dipakai
+lagi di sesi berikutnya; tidak perlu set `MOBILESCAN_PY`. Pakai `$PY` ini untuk semua
 perintah di bawah.
 
 Bagian akhir outputnya adalah **doctor** (mirip `flutter doctor`): tiap kemampuan
@@ -106,7 +106,7 @@ Laporkan dari `merged`; jangan menggabung ulang sendiri.
 ## Langkah 1: scan APK
 
 ```bash
-OUT="${TMPDIR:-/tmp}/flutterscan"
+OUT="${TMPDIR:-/tmp}/mobilescan"
 "$PY" "${CLAUDE_PLUGIN_ROOT}/scripts/cli.py" "<path.apk>" -o "$OUT" --format json
 ```
 
@@ -347,7 +347,7 @@ aman. Di scan source, nilai sama di satu file (dan di commit mana pun) digabung 
 `previous` kosong = scan pertama untuk app ini di laptop ini; jangan menyebutnya "tidak berubah".
 Kalau user bilang sebuah temuan sudah dicek dan aman (mis. izin kamera memang dibutuhkan), tandai dengan
 `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/history.py" --cek <ID> --app <app yang dibahas> "<alasan dari user>"`. Hanya atas kata user,
-dengan alasannya; aturan lengkapnya di perintah `/flutterscan-status`. Tanda ini hanya mengubah checklist
+dengan alasannya; aturan lengkapnya di perintah `/mobilescan-status`. Tanda ini hanya mengubah checklist
 status, bukan JSON, skor, atau laporan.
 
 Lalu satu kalimat ringkasan (skor, jumlah critical/high/medium, tingkat yang dilewati), lalu:

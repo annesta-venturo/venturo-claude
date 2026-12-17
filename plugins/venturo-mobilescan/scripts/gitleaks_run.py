@@ -147,7 +147,7 @@ def build_cmd(gitleaks: str, args: list[str], report: Path, template: Path) -> l
         raise ValueError(f"argumen gitleaks dikunci modul ini: {bad}")
     own = template.parent   # folder sementara milik modul: config + tempat .gitleaksignore (kosong)
     # --ignore-gitleaks-allow: komentar gitleaks:allow di kode tak boleh membungkam temuan; keputusan
-    # "aman" lewat tanda dicek aman flutterscan (dengan alasan), bukan komentar di kode.
+    # "aman" lewat tanda dicek aman mobilescan (dengan alasan), bukan komentar di kode.
     return [gitleaks, *args, "--exit-code", "0", "--no-banner", "-l", "error", "-r", str(report),
             "--ignore-gitleaks-allow",
             "-f", "template", "--report-template", str(template),
@@ -236,4 +236,4 @@ def _selfcheck(gitleaks: str | None) -> None:
 
 if __name__ == "__main__":
     import shutil
-    _selfcheck(os.environ.get("FLUTTERSCAN_GITLEAKS") or shutil.which("gitleaks"))
+    _selfcheck(os.environ.get("MOBILESCAN_GITLEAKS") or shutil.which("gitleaks"))

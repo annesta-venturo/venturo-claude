@@ -1,8 +1,8 @@
 """Riwayat scan per app, disimpan di laptop (bukan di repo): ID temuan tetap, perbandingan dengan
-scan sebelumnya, dan ringkasan untuk /flutterscan-status.
+scan sebelumnya, dan ringkasan untuk /mobilescan-status.
 
-Lokasi: ~/.venturo/flutterscan-history/<app>/<jenis>/{last,prev}.json (jenis: apk, ipa, source, gabungan).
-Override dengan env FLUTTERSCAN_HISTORY_DIR (dipakai tes). Hanya stdlib: status bisa dibaca tanpa venv.
+Lokasi: ~/.venturo/mobilescan-history/<app>/<jenis>/{last,prev}.json (jenis: apk, ipa, source, gabungan).
+Override dengan env MOBILESCAN_HISTORY_DIR (dipakai tes). Hanya stdlib: status bisa dibaca tanpa venv.
 
   python3 history.py            # status semua app yang pernah di-scan
   python3 history.py testbed    # status + checklist temuan app yang nama/paketnya memuat "testbed"
@@ -44,7 +44,7 @@ def utf8_console() -> None:
 
 
 def history_dir() -> Path:
-    return Path(os.environ.get("FLUTTERSCAN_HISTORY_DIR") or Path.home() / ".venturo" / "flutterscan-history")
+    return Path(os.environ.get("MOBILESCAN_HISTORY_DIR") or Path.home() / ".venturo" / "mobilescan-history")
 
 
 # ---------- ID temuan tetap ----------
@@ -340,11 +340,11 @@ def _one_app(finding_id: str, app: str | None) -> Path:
     found = [(p.parent.parent, e) for p in history_dir().glob("*/*/last.json") if (e := _entry(p))]
     chosen = _match_apps(found, app) if app else found
     if app and not chosen:
-        raise ValueError(f"app '{app}' tidak ada di riwayat scan (cek nama di /flutterscan-status)")
+        raise ValueError(f"app '{app}' tidak ada di riwayat scan (cek nama di /mobilescan-status)")
     apps = sorted({folder for folder, e in chosen if finding_id in _seen(e)})
     if not apps:
         where = f" app '{app}'" if app else " mana pun"
-        raise ValueError(f"{finding_id} tidak ada di riwayat scan{where} (cek ID di /flutterscan-status <app>)")
+        raise ValueError(f"{finding_id} tidak ada di riwayat scan{where} (cek ID di /mobilescan-status <app>)")
     if len(apps) > 1:
         raise ValueError(f"{finding_id} ada di beberapa app ({', '.join(a.name for a in apps)}); pilih satu: "
                          f"--cek {finding_id} --app <nama app> \"<alasan>\"")
@@ -378,15 +378,15 @@ class temp_history_dir:
     def __enter__(self) -> str:
         import tempfile
         self._tmp = tempfile.TemporaryDirectory()
-        self._old = os.environ.get("FLUTTERSCAN_HISTORY_DIR")
-        os.environ["FLUTTERSCAN_HISTORY_DIR"] = self._tmp.name
+        self._old = os.environ.get("MOBILESCAN_HISTORY_DIR")
+        os.environ["MOBILESCAN_HISTORY_DIR"] = self._tmp.name
         return self._tmp.name
 
     def __exit__(self, *exc) -> None:
         if self._old is None:
-            del os.environ["FLUTTERSCAN_HISTORY_DIR"]
+            del os.environ["MOBILESCAN_HISTORY_DIR"]
         else:
-            os.environ["FLUTTERSCAN_HISTORY_DIR"] = self._old
+            os.environ["MOBILESCAN_HISTORY_DIR"] = self._old
         self._tmp.cleanup()
 
 
@@ -569,7 +569,7 @@ def _selfcheck_unchecked() -> None:
 
 def _parse(argv: list[str]) -> argparse.Namespace:
     """Opsi boleh di mana saja (`--app` sebelum atau sesudah alasan); `--app=x` juga dikenali."""
-    p = argparse.ArgumentParser(prog="history.py", description="Status riwayat scan flutterscan dan checklist temuan.")
+    p = argparse.ArgumentParser(prog="history.py", description="Status riwayat scan mobilescan dan checklist temuan.")
     g = p.add_mutually_exclusive_group()
     g.add_argument("--cek", metavar="ID", help="tandai temuan dicek aman (wajib alasan)")
     g.add_argument("--batal-cek", metavar="ID", help="batalkan tanda dicek aman")

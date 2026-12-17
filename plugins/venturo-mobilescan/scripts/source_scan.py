@@ -289,7 +289,7 @@ def _gitleaks_state(gitleaks: Path | None, use_gitleaks: bool) -> dict:
         return {"ran": False, "reason": GITLEAKS_DISABLED}
     if not gitleaks or not gitleaks.is_file():
         return {"ran": False, "reason": f"biner gitleaks tak ditemukan ({gitleaks}); "
-                                        "pasang gitleaks atau set FLUTTERSCAN_GITLEAKS"}
+                                        "pasang gitleaks atau set MOBILESCAN_GITLEAKS"}
     return {"ran": True, "reason": None, "values_read": False}
 
 
@@ -522,7 +522,7 @@ def _selfcheck_app_scope(gitleaks: Path | None) -> None:
 
 if __name__ == "__main__":
     import sys
-    gl = os.environ.get("FLUTTERSCAN_GITLEAKS") or shutil.which("gitleaks")
+    gl = os.environ.get("MOBILESCAN_GITLEAKS") or shutil.which("gitleaks")
     if sys.argv[1:] == ["--selfcheck"]:
         _selfcheck(Path(gl) if gl else None)
     else:

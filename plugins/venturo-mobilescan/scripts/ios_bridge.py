@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Petakan hasil scan IPA ke skema laporan dan skor bersama flutterscan."""
+"""Petakan hasil scan IPA ke skema laporan dan skor bersama mobilescan."""
 from __future__ import annotations
 
 import sys
@@ -12,7 +12,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 from cvss_map import rate
-from flutterscan import _sensitivity
+from mobilescan import _sensitivity
 from rules_dart import MUST_CHECK_FIREBASE_DB, MUST_CHECK_FIREBASE_STORAGE
 from findings import SEV_PENALTY, Findings, compute_score  # noqa: E402
 from ios._tools import StepProgress  # noqa: E402
@@ -319,7 +319,7 @@ def _report(summary: ScanSummary, *, use_gitleaks: bool = True) -> dict:
     )]
     context = _sensitivity({}, dart) if dart else {"level": "unknown", "signals": []}
     return {
-        "tool": "flutterscan", "schema": "0.1-ios",
+        "tool": "mobilescan", "schema": "0.1-ios",
         "target": {
             "app_name": summary.app_name or summary.package_name or "IPA",
             "package": summary.package_name or None,
