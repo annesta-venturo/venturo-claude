@@ -380,8 +380,11 @@ def samarkan_rahasia(text):
     return RE_KUNCI_RAHASIA.sub(r"\1***", text)
 
 
+# animasi HP dimatikan selama sesi: carousel/transisi tidak membuat dump UI menunggu idle terus (device.py layar)
+ANIMATION_SETTINGS = [("global", "animator_duration_scale"), ("global", "transition_animation_scale"),
+                      ("global", "window_animation_scale")]
 # (namespace, key) setelan HP yang diubah skrip apk-edge-test
-VALUE_SETTINGS = [("global", "stay_on_while_plugged_in"), ("global", "hide_error_dialogs"),
+VALUE_SETTINGS = ANIMATION_SETTINGS + [("global", "stay_on_while_plugged_in"), ("global", "hide_error_dialogs"),
                   ("system", "accelerometer_rotation"), ("system", "user_rotation"),
                   ("secure", "enabled_input_methods"), ("secure", "default_input_method")]  # keyboard: `ketik` non-ASCII
 NETWORK_SETTINGS = [("global", "wifi_on"), ("global", "mobile_data"), ("global", "airplane_mode_on")]

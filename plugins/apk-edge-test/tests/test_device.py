@@ -117,6 +117,14 @@ class DeviceParsing(unittest.TestCase):
                      "airplane-mode disable"):
             self.assertIn(want, cmd)
 
+    def test_animasi_mati_selama_sesi_lalu_dikembalikan(self):
+        for key in ("animator_duration_scale", "transition_animation_scale", "window_animation_scale"):
+            self.assertIn(f"settings put global {key} 0", device.mode_uji_cmd())
+            self.assertIn(key, [k for _, k in common.HP_SETTINGS])  # ikut snapshot setelan asli
+        cmd = common.restore_cmd({"animator_duration_scale": "0.5", "window_animation_scale": "null"})
+        self.assertIn("settings put global animator_duration_scale 0.5", cmd)
+        self.assertIn("settings delete global window_animation_scale", cmd)  # default HP: dikembalikan ke default
+
     def test_restore_null_tidak_dinyalakan_paksa(self):
         cmd = common.restore_cmd({"wifi_on": "null", "mobile_data": "null", "airplane_mode_on": "0"})
         self.assertNotIn("svc wifi", cmd)

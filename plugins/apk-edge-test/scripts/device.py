@@ -33,10 +33,10 @@ from pathlib import Path
 
 from akun import samar
 import regresi
-from common import (CRASH_FILE, CRASH_MAKS_BARIS, HASIL_DIR, PLATFORM_ANDROID, PLATFORM_IOS, PNG_MAGIC, SESI_DIR, Device,
-                    Gagal, Sesi, TimeoutGagal, aapt_path, has_control, hp_asli_path, jadi_platform, lepas_pointer, main,
-                    now_wib, parse_badging, pick_device, pointer_path, run, samarkan_rahasia, sesi_android, slug, to_int,
-                    untypeable)
+from common import (ANIMATION_SETTINGS, CRASH_FILE, CRASH_MAKS_BARIS, HASIL_DIR, PLATFORM_ANDROID, PLATFORM_IOS,
+                    PNG_MAGIC, SESI_DIR, Device, Gagal, Sesi, TimeoutGagal, aapt_path, has_control, hp_asli_path,
+                    jadi_platform, lepas_pointer, main, now_wib, parse_badging, pick_device, pointer_path, run,
+                    samarkan_rahasia, sesi_android, slug, to_int, untypeable)
 
 LAUNCH_WAIT = 5  # detik tunggu app selesai membuka layar pertama
 CLEAR_KEYS = 500  # jumlah DEL pengosong field di Android < 13 (tanpa `input keycombination`)
@@ -160,10 +160,17 @@ def tulis_sesi(a, apk, info, dev, folder=None):
     return Sesi(folder)
 
 
+def mode_uji_cmd():
+    """Setelan HP selama sesi (dikembalikan `reset` dari snapshot simpan_hp_asli): layar tetap menyala, dialog error
+    sistem disembunyikan, animasi mati (carousel/transisi tidak membuat dump UI `layar` menunggu idle terus)."""
+    animasi = "".join(f"settings put {ns} {key} 0; " for ns, key in ANIMATION_SETTINGS)
+    return (f"{animasi}settings put global stay_on_while_plugged_in {STAY_ON_ALL_SOURCES}; "
+            "settings put global hide_error_dialogs 1")
+
+
 def pasang_dan_buka(dev, sesi, apk, hapus_lama):
     simpan_hp_asli(dev)
-    dev.shell(f"settings put global stay_on_while_plugged_in {STAY_ON_ALL_SOURCES}; "
-              "settings put global hide_error_dialogs 1", check=False)
+    dev.shell(mode_uji_cmd(), check=False)
     dev.reset_state()
     install(dev, apk, sesi.pkg, hapus_lama)
     dev.run("logcat", "-c", check=False)
