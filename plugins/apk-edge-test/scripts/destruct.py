@@ -10,13 +10,19 @@
 import argparse
 import re
 import shlex
+import struct
 
-from common import NETWORK_SETTINGS, PLATFORM_ANDROID, Gagal, jadi_platform, main, radios_off, sesi_android, to_int
+from common import (NETWORK_SETTINGS, PLATFORM_ANDROID, PNG_SIZE, Gagal, jadi_platform, main, radios_off, sesi_android,
+                    to_int)
 
 MONKEY_THROTTLE_MS = 150
 MONKEY_TIMEOUT = 600  # detik
 OUTPUT_TAIL = 300  # karakter terakhir output yang ditampilkan saat gagal
 NETWORK_SETTLE = 3  # detik tunggu radio berubah sebelum dicek
+ONLINE_TUNGGU = 20  # detik maks menunggu internet tersambung lagi setelah `network on` (ping 8.8.8.8 tiap detik)
+ONLINE_CMD = (f"for i in $(seq {ONLINE_TUNGGU}); do ping -c 1 -W 1 8.8.8.8 >/dev/null 2>&1 && echo ONLINE && break; "
+              "sleep 1; done")
+ROTATE_SETTLE = 2  # detik tunggu app menggambar ulang sesudah rotasi sebelum orientasi dicek
 NETWORK_ON = "cmd connectivity airplane-mode disable; svc wifi enable; svc data enable"
 # Android < 11 tidak punya `cmd connectivity airplane-mode`: WiFi + data selalu ikut dimatikan
 NETWORK_OFF = "cmd connectivity airplane-mode enable; svc wifi disable; svc data disable"
@@ -58,7 +64,10 @@ def network_on(dev):
     values = dev.network_values()
     if len(values) != len(NETWORK_SETTINGS) or radios_off(values):  # output tak terbaca = belum terbukti nyala
         raise Gagal("jaringan belum menyala lagi; jalankan `device.py reset` atau nyalakan manual di HP")
-    return "jaringan disambungkan lagi (radio sudah nyala)"
+    if "ONLINE" not in dev.shell(ONLINE_CMD, timeout=ONLINE_TUNGGU + NETWORK_SETTLE * 2, check=False).split():
+        return (f"radio sudah nyala, tapi internet BELUM tersambung setelah {ONLINE_TUNGGU} detik "
+                "(ping 8.8.8.8 gagal): hasil Coba Lagi sekarang belum bisa dinilai, cek WiFi/data HP")
+    return "jaringan disambungkan lagi (radio nyala dan internet sudah tersambung)"
 
 
 def network(sesi, dev, a):
@@ -116,6 +125,11 @@ def rotate(sesi, dev, a):
     dev.shell(f"settings put system accelerometer_rotation 0; settings put system user_rotation {ROTATION[a.arg]}")
     sesi.data.pop("layar_wh", None)  # swipe menunggu `device.py layar` membaca ukuran layar baru
     sesi.save()
+    dev.wait(ROTATE_SETTLE)
+    w, h = struct.unpack(">II", dev.run("exec-out", "screencap", "-p")[PNG_SIZE])
+    if (w > h) != (a.arg == "landscape"):  # app mengunci orientasi: layar tidak ikut berputar
+        return (f"HP diminta {a.arg}, tapi app tetap {'landscape' if w > h else 'portrait'} (orientasi dikunci app, "
+                "bukan bug); jalankan `device.py layar` sebelum swipe")
     return f"layar diputar ke {a.arg}; jalankan `device.py layar` sebelum swipe"
 
 
@@ -133,7 +147,8 @@ def deny_permissions(sesi, dev, _):
         revoked = dev.shell(script, check=False).split()
     relaunch(sesi, dev)
     names = ", ".join(p.rsplit(".", 1)[-1] for p in revoked) or "tidak ada izin runtime"
-    return f"izin dicabut: {names}; app dibuka lagi (app mati di sini bukan crash)"
+    return (f"izin dicabut: {names}; app dibuka ulang dari layar awal (app mati di sini bukan crash). Jalankan "
+            "`device.py layar` dulu sebelum tap: posisi layar sebelumnya hilang")
 
 
 ACTIONS = {"network": network, "background": background, "kill": kill, "monkey": monkey,

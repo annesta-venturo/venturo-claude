@@ -546,8 +546,8 @@ def cmd_hapus_teks(_):
             break
         sebelum = sesudah
     else:
-        raise Gagal(f"hapus-teks: isi field masih berkurang setelah {HAPUS_PUTARAN_MAKS * KEYS_PER_PERINTAH} backspace; "
-                    "field belum kosong, jalankan hapus-teks lagi")
+        raise Gagal(f"hapus-teks: isi field masih berkurang setelah {HAPUS_PUTARAN_MAKS * KEYS_PER_PERINTAH} "
+                    "backspace; field belum kosong, jalankan hapus-teks lagi")
     selesai_aksi(sesi, dev, "hapus-teks" + catatan_hapus(awal, sebelum))
 
 
@@ -556,7 +556,9 @@ def catatan_hapus(awal, akhir):
     if awal == akhir:
         return " (isi field tidak berubah: sudah kosong, atau belum ada field yang fokus; tap field dulu)"
     sisa = [b for a, b in zip(awal, akhir) if a != b and b]
-    return f" (field berubah tapi masih terbaca {sisa[0]!r}: placeholder, atau teks tidak terhapus)" if sisa else ": field kosong"
+    if not sisa:
+        return ": field kosong"
+    return f" (field berubah tapi masih terbaca {sisa[0]!r}: placeholder, atau teks tidak terhapus)"
 
 
 def cmd_swipe(a):

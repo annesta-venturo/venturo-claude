@@ -34,15 +34,14 @@ from pathlib import Path
 from akun import samar
 import regresi
 from common import (ANIMATION_SETTINGS, CRASH_FILE, CRASH_MAKS_BARIS, HASIL_DIR, PLATFORM_ANDROID, PLATFORM_IOS,
-                    PNG_MAGIC, SESI_DIR, Device, Gagal, Sesi, TimeoutGagal, aapt_path, has_control, hp_asli_path,
-                    jadi_platform, lepas_pointer, main, now_wib, parse_badging, pick_device, pointer_path, run,
-                    samarkan_rahasia, sesi_android, slug, to_int, untypeable)
+                    PNG_MAGIC, PNG_SIZE, SESI_DIR, Device, Gagal, Sesi, TimeoutGagal, aapt_path, has_control,
+                    hp_asli_path, jadi_platform, lepas_pointer, main, now_wib, parse_badging, pick_device,
+                    pointer_path, run, samarkan_rahasia, sesi_android, slug, to_int, untypeable)
 
 LAUNCH_WAIT = 5  # detik tunggu app selesai membuka layar pertama
 CLEAR_KEYS = 500  # jumlah DEL pengosong field di Android < 13 (tanpa `input keycombination`)
 HAPUS_ULANG = 2  # putaran DEL sepanjang sisa teks bila Ctrl+A tidak memilih semua (field Flutter di Android 15)
 SDK_KEYCOMBINATION = 33  # Android 13: `input keycombination` (Ctrl+A) tersedia
-PNG_SIZE = slice(16, 24)  # lebar, tinggi di header IHDR PNG
 SWIPE_MS = 300
 SWIPE_FRACTION_Y, SWIPE_FRACTION_X = 0.3, 0.35  # jarak swipe relatif tinggi/lebar layar
 SWIPE_COORDS = 4  # x1 y1 x2 y2
@@ -476,8 +475,11 @@ def cmd_ketik(a):
     text, label = teks_ketik(sesi, a)
     if perlu_ime(text):
         ketik_ime(sesi, label, text)
-    else:
-        act(sesi, label, f"input text {escape_input(text)}")
+        return
+    dev = sesi.device()
+    dev.shell(f"input text {escape_input(text)}")
+    sesi.log(label)
+    print(f"OK {sesi.mask(label)}{cek_ketik(dev, text)} | {sesi.alive_note(dev)}")
 
 
 def perlu_ime(text):
@@ -550,9 +552,9 @@ def hapus_teks_cmd():
             f"else input keyevent {KEY_MOVE_END} {dels}; fi")
 
 
-def teks_fokus(dev):
-    """Isi field teks yang fokus menurut dump UI ('' bila kosong atau hanya hint); None bila tidak bisa dicek (dump
-    lewat batas waktu/gagal, atau tidak ada field fokus)."""
+def field_fokus(dev):
+    """Atribut node field teks yang fokus menurut dump UI; None bila tidak bisa dicek (dump lewat batas waktu/gagal,
+    atau tidak ada field fokus)."""
     xml_text = dump_ui(dev)
     if not xml_text:
         return None
@@ -560,11 +562,27 @@ def teks_fokus(dev):
         root = ET.fromstring(xml_text)
     except ET.ParseError:
         return None
-    for n in root.iter("node"):
-        if n.get("focused") == "true" and "EditText" in n.get("class", ""):
-            teks = n.get("text", "")
-            return "" if teks == n.get("hint") else teks
-    return None
+    return next((n.attrib for n in root.iter("node")
+                 if n.get("focused") == "true" and "EditText" in n.get("class", "")), None)
+
+
+def teks_fokus(dev):
+    """Isi field fokus ('' bila kosong atau hanya hint); None bila tidak bisa dicek."""
+    node = field_fokus(dev)
+    if node is None:
+        return None
+    teks = node.get("text", "")
+    return "" if teks == node.get("hint") else teks
+
+
+def cek_ketik(dev, text):
+    """Peringatan bila isi field fokus setelah `ketik` tidak memuat teks yang diketik; '' bila cocok atau tidak bisa
+    dicek (field password/dump tidak tersedia). Panjang saja yang disebut: isi field bisa rahasia."""
+    node = field_fokus(dev)
+    if node is None or node.get("password") == "true" or text in node.get("text", ""):
+        return ""
+    return (f"\nPERINGATAN: isi field tidak sama dengan teks yang diketik (field {len(node.get('text', ''))} karakter, "
+            f"diketik {len(text)}): sebagian tidak terkirim atau dibatasi app. Cek `layar` sebelum mencatat hasil")
 
 
 def cmd_hapus_teks(_):
@@ -582,7 +600,8 @@ def cmd_hapus_teks(_):
     if sisa:  # panjang saja: isi field bisa password
         raise Gagal(f"hapus-teks: field masih berisi {len(sisa)} karakter setelah dihapus berulang; isi lama akan ikut "
                     "terkirim. Catat case ini blocked")
-    catatan = ": field kosong" if sisa == "" else " (isi field tidak bisa dicek: dump UI tidak tersedia atau tidak ada field fokus)"
+    catatan = (": field kosong" if sisa == "" else
+               " (isi field tidak bisa dicek: dump UI tidak tersedia atau tidak ada field fokus)")
     sesi.log("hapus-teks" + catatan)
     print(f"OK hapus-teks{catatan} | {sesi.alive_note(dev)}")
 

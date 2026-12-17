@@ -3,6 +3,7 @@ import base64
 import io
 import json
 import os
+import struct
 import sys
 import tempfile
 import time
@@ -241,6 +242,59 @@ def sesi_crash(tmp, logcat):
     dev.crash_lines.side_effect = lambda pkg: common.filter_crash(logcat[0], pkg)
     dev.is_running.return_value = True
     return sesi, dev
+
+
+class OutputJujur(unittest.TestCase):
+    """FEI-129: aksi tidak menjawab OK polos bila hasilnya tidak sesuai."""
+
+    def test_ketik_membandingkan_isi_field(self):
+        ui = '<hierarchy><node class="android.widget.EditText" focused="true" text="{}" password="{}"/></hierarchy>'
+        sesi = mock.Mock(data={})
+        sesi.mask.side_effect = lambda t: t
+        a = device.build_parser().parse_args(["ketik", "<script>&;--"])
+        for isi, pw, peringatan in (("&lt;script&gt;&amp;;--", "false", False), ("&lt;scr", "false", True),
+                                    ("", "true", False)):
+            with mock.patch.object(device, "sesi_android", return_value=sesi), \
+                    mock.patch.object(device, "dump_ui", return_value=ui.format(isi, pw)), \
+                    redirect_stdout(io.StringIO()) as out:
+                device.cmd_ketik(a)
+            self.assertEqual("PERINGATAN" in out.getvalue(), peringatan, isi)
+
+    def test_network_on_menunggu_internet(self):
+        dev = mock.Mock()
+        dev.network_values.return_value = ["1", "1", "0"]
+        dev.shell.side_effect = ["", "ONLINE"]
+        self.assertIn("internet sudah tersambung", destruct.network_on(dev))
+        dev.shell.side_effect = ["", ""]
+        self.assertIn("BELUM tersambung", destruct.network_on(dev))
+
+    def test_rotate_app_terkunci_potret(self):
+        def png(w, h):
+            return common.PNG_MAGIC + b"\x00\x00\x00\rIHDR" + struct.pack(">II", w, h)
+        sesi, dev = mock.Mock(data={}), mock.Mock()
+        dev.run.return_value = png(1080, 2400)
+        a = mock.Mock(arg="landscape")
+        self.assertIn("app tetap portrait", destruct.rotate(sesi, dev, a))
+        dev.run.return_value = png(2400, 1080)
+        self.assertIn("layar diputar ke landscape", destruct.rotate(sesi, dev, a))
+
+    def test_deny_menyuruh_layar_dan_kill_tidak_langsung_divonis(self):
+        sesi, dev = mock.Mock(data={}, pkg="a.b"), mock.Mock()
+        dev.shell.return_value = ""
+        self.assertIn("`device.py layar` dulu", destruct.deny_permissions(sesi, dev, None))
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "session.json").write_text(json.dumps({"package": "a.b"}))
+            s = common.Sesi(tmp)
+            dev = mock.Mock()
+            dev.is_running.side_effect = [False, True]  # proses app belum ada sesaat setelah launch
+            dev.run.return_value = b""
+            with mock.patch.object(common.time, "sleep"):
+                self.assertTrue(s.berjalan_app(dev))
+            dev.is_running.side_effect = None
+            dev.is_running.return_value = False
+            with mock.patch.object(common.time, "sleep"):
+                self.assertFalse(s.berjalan_app(dev))
+            self.assertEqual(dev.is_running.call_count, 2 + common.ALIVE_CEK)
 
 
 class CrashOtomatis(unittest.TestCase):

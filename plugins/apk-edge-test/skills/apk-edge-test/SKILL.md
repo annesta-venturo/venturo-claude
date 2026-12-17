@@ -41,7 +41,7 @@ Skrip: `${CLAUDE_PLUGIN_ROOT}/scripts/` (dev checkout: dua tingkat di atas file 
    4. Tiap edge case selesai, SAAT layar masih menunjukkan hasilnya (screenshot bukti diambil otomatis untuk semua case, juga yang pass; dialog/toast yang sudah hilang: `--shot <frame tap-rekam>`; screenshot tidak disamarkan: layar sedang menampilkan password/token, mis. case "Toggle tampilkan password" atau HTTP inspector, tambahkan `--tanpa-shot`): `S/record.py case <kategori> pass|fail|blocked "<kondisi tak wajar>" --layar "<layar>" --langkah "<langkah 1>" --langkah "<langkah 2>" --expected "<seharusnya>" --actual "<yang terlihat>"`. Judul menyebut kondisinya, mis. "Kirim form dengan nama 300 karakter". Langkah ditulis dalam bahasa user (menu/tombol yang ditekan, isian), bukan perintah adb: semua case tampil di tabel test case per kategori di laporan. Case `blocked`: `--actual` berisi alasannya. Case `fail` karena temuan: catat temuannya dulu (langkah 5), lalu tambahkan `--temuan T-xx` agar baris case dan kartu temuan saling tertaut (satu temuan boleh untuk beberapa case).
    5. Tiap masalah: `S/record.py temuan --kategori .. --judul .. --tingkat high|medium|low|info --layar .. --langkah "..." --langkah "..." --expected .. --actual .. [--logcat]` (screenshot otomatis; `--logcat` untuk crash/ANR). Hanya yang benar-benar terlihat; jangan mengarang.
    6. Crash dicek otomatis setelah tiap aksi (tap, ketik, swipe, back, buka, `layar`, destruct). Output berisi `CRASH TERDETEKSI` + potongan logcat → temuan high dengan `--logcat` (potongan itu ikut ke kartu temuan, password/token tersamar). Setelah `destruct.py kill` dan `deny-permissions`, app mati karena aksi itu sendiri bukan crash, tapi crash saat app dibuka lagi (mis. SecurityException setelah izin dicabut) tetap dilaporkan.
-   7. Output skrip berisi `APP TIDAK BERJALAN` setelah aksi biasa → temuan high, lalu `device.py buka`.
+   7. Output skrip berisi `APP TIDAK BERJALAN` setelah aksi biasa → temuan high, lalu `device.py buka` (status app dicek ulang ±3 detik dulu, jadi app yang baru dibuka setelah `kill` tidak salah divonis).
    8. Muncul `BATAS WAKTU` atau ±40 aksi → tutup: `S/record.py selesai <kategori> "<ringkasan 1-3 kalimat>"` (HP direset).
 3. **Audit keamanan.** Setelah kategori selesai (app masih terpasang, sudah login bila ada akun): `S/security_audit.py` → `audit.json`.
 4. **Laporan.** Dulu `S/record.py kesimpulan "<1-2 kalimat terpenting, mis. masalah tinggi dari audit>" --alasan "<kenapa case tidak bisa diuji, mis. butuh QR fisik>" [--catatan "<catatan kaki, mis. kategori yang berhenti lebih awal>"]`: kalimat pembuka laporan menjadi "X dari N test case bermasalah, dan Y lagi tidak bisa diuji karena <alasan>. <kesimpulan>". Lalu `S/report.py` → `./hasil/Laporan-Pengujian-<App>-v<versi>[-iOS]-<Staging|Production>-<tanggal>.pdf` + `.html`. Beri user path PDF, jumlah temuan per tingkat, dan 3 temuan terpenting.
@@ -78,18 +78,18 @@ Input `.app`/`.zip` berisi `.app` = app iOS. Hanya iOS Simulator di macOS + Xcod
 | `device.py tap n --ulang N` | N tap beruntun (maks 20) dalam satu perintah shell, jarak ±0,1 detik: uji tekan ganda/beruntun (Android saja) |
 | `device.py enter` | tombol Enter keyboard: submit field pencarian/form (Android saja), cek crash seperti aksi lain |
 | `device.py tap-rekam n` / `tap-rekam x y [--detik 4] [--nama login-300]` | tap lalu screenshot beruntun tanpa daftar elemen; hanya frame yang berubah disimpan ke `shots/`. Pakai bila aksi memunculkan dialog/toast/snackbar yang hilang sendiri dalam 1-2 detik (mis. error login, info offline); `layar` (3-4 detik) sering melewatkannya. Jadikan bukti: `record.py temuan ... --shot <path frame>` |
-| `device.py ketik "<teks>"` / `ketik --akun email\|password` | ketik ke field fokus (tap field dulu). Teks diawali `-`: `ketik -- "-12"` |
+| `device.py ketik "<teks>"` / `ketik --akun email\|password` | ketik ke field fokus (tap field dulu), lalu isi field dibandingkan: `PERINGATAN` = teks tidak masuk utuh (cek `layar` sebelum mencatat hasil). Teks diawali `-`: `ketik -- "-12"` |
 | `device.py pasang-keyboard <ADBKeyboard.apk>` | pasang ADB Keyboard untuk `ketik` non-ASCII (hanya setelah user setuju) |
 | `device.py hapus-teks`, `back`, `buka` | kosongkan field fokus lalu cek isinya lewat dump UI (`GAGAL` = field masih berisi, isi lama ikut terkirim: case `blocked`; Android < 13: maks 500 karakter), tombol back, buka app |
 | `device.py reset` | akhir sesi: setelan HP asli + izin yang dicabut dikembalikan, app ditutup (tidak di-uninstall) |
 | `device.py swipe up\|down\|left\|right` | swipe terskala ukuran screenshot `layar` terakhir (`up` = scroll ke bawah). Setelah `rotate` atau `record.py mulai`, jalankan `layar` dulu |
 | `device.py crash [--clear]` | semua crash/ANR/error Flutter di logcat (termasuk overflow layout yang tidak memicu peringatan otomatis) |
-| `destruct.py network off\|on` | putus/sambung jaringan (mode pesawat, dicek benar-benar offline; ditolak di adb WiFi). Selalu `on` lagi. `GAGAL` → case `blocked` |
+| `destruct.py network off\|on` | putus/sambung jaringan (mode pesawat, dicek benar-benar offline; ditolak di adb WiFi). Selalu `on` lagi; `on` menunggu internet tersambung (maks 20 detik), output `internet BELUM tersambung` → jangan nilai hasil Coba Lagi dulu. `GAGAL` → case `blocked` |
 | `destruct.py background [detik]` | Home, tunggu, buka lagi |
 | `destruct.py kill` | force-stop lalu buka lagi |
 | `destruct.py monkey [50-500]` | input acak hanya ke app; masalah tercetak di output |
-| `destruct.py rotate landscape\|portrait` | putar layar. Selalu `portrait` lagi |
-| `destruct.py deny-permissions` | cabut semua izin runtime lalu buka lagi |
+| `destruct.py rotate landscape\|portrait` | putar layar. Selalu `portrait` lagi. Output `app tetap portrait` = orientasi dikunci app (bukan bug) |
+| `destruct.py deny-permissions` | cabut semua izin runtime lalu buka ulang dari layar awal: `layar` dulu sebelum tap |
 | `record.py status` | kategori selesai/berjalan/dijeda/belum (menit aktif) |
 | `record.py lanjut <kategori>` | lanjutkan kategori yang berjalan/dijeda tanpa mengulang case |
 | `record.py case ... --temuan T-xx` | tautkan case ke temuan yang sudah dicatat (boleh berulang) |

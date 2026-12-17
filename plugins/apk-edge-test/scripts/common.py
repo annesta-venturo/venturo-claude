@@ -25,6 +25,8 @@ LIMIT_MENIT = 15  # batas waktu per kategori edge case
 DETIK_PER_MENIT = 60
 WIB = datetime.timezone(datetime.timedelta(hours=7))
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+PNG_SIZE = slice(16, 24)  # lebar, tinggi (big-endian uint32) di header IHDR PNG
+ALIVE_CEK, ALIVE_JEDA = 3, 1  # app belum terlihat berjalan: cek ulang (baru dibuka setelah kill/relaunch)
 CRASH_GREP = "AndroidRuntime|ANR in |Fatal signal|flutter"  # disaring di HP: yang dikirim lewat USB sedikit
 RE_FLUTTER_ERROR = re.compile(r"Unhandled Exception|EXCEPTION CAUGHT BY|overflowed by")
 # memicu CRASH TERDETEKSI; baris iOS = buatan ios.baris_crash_ips (bukan teks log app Android yang kebetulan mirip)
@@ -701,9 +703,19 @@ class Sesi:
         (self.dir / CRASH_FILE).write_text(teks, "utf-8")
         return teks
 
+    def berjalan_app(self, dev):
+        """App berjalan? Dicek ulang ALIVE_CEK kali: app yang baru dibuka (kill, deny-permissions) belum punya proses
+        sesaat setelah launch, jangan langsung divonis APP TIDAK BERJALAN."""
+        for i in range(ALIVE_CEK):
+            if dev.is_running(self.pkg):
+                return True
+            if i < ALIVE_CEK - 1:
+                time.sleep(ALIVE_JEDA)
+        return False
+
     def alive_note(self, dev):
         """Status app setelah aksi + peringatan crash baru di logcat (tanpa perintah `crash` terpisah)."""
-        note = "app hidup" if dev.is_running(self.pkg) else "APP TIDAK BERJALAN"
+        note = "app hidup" if self.berjalan_app(dev) else "APP TIDAK BERJALAN"
         crash = self.crash_baru(dev)
         if crash:
             note += f"\nCRASH TERDETEKSI (catat temuan high dengan --logcat):\n{crash}"
