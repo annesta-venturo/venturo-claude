@@ -90,8 +90,9 @@ def entitlement_issues(app):
 
 
 def isi_app(app):
-    """(nama relatif, isi) file di .app yang perlu dicek secret, file besar (kernel_blob.bin) per potongan (symlink
-    dilewati: bisa menunjuk ke luar app); (None, None) lalu berhenti bila total melebihi batas yang sama seperti APK."""
+    """(nama relatif, isi, terpotong) file di .app yang perlu dicek secret, file besar (kernel_blob.bin) per potongan
+    (audit.potongan; symlink dilewati: bisa menunjuk ke luar app); (None, None, False) lalu berhenti bila total
+    melebihi batas yang sama seperti APK."""
     total = 0
     for p in sorted(Path(app).rglob("*")):
         try:
@@ -101,25 +102,25 @@ def isi_app(app):
         except OSError:  # terhapus saat dipindai: dilewati
             continue
         if total + size > audit.MAX_TOTAL:  # dicek sebelum dibaca: file yang melewati batas tidak dimuat
-            yield None, None
+            yield None, None, False
             return
         total += size
         try:
             with p.open("rb") as f:
-                yield from ((str(p.relative_to(app)), data) for data in audit.potongan(f))
+                yield from ((str(p.relative_to(app)), data, terpotong) for data, terpotong in audit.potongan(f))
         except OSError:  # izin ditolak: dilewati, audit tetap jalan
             continue
 
 
 def secret_app(app):
     found, out = {}, []
-    for name, data in isi_app(app):
+    for name, data, terpotong in isi_app(app):
         if name is None:
             out.append(audit.issue("info", f"Cek secret berhenti di {audit.MAX_TOTAL_MB} MB isi app",
                                    "Isi app lebih besar dari batas; file sisanya tidak dicek.",
                                    "Cek manual file besar di app bila perlu.", ["du -sh App.app/*"]))
             break
-        for s in audit.find_secrets(name, data):
+        for s in audit.find_secrets(name, data, terpotong):
             found.setdefault((s["kind"], s.pop("raw")), s)
     return audit.secret_issues(audit.limit_per_kind(found), WADAH) + out
 

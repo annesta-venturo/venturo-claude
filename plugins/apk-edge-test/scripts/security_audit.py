@@ -143,7 +143,8 @@ def manifest_issues(m):
 
 
 def component_issues(opened):
-    """Komponen exported tanpa permission: milik app = medium; bawaan library (LIB_KOMPONEN) = info."""
+    """Komponen exported tanpa permission: milik app = medium; bawaan library (LIB_KOMPONEN) = info. Judul library
+    memakai kata judul app agar uji ulang sesi lama (sebelum dipisah) tetap mencocokkannya (regresi.skor)."""
     out = []
     lib = [c for c in opened if c["name"].startswith(LIB_KOMPONEN)]
     app = [c for c in opened if c not in lib]
@@ -154,7 +155,8 @@ def component_issues(opened):
                          "dan validasi data intent.",
                          ["Cek android:exported dan android:permission tiap activity/service/receiver/provider"]))
     if lib:
-        out.append(issue("info", f"{len(lib)} komponen exported bawaan library (Firebase/Google Play services)",
+        out.append(issue("info", f"{len(lib)} komponen bawaan library bisa dibuka app lain tanpa izin "
+                                 "(Firebase/Google Play services)",
                          "Exported tanpa android:permission: " + "; ".join(f"{c['kind']} {c['name']}" for c in lib),
                          "Umumnya bawaan library (mis. redirect login Firebase Auth), bukan kode app. Cukup pastikan "
                          "versi library terbaru.", ["aapt dump xmltree app.apk AndroidManifest.xml"]))
@@ -218,47 +220,57 @@ def http_server(m):
     return url if ok and url not in HTTP_LIB_DEFAULTS else None
 
 
-def find_secrets(name, data):
-    """Secret unik per jenis di satu file (maks MAX_PER_KIND); `raw` = nilai asli untuk dedup, tidak ditampilkan."""
+def find_secrets(name, data, terpotong=False):
+    """Secret unik per jenis di satu file (maks MAX_PER_KIND); `raw` = nilai asli untuk dedup, tidak ditampilkan.
+    terpotong = masih ada potongan berikutnya (potongan()): match yang menyentuh ujung data (bisa terbelah) atau
+    mulai di CHUNK_OVERLAP byte terakhir (mis. `http://host` tanpa `:port` yang terpotong) dilewati, karena dipindai
+    utuh di awal potongan berikutnya."""
     out = []
     for kind, sev, pat in SECRET_PATTERNS:
         if kind == HTTP_KIND and (name.endswith((".proto", ".h")) or name.startswith("META-INF/")
                                   or "Flutter.framework/" in name):
             continue  # lisensi/dokumentasi library dan engine Flutter iOS, bukan kode app
-        seen = set()
-        for m in re.finditer(pat, data):
-            v = http_server(m) if kind == HTTP_KIND else m.group(0).decode("latin-1")
-            if v is None or v in seen:
-                continue
-            seen.add(v)
-            out.append({"kind": kind, "severity": sev, "file": name, "value": mask(v, kind), "raw": v})
-            if len(seen) >= MAX_PER_KIND:
-                break
+        out += [{"kind": kind, "severity": sev, "file": name, "value": mask(v, kind), "raw": v}
+                for v in nilai_unik(kind, pat, data, terpotong)]
     return out
 
 
+def nilai_unik(kind, pat, data, terpotong):
+    """Nilai unik satu jenis secret (maks MAX_PER_KIND); match di ujung potongan yang belum terakhir dilewati."""
+    seen, ujung = [], len(data) - CHUNK_OVERLAP
+    for m in re.finditer(pat, data):
+        if terpotong and (m.end() == len(data) or m.start() >= ujung):
+            continue
+        v = http_server(m) if kind == HTTP_KIND else m.group(0).decode("latin-1")
+        if v is not None and v not in seen:
+            seen.append(v)
+        if len(seen) >= MAX_PER_KIND:
+            break
+    return seen
+
+
 def potongan(f):
-    """Isi file per potongan MAX_ENTRY (+ CHUNK_OVERLAP byte potongan sebelumnya): file besar tetap dipindai
-    tanpa dimuat utuh ke memori."""
+    """(isi, terpotong) per potongan MAX_ENTRY (+ CHUNK_OVERLAP byte potongan sebelumnya): file besar tetap dipindai
+    tanpa dimuat utuh ke memori. terpotong = masih ada potongan berikutnya (f.peek tidak memajukan posisi baca)."""
     sisa = b""
     while data := f.read(MAX_ENTRY):
-        yield sisa + data
+        yield sisa + data, bool(f.peek(1))
         sisa = data[-CHUNK_OVERLAP:]
 
 
 def apk_entries(z):
-    """(nama, isi) entri APK yang perlu dicek, file besar per potongan; berhenti (None, None) bila total melebihi
-    MAX_TOTAL."""
+    """(nama, isi, terpotong) entri APK yang perlu dicek, file besar per potongan (potongan()); berhenti
+    (None, None, False) bila total melebihi MAX_TOTAL."""
     total = 0
     for info in z.infolist():
         if Path(info.filename).suffix.lower() in SKIP_EXT:
             continue
         total += info.file_size
         if total > MAX_TOTAL:
-            yield None, None
+            yield None, None, False
             return
         with z.open(info) as f:
-            yield from ((info.filename, data) for data in potongan(f))
+            yield from ((info.filename, data, terpotong) for data, terpotong in potongan(f))
 
 
 def scan_apk(apk):
@@ -266,25 +278,18 @@ def scan_apk(apk):
     found, truncated = {}, False
     try:
         with zipfile.ZipFile(apk) as z:
-            for name, data in apk_entries(z):
+            for name, data, terpotong in apk_entries(z):
                 if name is None:
                     truncated = True
                     break
-                for s in find_secrets(name, data):
+                for s in find_secrets(name, data, terpotong):
                     found.setdefault((s["kind"], s.pop("raw")), s)
     except ZIP_ERRORS as e:
         raise Gagal(f"APK tidak bisa dibaca sebagai zip ({e}); cek file APK") from None
     return limit_per_kind(found), truncated
 
 
-def tanpa_potongan(found):
-    """Buang nilai yang hanya awalan nilai lain sejenis: match terpotong di batas potongan file besar (potongan())."""
-    return {(k, v): s for (k, v), s in found.items()
-            if not any(k2 == k and v2 != v and v2.startswith(v) for k2, v2 in found)}
-
-
 def limit_per_kind(found):
-    found = tanpa_potongan(found)
     per_kind, out = {}, []
     for key in sorted(found):
         s = found[key]

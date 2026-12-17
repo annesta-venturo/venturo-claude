@@ -12,23 +12,25 @@ import re
 import shlex
 import struct
 
-from common import (NETWORK_SETTINGS, PLATFORM_ANDROID, PNG_MAGIC, PNG_SIZE, Gagal, jadi_platform, main, radios_off,
-                    sesi_android, to_int)
+from common import (NETWORK_SETTINGS, PLATFORM_ANDROID, PNG_MAGIC, PNG_SIZE, Gagal, Terputus, jadi_platform, main,
+                    radios_off, sesi_android, to_int)
 
 MONKEY_THROTTLE_MS = 150
 MONKEY_TIMEOUT = 600  # detik
 OUTPUT_TAIL = 300  # karakter terakhir output yang ditampilkan saat gagal
 NETWORK_SETTLE = 3  # detik tunggu radio berubah sebelum dicek
-ONLINE_TUNGGU = 20  # detik maks menunggu internet tersambung lagi setelah `network on` (ping 8.8.8.8 tiap detik)
-ONLINE_CMD = (f"i=0; while [ $i -lt {ONLINE_TUNGGU} ]; do ping -c 1 -W 1 8.8.8.8 >/dev/null 2>&1 && echo ONLINE && "
-              "break; sleep 1; i=$((i+1)); done")
-ONLINE_TIMEOUT = ONLINE_TUNGGU * 2 + 10  # ping -W 1 + sleep 1 per putaran, ditambah overhead adb
+ONLINE_TUNGGU = 20  # detik maks menunggu internet tersambung lagi setelah `network on` (dicek tiap detik)
+# jaringan yang memblok ICMP: Android sendiri menandai jaringan aktif VALIDATED setelah probe HTTP-nya berhasil
+VALIDATED_CEK = 'dumpsys connectivity | grep NetworkAgentInfo | grep -q "&VALIDATED"'
+ONLINE_CMD = (f"i=0; while [ $i -lt {ONLINE_TUNGGU} ]; do {{ ping -c 1 -W 1 8.8.8.8 >/dev/null 2>&1 || {VALIDATED_CEK}; }} "
+              "&& echo ONLINE && break; sleep 1; i=$((i+1)); done")
+ONLINE_TIMEOUT = ONLINE_TUNGGU * 4 + 10  # ping -W 1 + dumpsys connectivity + sleep 1 per putaran, ditambah overhead adb
 ROTATE_SETTLE = 2  # detik tunggu app menggambar ulang sesudah rotasi sebelum orientasi dicek
 NETWORK_ON = "cmd connectivity airplane-mode disable; svc wifi enable; svc data enable"
 # Android < 11 tidak punya `cmd connectivity airplane-mode`: WiFi + data selalu ikut dimatikan
 NETWORK_OFF = "cmd connectivity airplane-mode enable; svc wifi disable; svc data disable"
 KEY_HOME = 3
-ROTATION = {"portrait": "0", "landscape": "1"}  # nilai settings system user_rotation
+ROTATION = {"portrait": 0, "landscape": 1}  # settings system user_rotation di HP yang bawaannya portrait (user_rotation())
 RE_GRANTED = re.compile(r"^\s*([a-zA-Z0-9_.]+\.permission\.[A-Z0-9_]+): granted=true", re.M)
 BACKGROUND_DETIK = (5, 1, 60)  # (default, min, maks)
 MONKEY_EVENT = (200, 50, 500)
@@ -69,7 +71,7 @@ def network_on(dev):
         raise Gagal("jaringan belum menyala lagi; jalankan `device.py reset` atau nyalakan manual di HP")
     if "ONLINE" not in dev.shell(ONLINE_CMD, timeout=ONLINE_TIMEOUT, check=False).split():
         return (f"radio sudah nyala, tapi internet BELUM tersambung setelah {ONLINE_TUNGGU} detik "
-                "(ping 8.8.8.8 gagal): hasil Coba Lagi sekarang belum bisa dinilai, cek WiFi/data HP")
+                "(ping 8.8.8.8 gagal dan Android belum memvalidasi jaringan): hasil Coba Lagi sekarang belum bisa dinilai, cek WiFi/data HP")
     return "jaringan disambungkan lagi (radio nyala dan internet sudah tersambung)"
 
 
@@ -123,10 +125,22 @@ def monkey(sesi, dev, a):
     return f"{n} input acak dikirim, tanpa crash/ANR dari monkey{online}"
 
 
+def user_rotation(dev, arah):
+    """user_rotation 0 = orientasi bawaan HP (`wm size`): di tablet yang bawaannya landscape, portrait = 1.
+    `wm size` tidak terbaca: dianggap bawaan portrait (seperti HP pada umumnya)."""
+    try:
+        w, h = dev.screen_size()
+    except Terputus:
+        raise
+    except Gagal:
+        w = h = 0
+    return ROTATION[arah] ^ (w > h)
+
+
 def rotate(sesi, dev, a):
     if a.arg not in ROTATION:
         raise Gagal("pakai: rotate landscape|portrait")
-    dev.shell(f"settings put system accelerometer_rotation 0; settings put system user_rotation {ROTATION[a.arg]}")
+    dev.shell(f"settings put system accelerometer_rotation 0; settings put system user_rotation {user_rotation(dev, a.arg)}")
     sesi.data.pop("layar_wh", None)  # swipe menunggu `device.py layar` membaca ukuran layar baru
     sesi.save()
     dev.wait(ROTATE_SETTLE)

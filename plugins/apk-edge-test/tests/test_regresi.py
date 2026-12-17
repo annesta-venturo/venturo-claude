@@ -12,6 +12,7 @@ import common  # noqa: E402
 import record  # noqa: E402
 import regresi  # noqa: E402
 import report  # noqa: E402
+import security_audit as sa  # noqa: E402
 
 
 def temuan(kode, kategori, layar, judul):
@@ -84,6 +85,13 @@ class Regresi(unittest.TestCase):
         self.assertEqual(regresi.status_hilang(f, campur, {"edge-input"}), regresi.TIDAK_DIUJI)
         beda = temuan("T-09", "edge-input", "Login", "Login lambat sekali")
         self.assertEqual(regresi.skor(f, beda), 0.0)  # hanya "login" yang sama
+
+    def test_komponen_library_cocok_dengan_judul_lama(self):
+        lama = [temuan("S-01", regresi.AUDIT, "", "2 komponen app bisa dibuka app lain tanpa izin")]  # sebelum dipisah
+        opened = [{"kind": "activity", "name": "com.google.firebase.auth.internal.GenericIdpActivity"}]
+        baru = [temuan("S-01", regresi.AUDIT, "", i["title"]) for i in sa.component_issues(opened)]
+        rows = regresi.bandingkan(lama, baru, [], {regresi.AUDIT})
+        self.assertEqual([r["status"] for r in rows], [regresi.MASIH])  # bukan "Sudah diperbaiki" + "Baru"
 
     def test_waktu_tanpa_zona_dan_session_aneh(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -33,11 +33,11 @@ class Report(unittest.TestCase):
             (shots / report.THUMB_DIR).mkdir(parents=True)
             utuh, kecil = common.PNG_MAGIC + b"utuh" * 50, common.PNG_MAGIC + b"kecil"
             (shots / "case-tc-01.png").write_bytes(utuh)
-            self.assertEqual(report.shot_case(shots / "case-tc-01.png", shots), report.img_data(shots / "case-tc-01.png", shots))
+            self.assertEqual(report.shot_case(shots / "case-tc-01.png", shots), "")  # tanpa thumbnail: bukan PNG utuh
             (shots / report.THUMB_DIR / "case-tc-01.png").write_bytes(kecil)
             self.assertIn(base64.b64encode(kecil).decode(), report.shot_case(shots / "case-tc-01.png", shots))
             os.utime(shots / "case-tc-01.png", (2e9, 2e9))  # screenshot ditimpa setelah thumbnail dibuat
-            self.assertEqual(report.shot_case(shots / "case-tc-01.png", shots), report.img_data(shots / "case-tc-01.png", shots))
+            self.assertEqual(report.shot_case(shots / "case-tc-01.png", shots), "")
             (shots / report.THUMB_DIR / "luar.png").write_bytes(kecil)
             self.assertEqual(report.shot_case(Path(tmp) / "luar.png", shots), "")  # bukan screenshot sesi
 
@@ -88,6 +88,8 @@ class Report(unittest.TestCase):
             with redirect_stdout(io.StringIO()):
                 record.cmd_case(sesi, a)
             self.assertTrue(sesi.read_jsonl("cases.jsonl")[0]["screenshot"].endswith("case-tc-01.png"))
+            (sesi_dir / "shots" / report.THUMB_DIR).mkdir()
+            (sesi_dir / "shots" / report.THUMB_DIR / "case-tc-01.png").write_bytes(common.PNG_MAGIC + b"t")  # buat_thumbnail
             html = report.render(sesi)
         self.assertIn('class="tshot"', html)  # case pass punya bukti screenshot
         self.assertIn("data:image/png;base64,", html)

@@ -16,6 +16,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 from html import escape
 from pathlib import Path
@@ -119,7 +120,7 @@ def img_data(path, shots_dir):
 
 def buat_thumbnail(paths, thumb_dir):
     """Perkecil screenshot case ke thumb_dir (lebar THUMB_LEBAR): sips di macOS, System.Drawing di Windows. Tool tidak
-    ada/gagal: dilewati, case memakai screenshot utuh. Thumbnail yang sudah ada tidak dibuat ulang."""
+    ada/gagal: dilewati, case tampil tanpa gambar (shot_case). Thumbnail yang sudah ada tidak dibuat ulang."""
     todo = list(dict.fromkeys(str(p) for p in paths if not thumbnail_segar(p, thumb_dir / p.name)))
     if not todo:
         return
@@ -136,7 +137,7 @@ def buat_thumbnail(paths, thumb_dir):
                 subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", PS_THUMB], env=env,
                                capture_output=True, timeout=THUMB_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired):
-        pass  # laporan tetap jadi dengan screenshot utuh
+        pass  # laporan tetap jadi, case tanpa gambar
 
 
 def thumbnail_segar(src, thumb):
@@ -149,11 +150,22 @@ def thumbnail_segar(src, thumb):
 
 
 def shot_case(path, shots_dir):
-    """Data URI bukti case: thumbnail bila ada (buat_thumbnail), selain itu screenshot utuh; kosong bila screenshot
-    bukan PNG di shots/ sesi."""
-    utuh = img_data(path, shots_dir)
+    """Data URI thumbnail bukti case (buat_thumbnail); kosong bila thumbnail tidak ada/basi atau screenshot bukan PNG
+    di shots/ sesi. Tidak jatuh ke screenshot utuh: 40+ PNG utuh membuat HTML puluhan MB dan cetak PDF timeout."""
     thumb = Path(shots_dir) / THUMB_DIR / Path(path or "").name
-    return utuh and (thumbnail_segar(path, thumb) and img_data(thumb, shots_dir) or utuh)
+    return img_data(path, shots_dir) and thumbnail_segar(path, thumb) and img_data(thumb, shots_dir) or ""
+
+
+def thumbnail_case(cases, shots):
+    """Case + data URI thumbnail-nya ("shot"); case yang screenshot-nya ada tapi thumbnail gagal dicatat di stderr."""
+    ada = [Path(c["screenshot"]) for c in cases if img_data(c.get("screenshot"), shots)]
+    buat_thumbnail(ada, shots / THUMB_DIR)
+    bukti = [{**c, "shot": shot_case(c.get("screenshot"), shots)} for c in cases]  # hanya PNG di shots/ sesi
+    tanpa = len(ada) - sum(bool(c["shot"]) for c in bukti)
+    if tanpa:
+        print(f"Catatan: {tanpa} case tampil tanpa screenshot (thumbnail tidak bisa dibuat: sips/PowerShell tidak ada "
+              f"atau gagal); screenshot utuh tetap di {shots}", file=sys.stderr)
+    return bukti
 
 
 def png_size(uri):
@@ -473,8 +485,7 @@ def isi_utama(sesi, s, cases, progress):
     """Isi <main>. Mode uji ulang: hasil uji ulang (bagian regresi) tepat setelah kalimat pembuka."""
     audit = load_audit(sesi)
     shots = sesi.dir / "shots"
-    buat_thumbnail([Path(c["screenshot"]) for c in cases if img_data(c.get("screenshot"), shots)], shots / THUMB_DIR)
-    bukti = [{**c, "shot": shot_case(c.get("screenshot"), shots)} for c in cases]  # hanya PNG di shots/ sesi
+    bukti = thumbnail_case(cases, shots)
     groups, items = group_cases(bukti, progress), build_items(sesi, cases, audit)
     reg = regresi.regresi(sesi, regresi.sesi_sebelumnya(sesi))
     ringkas = f"{matrix(groups, cases)}\n{meta(s, progress, items)}\n"

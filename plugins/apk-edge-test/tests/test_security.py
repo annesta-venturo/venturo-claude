@@ -71,11 +71,25 @@ class SecurityAudit(unittest.TestCase):
                 mock.patch.object(sa, "CHUNK_OVERLAP", 40):
             isi = list(sa.apk_entries(z))
         self.assertGreater(len(isi), 1)
-        self.assertTrue(any(sa.find_secrets(nama, data) for nama, data in isi))
+        self.assertTrue(any(sa.find_secrets(nama, data, terpotong) for nama, data, terpotong in isi))
 
     def test_url_terpotong_di_batas_potongan_dibuang(self):
-        found = {("HTTP", "http://api.contoh.i"): {"kind": "HTTP"}, ("HTTP", "http://api.contoh.id"): {"kind": "HTTP"}}
-        self.assertEqual(list(sa.tanpa_potongan(found)), [("HTTP", "http://api.contoh.id")])
+        data = b"x" * 63 + b" http://api.contoh.id " + b"x" * 70  # potongan pertama berakhir di "http://api.conto"
+        with mock.patch.object(sa, "MAX_ENTRY", 80), mock.patch.object(sa, "CHUNK_OVERLAP", 40):
+            isi = list(sa.potongan(io.BufferedReader(io.BytesIO(data))))
+        self.assertEqual([t for _, t in isi], [True, False])
+        urls = {s["raw"] for d, t in isi for s in sa.find_secrets("lib/libapp.so", d, t)}
+        self.assertEqual(urls, {"http://api.contoh.id"})  # bukan juga "http://api.conto"
+        with mock.patch.object(sa, "CHUNK_OVERLAP", 40):
+            port = sa.find_secrets("lib/a.so", b"x" * 10 + b" http://api.contoh.id:", True)  # :8080 di potongan berikutnya
+        self.assertEqual(port, [])
+
+    def test_host_berawalan_sama_tidak_hilang(self):
+        apk = io.BytesIO()
+        with zipfile.ZipFile(apk, "w") as z:
+            z.writestr("lib/arm64-v8a/libapp.so", b"http://10.0.0.1/a http://10.0.0.15/b http://api.x.co http://api.x.com")
+        urls = {s["value"] for s in sa.scan_apk(apk)[0]}
+        self.assertTrue({"http://10.0.0.1", "http://10.0.0.15", "http://api.x.co", "http://api.x.com"} <= urls)
 
     def test_secrets_masked(self):
         found = sa.find_secrets("lib/libapp.so", b"key=AKIAABCDEFGHIJKLMNOP url=http://api.contoh.id/v1 ns=http://schemas.android.com/x")

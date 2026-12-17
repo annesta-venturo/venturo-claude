@@ -549,11 +549,16 @@ def cmd_pasang_keyboard(a):
           "`ketik` emoji/non-ASCII sekarang bisa dipakai")
 
 
+def cek_sdk_kombinasi():
+    """Tes shell: Android 13+ (SDK_KEYCOMBINATION) yang punya `input keycombination`."""
+    return f'[ "$(getprop ro.build.version.sdk)" -ge {SDK_KEYCOMBINATION} ]'
+
+
 def hapus_teks_cmd():
     """Android 13+: Ctrl+A lalu DEL (teks sepanjang apa pun). Android lama tanpa `input keycombination`:
     DEL berulang dari akhir teks, maksimal CLEAR_KEYS karakter."""
     dels = " ".join([str(KEY_DEL)] * CLEAR_KEYS)
-    return (f'if [ "$(getprop ro.build.version.sdk)" -ge {SDK_KEYCOMBINATION} ]; then '
+    return (f"if {cek_sdk_kombinasi()}; then "
             f"input keycombination {KEY_CTRL_LEFT} {KEY_A}; input keyevent {KEY_DEL}; "
             f"else input keyevent {KEY_MOVE_END} {dels}; fi")
 
@@ -581,18 +586,24 @@ def teks_fokus(dev):
     return "" if teks == node.get("hint") else teks
 
 
+def alnum(teks):
+    return "".join(c for c in teks if c.isalnum())
+
+
 def cek_ketik(dev, text):
     """Peringatan bila isi field fokus setelah `ketik` tidak memuat teks yang diketik; '' bila cocok atau tidak bisa
-    dicek (field password/dump tidak tersedia). Panjang saja yang disebut: isi field bisa rahasia."""
+    dicek (field password/dump tidak tersedia). Field bermask (0812-3456-789, 1.000.000) dibandingkan huruf/angkanya
+    saja. Panjang saja yang disebut: isi field bisa rahasia."""
     try:
         node = field_fokus(dev)
     except Terputus:
         raise
     except Gagal:  # teks sudah terketik: dump gagal tidak boleh membuat `ketik` diulang (teks dobel)
         return ""
-    if node is None or node.get("password") == "true" or text in node.get("text", ""):
+    isi = node.get("text", "") if node is not None else ""
+    if node is None or node.get("password") == "true" or text in isi or (alnum(text) and alnum(text) in alnum(isi)):
         return ""
-    return (f"\nPERINGATAN: isi field tidak sama dengan teks yang diketik (field {len(node.get('text', ''))} karakter, "
+    return (f"\nPERINGATAN: isi field tidak sama dengan teks yang diketik (field {len(isi)} karakter, "
             f"diketik {len(text)}): sebagian tidak terkirim atau dibatasi app. Cek `layar` sebelum mencatat hasil")
 
 
@@ -609,13 +620,15 @@ def hapus_del_cmd(sisa):
 
 
 def cmd_hapus_teks(_):
-    """Ctrl+A + DEL (hapus_teks_cmd), lalu isi field fokus dicek lewat dump UI: masih berisi = Ctrl+Backspace per kata,
-    lalu DEL sepanjang sisa teks. Tetap berisi = GAGAL, bukan OK."""
+    """Ctrl+A + DEL (hapus_teks_cmd), lalu isi field fokus dicek lewat dump UI: masih berisi = Ctrl+Backspace per kata
+    (Android 13+; Android lama tanpa `input keycombination` langsung ke DEL), lalu DEL sepanjang sisa teks. Tetap
+    berisi = GAGAL, bukan OK."""
     sesi = sesi_android()
     dev = sesi.device()
     dev.shell(hapus_teks_cmd())
     sisa = teks_fokus(dev)
-    for putaran in (hapus_kata_cmd, hapus_del_cmd):
+    kombinasi = dev.shell(f"{cek_sdk_kombinasi()} && echo YA", check=False) == "YA"
+    for putaran in (hapus_kata_cmd, hapus_del_cmd)[not kombinasi:]:
         if not sisa:
             break
         dev.shell(putaran(sisa), timeout=HAPUS_TIMEOUT)

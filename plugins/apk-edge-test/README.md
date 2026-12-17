@@ -81,7 +81,7 @@ Di akhir, Claude memberi path PDF di `./hasil/`, jumlah temuan per tingkat, dan 
 ### 5. Berhenti dan lanjut
 
 - Berhenti kapan saja: tekan **Esc**. Kembalikan setelan HP seperti sebelum tes: minta Claude "reset HP" (atau `python3 scripts/device.py reset`).
-- Lanjut: jalankan perintah yang sama dengan APK yang sama di hari yang sama. Kategori yang sudah selesai dilewati.
+- Lanjut (juga setelah "reset HP"): jalankan perintah yang sama dengan APK yang sama di hari yang sama. Kategori yang sudah selesai dilewati.
 - Kabel tercabut atau HP terkunci di tengah tes: waktu kategori dijeda otomatis. Colok ulang, buka kunci HP, lalu jawab pertanyaan Claude; kategori dilanjutkan tanpa mengulang test case yang sudah dicatat, dan laporan mencatat jedanya (durasi kategori memakai waktu aktif).
 - Tes ulang dari awal: hapus folder `~/.apk-edge-test/sesi/<package>-v<versi>-<staging|production>-<tanggal>/`.
 
@@ -106,7 +106,7 @@ Claude menjalankan `setup --uji-ulang`: hanya temuan sesi terakhir untuk package
 | Laporan hanya HTML | Edge/Chrome tidak ditemukan; set env `REPORT_PDF_BROWSER` ke path browser |
 | `daftar elemen tidak tersedia` di layar yang diam | HP lambat (dump UI > 8 detik); set env `APK_EDGE_DUMP_DETIK`, mis. `20` |
 | `daftar elemen tidak tersedia` di layar dengan banner/carousel auto-slide | animasi buatan app (mis. Home Eragim) tetap jalan walau animasi HP dimatikan, jadi `uiautomator` tidak pernah idle; Claude memakai screenshot + koordinat |
-| `sesi Android dan iOS sama-sama aktif` | `record.py`/`report.py`/`akun.py`/`qr.py` tidak menebak: tulis `APK_PLATFORM=android` atau `APK_PLATFORM=ios` di depan perintah, atau `reset` sesi yang sudah selesai |
+| `Catatan: sesi Android dan iOS sama-sama aktif` | `record.py`/`report.py`/`akun.py`/`qr.py` memakai sesi yang terakhir di-setup; untuk sesi platform lain tulis `APK_PLATFORM=android` atau `APK_PLATFORM=ios` di depan perintah |
 
 ## Hasil
 
@@ -120,7 +120,7 @@ hasil/
 
 Crash, ANR, dan Unhandled Exception Flutter dicek otomatis setelah tiap aksi di HP (kecuali saat app sengaja dimatikan); temuan crash memuat potongan logcat (maks 30 baris, password/token disamarkan) yang bisa dilipat di HTML dan tercetak di PDF.
 
-Isi laporan: kalimat kesimpulan, matriks hasil test case per kategori (Aman / Bermasalah / Tidak bisa diuji), info sesi, temuan app (T) dan audit keamanan (S) digabung urut tingkat dengan screenshot, lalu semua test case per kategori (ringkasan agen AI, langkah, seharusnya dan yang terjadi, hasil, dan thumbnail screenshot bukti tiap case, termasuk yang aman; thumbnail lebar 144 px dibuat lewat `sips` di macOS atau System.Drawing di Windows, beberapa KB per case; di OS lain screenshot ditanam utuh). Baris test case bermasalah tertaut ke kartu temuannya. Bila ada sesi sebelumnya untuk package yang sama (versi/HP/lingkungan boleh beda), laporan menambah bagian "Dibanding pengujian sebelumnya": tiap temuan diberi status Masih ada, Baru, Sudah diperbaiki, atau Tidak diuji ulang. HTML berdiri sendiri (screenshot tertanam), bisa dibuka di browser mana pun.
+Isi laporan: kalimat kesimpulan, matriks hasil test case per kategori (Aman / Bermasalah / Tidak bisa diuji), info sesi, temuan app (T) dan audit keamanan (S) digabung urut tingkat dengan screenshot, lalu semua test case per kategori (ringkasan agen AI, langkah, seharusnya dan yang terjadi, hasil, dan thumbnail screenshot bukti tiap case, termasuk yang aman; thumbnail lebar 144 px dibuat lewat `sips` di macOS atau System.Drawing di Windows, beberapa KB per case; di OS lain atau bila thumbnail gagal dibuat, baris case tanpa gambar agar HTML tetap kecil, kartu temuan tetap memuat screenshot utuh). Baris test case bermasalah tertaut ke kartu temuannya. Bila ada sesi sebelumnya untuk package yang sama (versi/HP/lingkungan boleh beda), laporan menambah bagian "Dibanding pengujian sebelumnya": tiap temuan diberi status Masih ada, Baru, Sudah diperbaiki, atau Tidak diuji ulang. HTML berdiri sendiri (screenshot tertanam), bisa dibuka di browser mana pun.
 
 Data kerja Claude (log aksi, temuan mentah `findings.jsonl`/`cases.jsonl`/`audit.json`, screenshot) disimpan terpisah di `~/.apk-edge-test/sesi/<package>-v<versi>-<staging|production>-<tanggal>/`, tidak perlu dibuka kecuali untuk debugging.
 
@@ -201,10 +201,10 @@ Jalankan dari folder kerja, dengan `S=<folder plugin>/scripts`. Catat hasil tiap
 - Scan QR butuh isi QR uji dari user (ditampilkan di layar laptop, kamera HP diarahkan user); tanpa itu langkah scan dicatat `blocked`.
 - Emoji/karakter non-ASCII dan urutan `%s` tidak bisa lewat `adb input text`; `ketik` mengirimnya lewat [ADB Keyboard](https://github.com/senzhk/ADBKeyBoard) (pasang sekali: `device.py pasang-keyboard ADBKeyboard.apk`). Keyboard HP dikembalikan setelah tiap ketikan dan saat `reset`. Tanpa ADB Keyboard, case seperti ini dicatat `blocked`. Baris baru/tab tetap tidak bisa diketik.
 - APK production tanpa izin destruktif diuji baca-saja. Skrip menolak monkey, kill, dan kategori edge-destruktif; larangan menekan Simpan/Kirim/Hapus adalah instruksi untuk Claude, bukan blok di kode (skrip tidak tahu arti tombol yang di-tap). Skrip juga tidak mendeteksi lingkungan APK: APK production yang dijawab "staging" diuji tanpa proteksi ini.
-- `hapus-teks` Android memakai Ctrl+A + DEL, lalu mengecek isi field yang fokus lewat dump UI; field Flutter yang tidak ter-select semua (Android 15) dihapus lagi dengan DEL sepanjang sisa teks, dan field yang tetap berisi dijawab `GAGAL`. Android < 13 menghapus maksimal 500 karakter (tanpa `input keycombination`). Di iOS Simulator, backspace dikirim per 100 tombol (batas AXe) sampai isi field berhenti berubah, maksimal 2000 karakter; lebih dari itu `GAGAL`.
-- Uji putus jaringan butuh kabel USB (adb WiFi ikut putus) dan dianggap berhasil hanya bila radio HP mati dan ping 8.8.8.8 gagal; selain itu case dicatat `blocked`.
+- `hapus-teks` Android memakai Ctrl+A + DEL, lalu mengecek isi field yang fokus lewat dump UI; field Flutter yang tidak ter-select semua (Android 15) dihapus lagi per kata (Ctrl+Backspace, Android 13+) lalu dengan DEL sepanjang sisa teks, dan field yang tetap berisi dijawab `GAGAL`. Android < 13 menghapus maksimal 500 karakter (tanpa `input keycombination`). Di iOS Simulator, backspace dikirim per 100 tombol (batas AXe) sampai isi field berhenti berubah, maksimal 2000 karakter; lebih dari itu `GAGAL`.
+- Uji putus jaringan butuh kabel USB (adb WiFi ikut putus) dan dianggap berhasil hanya bila radio HP mati dan ping 8.8.8.8 gagal; selain itu case dicatat `blocked`. `network on` menunggu internet tersambung lagi: ping 8.8.8.8 berhasil, atau Android sudah memvalidasi jaringannya (WiFi yang memblok ICMP).
 - Screenshot tidak disamarkan; field password Android sudah tampil sebagai titik, tapi data pribadi lain di layar ikut masuk laporan. Pakai akun khusus testing. Case yang layarnya menampilkan password/token dicatat dengan `record.py case ... --tanpa-shot`.
-- Dua HP sekaligus: set `ANDROID_SERIAL` berbeda di tiap terminal; tiap HP punya sesi aktif sendiri. Sesi Android dan iOS punya pointer sesi aktif terpisah, dan `reset` melepas pointer sesinya.
+- Dua HP sekaligus: set `ANDROID_SERIAL` berbeda di tiap terminal; tiap HP punya sesi aktif sendiri. Sesi Android dan iOS punya pointer sesi aktif terpisah, dan `reset` melepas pointer sesinya (lanjut: `setup` lagi dengan APK yang sama di hari yang sama).
 
 ## Pengembangan
 

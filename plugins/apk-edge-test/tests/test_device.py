@@ -8,7 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -65,18 +65,27 @@ class DeviceParsing(unittest.TestCase):
                     'bounds="[0,0][10,10]"/></hierarchy>')
         sesi = mock.Mock()
         dev = sesi.device.return_value
-        dev.shell.return_value = ""
+        dev.shell.side_effect = lambda cmd, **_: "YA" if cmd.endswith("echo YA") else ""  # Android 13+
         with mock.patch.object(device, "sesi_android", return_value=sesi), \
                 mock.patch.object(device, "dump_ui", side_effect=[ui("a" * 299), ui("")]), \
                 redirect_stdout(io.StringIO()) as out:
             device.cmd_hapus_teks(None)  # Ctrl+A di Flutter Android 15 hanya menghapus 1 karakter
-        self.assertIn("keycombination 113 67", dev.shell.call_args_list[1][0][0])  # Ctrl+Backspace, bukan 299 DEL
+        self.assertIn("keycombination 113 67", dev.shell.call_args_list[2][0][0])  # Ctrl+Backspace, bukan 299 DEL
         self.assertIn("field kosong", out.getvalue())
         dev.shell.reset_mock()
         with mock.patch.object(device, "sesi_android", return_value=sesi), \
                 mock.patch.object(device, "dump_ui", side_effect=[ui("a b"), ui("a b"), ui("")]), \
                 redirect_stdout(io.StringIO()) as out:
             device.cmd_hapus_teks(None)  # field tanpa dukungan Ctrl+Backspace: cadangan DEL sepanjang sisa teks
+        self.assertEqual(dev.shell.call_args_list[3][0][0].split()[3:], ["67"] * 3)
+        self.assertIn("field kosong", out.getvalue())
+        dev.shell.reset_mock()
+        dev.shell.side_effect = None
+        dev.shell.return_value = ""  # Android < 13: tanpa putaran Ctrl+Backspace (dan dump UI-nya)
+        with mock.patch.object(device, "sesi_android", return_value=sesi), \
+                mock.patch.object(device, "dump_ui", side_effect=[ui("a b"), ui("")]), \
+                redirect_stdout(io.StringIO()) as out:
+            device.cmd_hapus_teks(None)
         self.assertEqual(dev.shell.call_args_list[2][0][0].split()[3:], ["67"] * 3)
         self.assertIn("field kosong", out.getvalue())
         with mock.patch.object(device, "sesi_android", return_value=sesi), \
@@ -313,6 +322,12 @@ class OutputJujur(unittest.TestCase):
                 device.cmd_ketik(a)
             self.assertEqual("PERINGATAN" in out.getvalue(), peringatan, isi)
 
+    def test_ketik_field_bermask_tanpa_peringatan(self):
+        for diketik, isi, peringatan in (("08123456789", "0812-3456-789", False), ("1000000", "Rp 1.000.000", False),
+                                         ("08123456789", "0812-345", True), ("!!!", "", True)):
+            with mock.patch.object(device, "field_fokus", return_value={"text": isi}):
+                self.assertEqual(bool(device.cek_ketik(None, diketik)), peringatan, isi)
+
     def test_network_on_menunggu_internet(self):
         dev = mock.Mock()
         dev.network_values.return_value = ["1", "1", "0"]
@@ -325,6 +340,7 @@ class OutputJujur(unittest.TestCase):
         def png(w, h):
             return common.PNG_MAGIC + b"\x00\x00\x00\rIHDR" + struct.pack(">II", w, h)
         sesi, dev = mock.Mock(data={}), mock.Mock()
+        dev.screen_size.return_value = (1080, 2400)
         dev.run.return_value = png(1080, 2400)
         a = mock.Mock(arg="landscape")
         self.assertIn("app tetap portrait", destruct.rotate(sesi, dev, a))
@@ -332,6 +348,14 @@ class OutputJujur(unittest.TestCase):
         self.assertIn("layar diputar ke landscape", destruct.rotate(sesi, dev, a))
         dev.run.return_value = b"error"
         self.assertIn("tidak bisa dicek", destruct.rotate(sesi, dev, a))  # bukan traceback struct.error
+        self.assertIn("user_rotation 1", dev.shell.call_args[0][0])
+        dev.screen_size.return_value = (2560, 1600)  # tablet yang bawaannya landscape
+        dev.run.return_value = png(2560, 1600)
+        self.assertIn("layar diputar ke landscape", destruct.rotate(sesi, dev, a))
+        self.assertIn("user_rotation 0", dev.shell.call_args[0][0])
+        dev.screen_size.side_effect = common.Gagal("ukuran layar tidak terbaca")
+        destruct.rotate(sesi, dev, mock.Mock(arg="portrait"))
+        self.assertIn("user_rotation 0", dev.shell.call_args[0][0])  # dianggap bawaan portrait
 
     def test_deny_menyuruh_layar_dan_kill_tidak_langsung_divonis(self):
         sesi, dev = mock.Mock(data={}, pkg="a.b"), mock.Mock()
@@ -651,8 +675,10 @@ class LayarDanReset(unittest.TestCase):
             with mock.patch.object(common, "SESI_DIR", Path(tmp)), mock.patch.dict(os.environ, {}, clear=True):
                 common.pointer_path(common.PLATFORM_ANDROID).write_text(str(android_dir))
                 common.pointer_path(common.PLATFORM_IOS).write_text(str(ios_dir))
-                with self.assertRaisesRegex(common.Gagal, "sama-sama aktif"):
-                    common.Sesi.aktif()  # record.py tanpa APK_PLATFORM: tidak menebak
+                os.utime(common.pointer_path(common.PLATFORM_ANDROID), (1e9, 1e9))  # sesi Android lama, belum di-reset
+                with redirect_stderr(io.StringIO()) as err:
+                    self.assertEqual(common.Sesi.aktif().dir, ios_dir)  # record.py tanpa APK_PLATFORM: setup terbaru
+                self.assertIn("APK_PLATFORM=android", err.getvalue())
                 common.jadi_platform(common.PLATFORM_ANDROID)  # cli device.py
                 self.assertEqual(common.sesi_android().dir, android_dir)  # bukan sesi iOS yang setup belakangan
                 common.lepas_pointer(common.Sesi(ios_dir))  # sesi lain: pointer Android tetap

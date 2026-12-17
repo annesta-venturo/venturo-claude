@@ -546,16 +546,26 @@ def lepas_pointer(sesi):
         path.unlink(missing_ok=True)
 
 
+def umur_pointer(path):
+    """mtime pointer (ditulis saat setup); 0 bila hilang di tengah jalan."""
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0
+
+
 def folder_aktif():
     """Folder sesi aktif. APK_PLATFORM (skrip khusus platform, atau user) memilih pointernya; tanpa itu (record.py,
-    report.py, akun.py, qr.py) sesi Android dan iOS yang sama-sama aktif tidak ditebak."""
+    report.py, akun.py, qr.py) dipakai pointer yang paling baru di-setup: pointer Android lama yang belum di-`reset`
+    tidak menggagalkan sesi iOS baru. Keduanya aktif = catatan di stderr, platform lain lewat APK_PLATFORM."""
     if os.environ.get(ENV_PLATFORM):
         return baca_pointer(pointer_path())
-    aktif = [f for f in (baca_pointer(pointer_path(p)) for p in (PLATFORM_ANDROID, PLATFORM_IOS)) if f]
+    aktif = sorted((umur_pointer(pointer_path(p)), p, f) for p in (PLATFORM_ANDROID, PLATFORM_IOS)
+                   if (f := baca_pointer(pointer_path(p))))
     if len(aktif) > 1:
-        raise Gagal("sesi Android dan iOS sama-sama aktif. Tulis platformnya di depan perintah, mis. "
-                    "`APK_PLATFORM=ios python3 record.py ...` (atau `android`), atau `reset` sesi yang sudah selesai.")
-    return aktif[0] if aktif else None
+        print(f"Catatan: sesi Android dan iOS sama-sama aktif; dipakai sesi {aktif[-1][1]} (terakhir di-setup). "
+              f"Untuk sesi {aktif[0][1]}: tulis `{ENV_PLATFORM}={aktif[0][1]}` di depan perintah.", file=sys.stderr)
+    return aktif[-1][2] if aktif else None
 
 
 class Sesi:

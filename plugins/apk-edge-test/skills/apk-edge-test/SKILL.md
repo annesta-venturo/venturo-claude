@@ -45,7 +45,7 @@ Skrip: `${CLAUDE_PLUGIN_ROOT}/scripts/` (dev checkout: dua tingkat di atas file 
    8. Muncul `BATAS WAKTU` atau ±40 aksi → tutup: `S/record.py selesai <kategori> "<ringkasan 1-3 kalimat>"` (HP direset).
 3. **Audit keamanan.** Setelah kategori selesai (app masih terpasang, sudah login bila ada akun): `S/security_audit.py` → `audit.json`.
 4. **Laporan.** Dulu `S/record.py kesimpulan "<1-2 kalimat terpenting, mis. masalah tinggi dari audit>" --alasan "<kenapa case tidak bisa diuji, mis. butuh QR fisik>" [--catatan "<catatan kaki, mis. kategori yang berhenti lebih awal>"]`: kalimat pembuka laporan menjadi "X dari N test case bermasalah, dan Y lagi tidak bisa diuji karena <alasan>. <kesimpulan>". Lalu `S/report.py` → `./hasil/Laporan-Pengujian-<App>-v<versi>[-iOS]-<Staging|Production>-<tanggal>.pdf` + `.html`. Beri user path PDF, jumlah temuan per tingkat, dan 3 temuan terpenting.
-5. **Akhir.** `S/device.py reset` (setelan HP kembali seperti sebelum sesi pertama di HP ini; izin yang dicabut `deny-permissions` diberikan lagi; app ditutup agar kamera/flash tidak menyala terus). Juga wajib saat user menghentikan sesi. Jangan uninstall app tanpa izin user.
+5. **Akhir.** `S/device.py reset` (setelan HP kembali seperti sebelum sesi pertama di HP ini; izin yang dicabut `deny-permissions` diberikan lagi; app ditutup agar kamera/flash tidak menyala terus). Juga wajib saat user menghentikan sesi. Jangan uninstall app tanpa izin user. `reset` melepas sesi aktif: lanjut setelahnya = `setup` lagi dengan APK dan `--lingkungan` yang sama di hari yang sama (sesi dilanjutkan, kategori selesai dilewati); laporan sesi yang sudah di-reset = `S/report.py --sesi <folder>`, perintah `record.py` lain dengan `APK_SESI=<folder>` di depannya.
 
 ## Uji ulang (build perbaikan)
 
@@ -67,6 +67,7 @@ Input `.app`/`.zip` berisi `.app` = app iOS. Hanya iOS Simulator di macOS + Xcod
 - Tidak bisa di Simulator (skrip menjawab `GAGAL` atau tidak tersedia; catat case `blocked`): `network` (Simulator memakai jaringan Mac), `monkey`, `rotate`, `tap-rekam`, scan QR (Simulator tanpa kamera), `ketik` emoji/non-ASCII.
 - Crash terdeteksi dari laporan crash Simulator (`~/Library/Logs/DiagnosticReports/*.ips`) dengan peringatan `CRASH TERDETEKSI` yang sama. Error Flutter yang tidak mematikan app (Unhandled Exception) tidak terdeteksi otomatis: perhatikan layar.
 - `SIMULATOR TERPUTUS` = Simulator ditutup: minta user membukanya lagi, lalu `record.py lanjut <kategori>`.
+- Sesi Android dan iOS sama-sama aktif (output `Catatan: sesi Android dan iOS sama-sama aktif`): `record.py`/`report.py`/`akun.py`/`qr.py` memakai sesi yang terakhir di-setup. Untuk sesi platform lain, tulis `APK_PLATFORM=ios` (atau `android`) di depan perintah.
 - `reset` di akhir sesi mengembalikan izin dan menutup app. Sesi, laporan (`-iOS` di nama file), dan pembanding sesi sebelumnya terpisah dari Android walau bundle id sama.
 
 ## Perintah
