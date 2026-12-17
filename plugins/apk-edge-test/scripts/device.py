@@ -212,9 +212,10 @@ def cmd_setup(a):
 def cetak_akun_dan_lanjutan(sesi):
     """Bagian akhir output setup (Android dan iOS): akun uji, mode baca-saja, kategori yang dilanjutkan, uji ulang."""
     akun = sesi.account()
+    google = "" if sesi.data.get("platform") == PLATFORM_IOS else "login Google: akun.py --google <email>; "
     print(f"Akun uji: {petunjuk_login(akun)}" if akun
           else "Akun uji: BELUM ADA. Tanya user di chat, lalu simpan via stdin: printf '%s' '<password>' | akun.py --email .. "
-               "(login Google: akun.py --google <email>; atau lanjut tanpa login)")
+               f"({google}atau lanjut tanpa login)")
     if sesi.baca_saja:
         print("PRODUCTION BACA-SAJA: jangan tekan Simpan/Kirim/Hapus; monkey, kill, dan edge-destruktif ditolak skrip.")
     done = [k for k, v in sesi.progress().items() if v.get("selesai")]
@@ -564,8 +565,8 @@ def hapus_teks_cmd():
 
 
 def field_fokus(dev):
-    """Atribut node field teks yang fokus menurut dump UI; {} bila dump terbaca tapi tidak ada field fokus; None bila
-    tidak bisa dicek (dump lewat batas waktu/gagal)."""
+    """Atribut node field teks yang fokus menurut dump UI; None bila tidak bisa dicek (dump lewat batas waktu/gagal,
+    atau tidak ada field fokus)."""
     xml_text = dump_ui(dev)
     if not xml_text:
         return None
@@ -574,13 +575,13 @@ def field_fokus(dev):
     except ET.ParseError:
         return None
     return next((n.attrib for n in root.iter("node")
-                 if n.get("focused") == "true" and "EditText" in n.get("class", "")), {})
+                 if n.get("focused") == "true" and "EditText" in n.get("class", "")), None)
 
 
 def teks_fokus(dev):
     """Isi field fokus ('' bila kosong atau hanya hint); None bila tidak bisa dicek."""
     node = field_fokus(dev)
-    if not node:  # tidak bisa dicek, atau tidak ada field fokus
+    if node is None:
         return None
     teks = node.get("text", "")
     return "" if teks == node.get("hint") else teks
@@ -602,9 +603,6 @@ def cek_ketik(dev, text):
         raise
     except Gagal:  # teks sudah terketik: dump gagal tidak boleh membuat `ketik` diulang (teks dobel)
         return ""
-    if node == {}:
-        return ("\nPERINGATAN: tidak ada field teks yang fokus setelah ketik: teks kemungkinan tidak masuk ke mana pun. "
-                "Tap field dulu, cek `layar` sebelum mencatat hasil")
     isi = node.get("text", "") if node is not None else ""
     if node is None or node.get("password") == "true" or urut_di(text, isi):
         return ""

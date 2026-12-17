@@ -5,10 +5,11 @@
   record.py mulai <kategori>             tandai kategori mulai (batas waktu dihitung dari sini)
   record.py lanjut <kategori>            lanjutkan kategori yang berjalan/dijeda (HP terputus) tanpa mengulang case
   record.py case <kategori> pass|fail|blocked "<judul>" --langkah "1" --langkah "2" --expected E --actual A
-                 [--layar L] [--catatan ..] [--temuan T-01] [--ulang T-03] [--shot path]
-                                        screenshot bukti otomatis (layar saat case dicatat) bila tanpa --shot
+                 [--layar L] [--catatan ..] [--temuan T-01] [--ulang T-03] [--shot path | --tanpa-shot]
+                                        screenshot bukti otomatis (layar saat case dicatat) bila tanpa --shot;
+                                        --tanpa-shot: layar menampilkan password/token (screenshot tidak disamarkan)
   record.py temuan --kategori K --judul J --tingkat high|medium|low|info --layar L
-                   --langkah "1" --langkah "2" --expected E --actual A [--shot path] [--logcat]
+                   --langkah "1" --langkah "2" --expected E --actual A [--shot path | --tanpa-shot] [--logcat]
   record.py selesai <kategori> "<ringkasan 1-3 kalimat>"
   record.py kesimpulan "<1-2 kalimat untuk pembuka laporan>" [--alasan "<kenapa case tidak bisa diuji>"]
                        [--catatan "<catatan kaki>"]

@@ -60,7 +60,7 @@ Saat akun untuk app itu belum tersimpan, Claude bertanya di terminal:
 - **Login Google**: app yang masuk lewat tombol "Masuk dengan Google". Ketik email akun Google di "Other"; akun itu harus sudah ditambahkan di HP (Setelan > Akun). Claude memilihnya di dialog akun Google, tanpa password. Android saja: di iOS Simulator login Google meminta password, jadi pilih "Pakai akun uji" dengan email + password akun Google itu.
 - **Tanpa login**: Claude hanya menguji layar login.
 
-Akun disimpan di `~/.apk-edge-test/akun/<package>.json` dan dipakai lagi di tes berikutnya tanpa ditanya. Password tidak ditulis di log, temuan, maupun laporan (diganti `***`). Pakai akun khusus testing, jangan akun pribadi.
+Akun disimpan di `~/.apk-edge-test/akun/<package>.json` (sesi iOS: `<package>-ios.json`; selama belum ada, sesi iOS memakai akun email + password Android app yang sama, bukan akun Google) dan dipakai lagi di tes berikutnya tanpa ditanya. Password tidak ditulis di log, temuan, maupun laporan (diganti `***`). Pakai akun khusus testing, jangan akun pribadi.
 
 Ganti atau hapus akun:
 
@@ -203,7 +203,7 @@ Jalankan dari folder kerja, dengan `S=<folder plugin>/scripts`. Catat hasil tiap
 - APK production tanpa izin destruktif diuji baca-saja. Skrip menolak monkey, kill, dan kategori edge-destruktif; larangan menekan Simpan/Kirim/Hapus adalah instruksi untuk Claude, bukan blok di kode (skrip tidak tahu arti tombol yang di-tap). Skrip juga tidak mendeteksi lingkungan APK: APK production yang dijawab "staging" diuji tanpa proteksi ini.
 - `hapus-teks` Android memakai Ctrl+A + DEL, lalu mengecek isi field yang fokus lewat dump UI; field Flutter yang tidak ter-select semua (Android 15) dihapus lagi per kata (Ctrl+Backspace, Android 13+) lalu dengan DEL sepanjang sisa teks (dua putaran). Teks yang di putaran terakhir tidak lagi memendek dari belakang (biasanya placeholder field kosong yang ditaruh dump UI di `text`) dijawab OK dengan PERINGATAN agar dicek lewat `layar`; teks yang masih memendek tapi belum habis dijawab `GAGAL`. Android < 13 (tanpa `input keycombination`) menghapus maksimal 500 karakter per putaran, total ±1500. Teks `ketik` iOS dikirim ke AXe lewat stdin, jadi password tidak terlihat di daftar proses; dengan idb (tanpa AXe) teks masih lewat argumen proses. Di iOS Simulator, backspace dikirim per 100 tombol (batas AXe) sampai isi field berhenti berubah, maksimal 2000 karakter; lebih dari itu `GAGAL`.
 - Uji putus jaringan butuh kabel USB (adb WiFi ikut putus) dan dianggap berhasil hanya bila radio HP mati dan ping 8.8.8.8 gagal; selain itu case dicatat `blocked`. `network on` menunggu internet tersambung lagi: ping 8.8.8.8 berhasil, atau Android sudah memvalidasi jaringannya (WiFi yang memblok ICMP).
-- Screenshot tidak disamarkan; field password Android sudah tampil sebagai titik, tapi data pribadi lain di layar ikut masuk laporan. Pakai akun khusus testing. Case yang layarnya menampilkan password/token dicatat dengan `record.py case ... --tanpa-shot`.
+- Screenshot tidak disamarkan; field password Android sudah tampil sebagai titik, tapi data pribadi lain di layar ikut masuk laporan. Pakai akun khusus testing. Case atau temuan yang layarnya menampilkan password/token dicatat dengan `--tanpa-shot` (`record.py case ...` dan `record.py temuan ...`).
 - Dua HP sekaligus: set `ANDROID_SERIAL` berbeda di tiap terminal; tiap HP punya sesi aktif sendiri. Sesi Android dan iOS punya pointer sesi aktif terpisah, dan `reset` melepas pointer sesinya (lanjut: `setup` lagi dengan APK yang sama di hari yang sama).
 
 ## Pengembangan

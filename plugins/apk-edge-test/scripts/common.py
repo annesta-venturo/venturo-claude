@@ -473,11 +473,22 @@ def parse_badging(out):
             "versi": ver.group(1) if ver else ""}
 
 
-def akun_path(pkg):
-    """File akun uji per app, di luar folder hasil (diisi lewat akun.py)."""
+def akun_path(pkg, platform=None):
+    """File akun uji per app, di luar folder hasil (diisi lewat akun.py). iOS punya file sendiri (<pkg>-ios.json):
+    menyimpan akun dari sesi iOS tidak menimpa akun Android dengan bundle id sama (mis. akun Google Android)."""
     if not RE_NAMA_APP.fullmatch(pkg or ""):
         raise Gagal(f"nama package tidak wajar: {pkg!r}")
-    return Path.home() / ".apk-edge-test" / "akun" / f"{pkg}.json"
+    return Path.home() / ".apk-edge-test" / "akun" / f"{pkg}{'-ios' if platform == PLATFORM_IOS else ''}.json"
+
+
+def baca_akun(path):
+    """Isi file akun uji; {} bila belum ada."""
+    if not Path(path).exists():
+        return {}
+    try:
+        return json.loads(Path(path).read_text("utf-8"))
+    except (OSError, ValueError) as e:
+        raise Gagal(f"file akun uji tidak terbaca ({path}): {e}")
 
 
 def hp_asli_path(serial):
@@ -619,14 +630,14 @@ class Sesi:
         return Device(self.data["serial"])
 
     def account(self):
-        """Akun uji {email, password}: file --akun, atau yang diisi lewat akun.py (tidak disalin)."""
-        path = self.data.get("account_file") or akun_path(self.pkg)
-        if not Path(path).exists():
-            return {}
-        try:
-            return json.loads(Path(path).read_text("utf-8"))
-        except (OSError, ValueError) as e:
-            raise Gagal(f"file akun uji tidak terbaca ({path}): {e}")
+        """Akun uji {email, password}: file --akun, atau yang diisi lewat akun.py (tidak disalin). iOS tanpa akun iOS
+        memakai akun email + password Android app yang sama; akun Google Android tidak (Simulator tanpa akun Google)."""
+        if self.data.get("account_file"):
+            return baca_akun(self.data["account_file"])
+        if self.data.get("platform") != PLATFORM_IOS:
+            return baca_akun(akun_path(self.pkg))
+        akun = baca_akun(akun_path(self.pkg, PLATFORM_IOS)) or baca_akun(akun_path(self.pkg))
+        return {} if akun.get("google") else akun
 
     @property
     def baca_saja(self):
