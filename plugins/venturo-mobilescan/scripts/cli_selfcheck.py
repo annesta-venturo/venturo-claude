@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import io
 import json
 import plistlib
@@ -276,6 +277,18 @@ def _check_ios_gitleaks_stages(ipa: Path, gitleaks) -> None:
     gitleaks.assert_called_once()
 
 
+def _check_ios_resource_errors(ipa: Path) -> None:
+    _write_ios_fixture(ipa, plistlib.dumps(IOS_INFO))
+    for error, message in (
+        (MemoryError(), "Memori tidak cukup"),
+        (OSError(errno.ENOSPC, "No space left on device"), "Ruang disk tidak cukup"),
+    ):
+        with patch("ios_bridge.scan", side_effect=error):
+            code, out, err = _ios_invoke(ipa, "--fail-under", "0")
+        assert code == 2 and not out and message in err, (code, err)
+        assert "Traceback" not in err and "Xcode" not in err, err
+
+
 def _check_ios_gitleaks(ipa: Path) -> None:
     _write_ios_fixture(ipa, plistlib.dumps({**IOS_INFO, "NSAppTransportSecurity": IOS_ATS}))
     with patch("ios.ios_scanner.run_gitleaks", return_value=(True, [], "")) as gitleaks:
@@ -405,6 +418,7 @@ def _check_ios_web_ats(ipa: Path) -> None:
 def check_ios_cli() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         ipa = Path(tmp) / "fixture.ipa"
+        _check_ios_resource_errors(ipa)
         _check_ios_gitleaks(ipa)
         _check_ios_fairplay(ipa)
         _check_ios_bad_input(ipa, tmp)

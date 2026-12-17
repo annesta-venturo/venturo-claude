@@ -13,6 +13,7 @@ Pesan status ke stderr; stdout hanya berisi hasil (ringkasan, atau JSON/HTML dgn
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -526,7 +527,16 @@ def run_ios(ipa: Path, a: argparse.Namespace) -> int:
     try:
         report = ios_bridge.scan(ipa, use_gitleaks=not a.no_gitleaks,
                                  progress=StepProgress(None if a.quiet else status))
-    except (zipfile.BadZipFile, ValueError, OSError) as e:
+    except MemoryError:
+        print(f"IPA tak bisa dipindai: {ipa}. Memori tidak cukup untuk menyelesaikan scan.", file=sys.stderr)
+        return 2
+    except OSError as e:
+        reason = str(e)
+        if e.errno == errno.ENOSPC:
+            reason = "Ruang disk tidak cukup. Kosongkan ruang untuk ekstraksi IPA."
+        print(f"IPA tak bisa dipindai: {ipa}. {reason}", file=sys.stderr)
+        return 2
+    except (zipfile.BadZipFile, ValueError) as e:
         print(f"IPA tak bisa dipindai: {ipa} ({e}). Pastikan file .ipa utuh dan hasil export Xcode.",
               file=sys.stderr)
         return 2
