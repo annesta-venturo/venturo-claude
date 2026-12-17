@@ -17,7 +17,7 @@ import zipfile
 from pathlib import Path
 
 OSV_URL = "https://osv-vulnerabilities.storage.googleapis.com/Pub/all.zip"
-DB_PATH = Path.home() / ".venturo" / "flutterscan-osv" / "Pub-all.zip"
+DB_PATH = Path.home() / ".venturo" / "mobilescan-osv" / "Pub-all.zip"
 MAX_AGE_DAYS = 30
 DOWNLOAD_TIMEOUT = 30            # detik; gagal = user diberi tahu, scan jalan tanpa cek library
 MAX_DB_BYTES = 5 * 1024 * 1024   # zip asli ~25 KB; batas atas menolak isi aneh

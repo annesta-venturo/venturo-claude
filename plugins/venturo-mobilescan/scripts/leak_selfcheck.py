@@ -59,7 +59,7 @@ def _apk(path: Path, c: dict[str, str]) -> None:
         c["aws"], c["ghp"], c["jwt"], c["sb"], c["aiza"], f"http://u:{c['pw']}@api.leak.id/x?token={c['pw']}",
         f"getPositionStream {c['pw']}", f"CertificatePinning {c['pw']}",
         f'SharedPreferences "refresh_{c["low"]}" "session_token" {{"password":"secret{c["low"]}"}}',
-        f"http://john.doe:{PIN}@api.leakhost.id/login", f"RSA_ECB_{WORD}"])
+        "http://john.doe:" + PIN + "@api.leakhost.id/login", f"RSA_ECB_{WORD}"])
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("lib/arm64-v8a/libapp.so", dart.encode())
         z.writestr("lib/arm64-v8a/libflutter.so", b"flutter")
@@ -155,7 +155,7 @@ def _repo(root: Path, c: dict[str, str]) -> None:
 
 def _run(cli, argv: list[str]) -> str:
     out, err = io.StringIO(), io.StringIO()
-    with patch.object(sys, "argv", ["flutterscan", *argv, "--quiet"]), redirect_stdout(out), redirect_stderr(err):
+    with patch.object(sys, "argv", ["mobilescan", *argv, "--quiet"]), redirect_stdout(out), redirect_stderr(err):
         code = cli.main()
     assert code in (0, 1), (argv, code, err.getvalue())
     return out.getvalue() + err.getvalue()

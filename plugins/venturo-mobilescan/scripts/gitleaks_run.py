@@ -147,7 +147,7 @@ def build_cmd(gitleaks: str, args: list[str], report: Path, template: Path) -> l
         raise ValueError(f"argumen gitleaks dikunci modul ini: {bad}")
     own = template.parent   # folder sementara milik modul: config + tempat .gitleaksignore (kosong)
     # --ignore-gitleaks-allow: komentar gitleaks:allow di kode tak boleh membungkam temuan; keputusan
-    # "aman" lewat tanda dicek aman flutterscan (dengan alasan), bukan komentar di kode.
+    # "aman" lewat tanda dicek aman mobilescan (dengan alasan), bukan komentar di kode.
     return [gitleaks, *args, "--exit-code", "0", "--no-banner", "-l", "error", "-r", str(report),
             "--ignore-gitleaks-allow",
             "-f", "template", "--report-template", str(template),
@@ -187,9 +187,11 @@ def run(gitleaks: str, args: list[str], cwd: str | Path | None = None, timeout: 
     return _clean(json.loads(text or "[]"))
 
 
-CANARY = {"a/.env": "AWS_KEY=AKIAZ3MSJV4WWNKWW5FG\n",
-          "b/.env": "x=1\nAWS_KEY=AKIAZ3MSJV4WWNKWW5FG\n",
-          "a/k.txt": "AWS_KEY=AKIAQYLPMN5HHHFPZAM2\n"}
+# key palsu ditulis terpecah: file ini sendiri tak boleh terbaca sebagai kredensial oleh pemindai mana pun
+_FAKE_AWS, _FAKE_AWS2 = "AKIA" + "Z3MSJV4WWNKWW5FG", "AKIA" + "QYLPMN5HHHFPZAM2"
+CANARY = {"a/.env": f"AWS_KEY={_FAKE_AWS}\n",
+          "b/.env": f"x=1\nAWS_KEY={_FAKE_AWS}\n",
+          "a/k.txt": f"AWS_KEY={_FAKE_AWS2}\n"}
 
 
 def _selfcheck(gitleaks: str | None) -> None:
@@ -236,4 +238,4 @@ def _selfcheck(gitleaks: str | None) -> None:
 
 if __name__ == "__main__":
     import shutil
-    _selfcheck(os.environ.get("FLUTTERSCAN_GITLEAKS") or shutil.which("gitleaks"))
+    _selfcheck(os.environ.get("MOBILESCAN_GITLEAKS") or shutil.which("gitleaks"))

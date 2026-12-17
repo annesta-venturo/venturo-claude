@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Petakan hasil scan IPA ke skema laporan dan skor bersama flutterscan."""
+"""Petakan hasil scan IPA ke skema laporan dan skor bersama mobilescan."""
 from __future__ import annotations
 
 import sys
@@ -12,8 +12,8 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 from cvss_map import rate
-from flutterscan import _sensitivity
-from rules import MUST_CHECK_FIREBASE_DB, MUST_CHECK_FIREBASE_STORAGE
+from mobilescan import _sensitivity
+from rules_dart import MUST_CHECK_FIREBASE_DB, MUST_CHECK_FIREBASE_STORAGE
 from findings import SEV_PENALTY, Findings, compute_score  # noqa: E402
 from ios._tools import StepProgress  # noqa: E402
 from ios.common import ATS_SCOPED_KEYS, Finding, ScanSummary, ats_global_loads_ignored, load_patterns, redact_secret  # noqa: E402
@@ -304,6 +304,25 @@ def _scan_coverage(summary: ScanSummary, *, use_gitleaks: bool) -> dict:
     }
 
 
+NON_BACKEND_DOMAINS = ("llvm.org", "tensorflow.org", "apple.com", "goo.gl")   # muncul di string bawaan toolchain
+
+
+def _backend_hosts(dart: dict) -> list:
+    return [h for h in dart.get("hosts", []) if not any(h == d or h.endswith("." + d) for d in NON_BACKEND_DOMAINS)]
+
+
+def _target(summary: ScanSummary, in_scope: bool, min_os) -> dict:
+    return {
+        "app_name": summary.app_name or summary.package_name or "IPA",
+        "package": summary.package_name or None,
+        "version_name": summary.version or None,
+        "flutter": in_scope,
+        "platform": "ios",
+        "platform_label": "Flutter (iOS IPA)" if in_scope else "iOS (bukan Flutter)",
+        "sdk_label": f"MinimumOSVersion {min_os}" if min_os else "iOS",
+    }
+
+
 def _report(summary: ScanSummary, *, use_gitleaks: bool = True) -> dict:
     """Laporan berbentuk sama dengan build() APK supaya render.render() memakainya apa adanya."""
     F = _to_findings(summary)
@@ -314,21 +333,11 @@ def _report(summary: ScanSummary, *, use_gitleaks: bool = True) -> dict:
     meta = summary.metadata or {}
     min_os = meta.get("MinimumOSVersion")
     dart = meta.get("dart_facts", {})
-    hosts = [h for h in dart.get("hosts", []) if not any(
-        h == d or h.endswith("." + d) for d in ("llvm.org", "tensorflow.org", "apple.com", "goo.gl")
-    )]
+    hosts = _backend_hosts(dart)
     context = _sensitivity({}, dart) if dart else {"level": "unknown", "signals": []}
     return {
-        "tool": "flutterscan", "schema": "0.1-ios",
-        "target": {
-            "app_name": summary.app_name or summary.package_name or "IPA",
-            "package": summary.package_name or None,
-            "version_name": summary.version or None,
-            "flutter": in_scope,
-            "platform": "ios",
-            "platform_label": "Flutter (iOS IPA)" if in_scope else "iOS (bukan Flutter)",
-            "sdk_label": f"MinimumOSVersion {min_os}" if min_os else "iOS",
-        },
+        "tool": "mobilescan", "schema": "0.1-ios",
+        "target": _target(summary, in_scope, min_os),
         "scan": {
             "static_tools": summary.tools_used,
             "timestamp": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
