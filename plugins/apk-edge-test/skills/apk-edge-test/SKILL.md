@@ -67,7 +67,8 @@ Input `.app`/`.zip` berisi `.app` = app iOS. Hanya iOS Simulator di macOS + Xcod
 - Tidak bisa di Simulator (skrip menjawab `GAGAL` atau tidak tersedia; catat case `blocked`): `network` (Simulator memakai jaringan Mac), `monkey`, `rotate`, `tap-rekam`, scan QR (Simulator tanpa kamera), `ketik` emoji/non-ASCII.
 - Crash terdeteksi dari laporan crash Simulator (`~/Library/Logs/DiagnosticReports/*.ips`) dengan peringatan `CRASH TERDETEKSI` yang sama. Error Flutter yang tidak mematikan app (Unhandled Exception) tidak terdeteksi otomatis: perhatikan layar.
 - `SIMULATOR TERPUTUS` = Simulator ditutup: minta user membukanya lagi, lalu `record.py lanjut <kategori>`.
-- Sesi Android dan iOS sama-sama aktif (output `Catatan: sesi Android dan iOS sama-sama aktif`): `record.py`/`report.py`/`akun.py`/`qr.py` memakai sesi yang terakhir di-setup. Untuk sesi platform lain, tulis `APK_PLATFORM=ios` (atau `android`) di depan perintah.
+- Sesi Android dan iOS sama-sama dipakai (`GAGAL: sesi Android dan iOS sama-sama sedang dipakai`): tulis `APK_PLATFORM=ios` (atau `android`) di depan setiap perintah `record.py`/`report.py`/`akun.py`/`qr.py`. Sesi platform lain yang sudah lebih dari 6 jam tidak dipakai (belum di-`reset`) dilewati otomatis dengan `Catatan:`.
+- `ketik` iOS tidak membandingkan isi field: lihat `layar` untuk memastikan teks masuk utuh.
 - `reset` di akhir sesi mengembalikan izin dan menutup app. Sesi, laporan (`-iOS` di nama file), dan pembanding sesi sebelumnya terpisah dari Android walau bundle id sama.
 
 ## Perintah
@@ -79,9 +80,9 @@ Input `.app`/`.zip` berisi `.app` = app iOS. Hanya iOS Simulator di macOS + Xcod
 | `device.py tap n --ulang N` | N tap beruntun (maks 20) dalam satu perintah shell, jarak ±0,1 detik: uji tekan ganda/beruntun (Android saja) |
 | `device.py enter` | tombol Enter keyboard: submit field pencarian/form (Android saja), cek crash seperti aksi lain |
 | `device.py tap-rekam n` / `tap-rekam x y [--detik 4] [--nama login-300]` | tap lalu screenshot beruntun tanpa daftar elemen; hanya frame yang berubah disimpan ke `shots/`. Pakai bila aksi memunculkan dialog/toast/snackbar yang hilang sendiri dalam 1-2 detik (mis. error login, info offline); `layar` (3-4 detik) sering melewatkannya. Jadikan bukti: `record.py temuan ... --shot <path frame>` |
-| `device.py ketik "<teks>"` / `ketik --akun email\|password` | ketik ke field fokus (tap field dulu), lalu isi field dibandingkan: `PERINGATAN` = teks tidak masuk utuh (cek `layar` sebelum mencatat hasil). Teks diawali `-`: `ketik -- "-12"` |
+| `device.py ketik "<teks>"` / `ketik --akun email\|password` | ketik ke field fokus (tap field dulu), lalu isi field dibandingkan (Android): `PERINGATAN` = teks tidak masuk utuh, termasuk karakter yang dibuang app (`-500` jadi `500`); karakter format yang ditambah app (`0812-3456-789`) tidak memicu peringatan. Cek `layar` sebelum mencatat hasil. Teks diawali `-`: `ketik -- "-12"` |
 | `device.py pasang-keyboard <ADBKeyboard.apk>` | pasang ADB Keyboard untuk `ketik` non-ASCII (hanya setelah user setuju) |
-| `device.py hapus-teks`, `back`, `buka` | kosongkan field fokus lalu cek isinya lewat dump UI (`GAGAL` = field masih berisi, isi lama ikut terkirim: case `blocked`; Android < 13: maks 500 karakter), tombol back, buka app |
+| `device.py hapus-teks`, `back`, `buka` | kosongkan field fokus lalu cek isinya lewat dump UI (`GAGAL` = field masih berisi, isi lama ikut terkirim: case `blocked`; `OK ... PERINGATAN: field masih menampilkan N karakter` = teks yang tidak berkurang lagi, biasanya placeholder field kosong: cek `layar` sebelum mencatat hasil; Android < 13: maks 500 karakter per putaran), tombol back, buka app |
 | `device.py reset` | akhir sesi: setelan HP asli + izin yang dicabut dikembalikan, app ditutup (tidak di-uninstall) |
 | `device.py swipe up\|down\|left\|right` | swipe terskala ukuran screenshot `layar` terakhir (`up` = scroll ke bawah). Setelah `rotate` atau `record.py mulai`, jalankan `layar` dulu |
 | `device.py crash [--clear]` | semua crash/ANR/error Flutter di logcat (termasuk overflow layout yang tidak memicu peringatan otomatis) |

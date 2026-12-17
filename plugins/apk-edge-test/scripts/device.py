@@ -586,14 +586,16 @@ def teks_fokus(dev):
     return "" if teks == node.get("hint") else teks
 
 
-def alnum(teks):
-    return "".join(c for c in teks if c.isalnum())
+def urut_di(teks, isi):
+    """Semua karakter `teks` ada di `isi` dengan urutan sama (karakter mask boleh disisipkan: 0812-3456-789)."""
+    sisa = iter(isi)
+    return all(c in sisa for c in teks)
 
 
 def cek_ketik(dev, text):
     """Peringatan bila isi field fokus setelah `ketik` tidak memuat teks yang diketik; '' bila cocok atau tidak bisa
-    dicek (field password/dump tidak tersedia). Field bermask (0812-3456-789, 1.000.000) dibandingkan huruf/angkanya
-    saja. Panjang saja yang disebut: isi field bisa rahasia."""
+    dicek (field password/dump tidak tersedia). Field bermask (0812-3456-789, Rp 1.000.000) cocok bila teks yang
+    diketik ada berurutan di isinya; karakter yang dibuang app (`-500` jadi `500`) tetap PERINGATAN. Panjang saja yang disebut: isi field bisa rahasia."""
     try:
         node = field_fokus(dev)
     except Terputus:
@@ -601,7 +603,7 @@ def cek_ketik(dev, text):
     except Gagal:  # teks sudah terketik: dump gagal tidak boleh membuat `ketik` diulang (teks dobel)
         return ""
     isi = node.get("text", "") if node is not None else ""
-    if node is None or node.get("password") == "true" or text in isi or (alnum(text) and alnum(text) in alnum(isi)):
+    if node is None or node.get("password") == "true" or urut_di(text, isi):
         return ""
     return (f"\nPERINGATAN: isi field tidak sama dengan teks yang diketik (field {len(isi)} karakter, "
             f"diketik {len(text)}): sebagian tidak terkirim atau dibatasi app. Cek `layar` sebelum mencatat hasil")
@@ -620,14 +622,18 @@ def hapus_del_cmd(sisa):
 
 
 def hapus_berulang(dev, sisa):
-    """Putaran Ctrl+Backspace (Android 13+) lalu DEL selama field masih berisi; isi field sesudahnya."""
+    """Putaran Ctrl+Backspace (Android 13+) lalu DEL dua kali selama field masih berisi; (isi field sesudahnya,
+    putaran terakhir masih mengurangi isi?). DEL kedua membedakan teks yang benar-benar tersisa (masih berkurang) dari
+    placeholder yang muncul setelah field kosong (tidak berkurang lagi)."""
     kombinasi = dev.shell(f"{cek_sdk_kombinasi()} && echo YA", check=False) == "YA"
-    for putaran in (hapus_kata_cmd, hapus_del_cmd)[not kombinasi:]:
+    berkurang = False
+    for putaran in (hapus_kata_cmd, hapus_del_cmd, hapus_del_cmd)[not kombinasi:]:
         if not sisa:
             break
         dev.shell(putaran(sisa), timeout=HAPUS_TIMEOUT)
-        sisa = teks_fokus(dev)
-    return sisa
+        sebelum, sisa = sisa, teks_fokus(dev)
+        berkurang = sisa != sebelum
+    return sisa, berkurang
 
 
 def catatan_hapus(sisa):
@@ -644,13 +650,13 @@ def catatan_hapus(sisa):
 def cmd_hapus_teks(_):
     """Ctrl+A + DEL (hapus_teks_cmd), lalu isi field fokus dicek lewat dump UI: masih berisi = Ctrl+Backspace per kata
     (Android 13+; Android lama tanpa `input keycombination` langsung ke DEL), lalu DEL sepanjang sisa teks. Tetap
-    berisi dan sempat berkurang = GAGAL, bukan OK; tidak berubah sama sekali = peringatan (placeholder)."""
+    berisi dan putaran terakhir masih mengurangi isi = GAGAL, bukan OK; tidak berkurang lagi = peringatan
+    (placeholder)."""
     sesi = sesi_android()
     dev = sesi.device()
     dev.shell(hapus_teks_cmd(), timeout=HAPUS_TIMEOUT)
-    awal = teks_fokus(dev)
-    sisa = hapus_berulang(dev, awal)
-    if sisa and sisa != awal:  # panjang saja: isi field bisa password
+    sisa, berkurang = hapus_berulang(dev, teks_fokus(dev))
+    if sisa and berkurang:  # panjang saja: isi field bisa password
         raise Gagal(f"hapus-teks: field masih berisi {len(sisa)} karakter setelah dihapus berulang; isi lama akan ikut "
                     "terkirim. Catat case ini blocked")
     catatan = catatan_hapus(sisa)

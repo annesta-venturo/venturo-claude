@@ -106,7 +106,7 @@ Claude menjalankan `setup --uji-ulang`: hanya temuan sesi terakhir untuk package
 | Laporan hanya HTML | Edge/Chrome tidak ditemukan; set env `REPORT_PDF_BROWSER` ke path browser |
 | `daftar elemen tidak tersedia` di layar yang diam | HP lambat (dump UI > 8 detik); set env `APK_EDGE_DUMP_DETIK`, mis. `20` |
 | `daftar elemen tidak tersedia` di layar dengan banner/carousel auto-slide | animasi buatan app (mis. Home Eragim) tetap jalan walau animasi HP dimatikan, jadi `uiautomator` tidak pernah idle; Claude memakai screenshot + koordinat |
-| `Catatan: sesi Android dan iOS sama-sama aktif` | `record.py`/`report.py`/`akun.py`/`qr.py` memakai sesi yang terakhir di-setup; untuk sesi platform lain tulis `APK_PLATFORM=android` atau `APK_PLATFORM=ios` di depan perintah |
+| `sesi Android dan iOS sama-sama sedang dipakai` | `record.py`/`report.py`/`akun.py`/`qr.py` tidak menebak: tulis `APK_PLATFORM=android` atau `APK_PLATFORM=ios` di depan perintah, atau `reset` sesi yang sudah selesai. Sesi yang lebih dari 6 jam tidak dipakai dilewati otomatis (`Catatan:`) |
 
 ## Hasil
 

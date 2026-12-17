@@ -28,6 +28,25 @@ def setUpModule():  # cli memanggil jadi_platform (mengubah os.environ): tidak b
     unittest.addModuleCleanup(patcher.stop)
 
 
+def ui_field(teks, hint=""):
+    """Dump UI berisi satu EditText fokus."""
+    return (f'<hierarchy><node class="android.widget.EditText" focused="true" text="{teks}" hint="{hint}" '
+            'bounds="[0,0][10,10]"/></hierarchy>')
+
+
+def shell_sdk_13(cmd, **_):
+    """dev.shell palsu untuk Android 13+: cek SDK keycombination menjawab YA."""
+    return "YA" if cmd.endswith("echo YA") else ""
+
+
+def jalankan_hapus(sesi, **dump):
+    """Output `device.py hapus-teks` dengan dump UI palsu (side_effect/return_value)."""
+    with mock.patch.object(device, "sesi_android", return_value=sesi), mock.patch.object(device, "dump_ui", **dump), \
+            redirect_stdout(io.StringIO()) as out:
+        device.cmd_hapus_teks(None)
+    return out.getvalue()
+
+
 class DeviceParsing(unittest.TestCase):
     def test_wm_size_prefers_override(self):
         self.assertEqual(common.parse_wm_size("Physical size: 1080x2400\nOverride size: 720x1600"), (720, 1600))
@@ -60,51 +79,33 @@ class DeviceParsing(unittest.TestCase):
         self.assertEqual(cmd.split("input keyevent 123 ")[1].split(";")[0].split(), ["67"] * device.CLEAR_KEYS)
 
     def test_hapus_teks_cek_field_kosong(self):
-        def ui(teks, hint=""):
-            return (f'<hierarchy><node class="android.widget.EditText" focused="true" text="{teks}" hint="{hint}" '
-                    'bounds="[0,0][10,10]"/></hierarchy>')
         sesi = mock.Mock()
         dev = sesi.device.return_value
-        dev.shell.side_effect = lambda cmd, **_: "YA" if cmd.endswith("echo YA") else ""  # Android 13+
-        with mock.patch.object(device, "sesi_android", return_value=sesi), \
-                mock.patch.object(device, "dump_ui", side_effect=[ui("a" * 299), ui("")]), \
-                redirect_stdout(io.StringIO()) as out:
-            device.cmd_hapus_teks(None)  # Ctrl+A di Flutter Android 15 hanya menghapus 1 karakter
+        dev.shell.side_effect = shell_sdk_13
+        self.assertIn("field kosong", jalankan_hapus(sesi, side_effect=[ui_field("a" * 299), ui_field("")]))
         self.assertIn("keycombination 113 67", dev.shell.call_args_list[2][0][0])  # Ctrl+Backspace, bukan 299 DEL
-        self.assertIn("field kosong", out.getvalue())
         dev.shell.reset_mock()
-        with mock.patch.object(device, "sesi_android", return_value=sesi), \
-                mock.patch.object(device, "dump_ui", side_effect=[ui("a b"), ui("a b"), ui("")]), \
-                redirect_stdout(io.StringIO()) as out:
-            device.cmd_hapus_teks(None)  # field tanpa dukungan Ctrl+Backspace: cadangan DEL sepanjang sisa teks
-        self.assertEqual(dev.shell.call_args_list[3][0][0].split()[3:], ["67"] * 3)
-        self.assertIn("field kosong", out.getvalue())
+        out = jalankan_hapus(sesi, side_effect=[ui_field("a b"), ui_field("a b"), ui_field("")])
+        self.assertEqual(dev.shell.call_args_list[3][0][0].split()[3:], ["67"] * 3)  # Ctrl+Backspace ditolak: DEL
+        self.assertIn("field kosong", out)
         dev.shell.reset_mock()
         dev.shell.side_effect = None
         dev.shell.return_value = ""  # Android < 13: tanpa putaran Ctrl+Backspace (dan dump UI-nya)
-        with mock.patch.object(device, "sesi_android", return_value=sesi), \
-                mock.patch.object(device, "dump_ui", side_effect=[ui("a b"), ui("")]), \
-                redirect_stdout(io.StringIO()) as out:
-            device.cmd_hapus_teks(None)
+        self.assertIn("field kosong", jalankan_hapus(sesi, side_effect=[ui_field("a b"), ui_field("")]))
         self.assertEqual(dev.shell.call_args_list[2][0][0].split()[3:], ["67"] * 3)
-        self.assertIn("field kosong", out.getvalue())
-        with mock.patch.object(device, "sesi_android", return_value=sesi), \
-                mock.patch.object(device, "dump_ui", return_value=ui("Cari", hint="Cari")), \
-                redirect_stdout(io.StringIO()) as out:
-            device.cmd_hapus_teks(None)  # hanya hint: kosong
-        self.assertIn("field kosong", out.getvalue())
-        with mock.patch.object(device, "sesi_android", return_value=sesi), \
-                mock.patch.object(device, "dump_ui", side_effect=[ui("rahasia"), ui("rahasi")]), \
-                self.assertRaisesRegex(common.Gagal, "masih berisi 6 karakter"):
-            device.cmd_hapus_teks(None)  # berkurang tapi tetap berisi: GAGAL, bukan OK
-        with mock.patch.object(device, "sesi_android", return_value=sesi), \
-                mock.patch.object(device, "dump_ui", return_value=ui("Email")), redirect_stdout(io.StringIO()) as out:
-            device.cmd_hapus_teks(None)  # placeholder di `text` tanpa atribut hint: tidak berkurang, bukan GAGAL
-        self.assertIn("PERINGATAN: field masih menampilkan 5 karakter", out.getvalue())
-        with mock.patch.object(device, "sesi_android", return_value=sesi), \
-                mock.patch.object(device, "dump_ui", return_value=None), redirect_stdout(io.StringIO()) as out:
-            device.cmd_hapus_teks(None)  # layar bergerak: tidak bisa dicek, dikatakan terus terang
-        self.assertIn("tidak bisa dicek", out.getvalue())
+        self.assertIn("field kosong", jalankan_hapus(sesi, return_value=ui_field("Cari", hint="Cari")))  # hanya hint
+        self.assertIn("tidak bisa dicek", jalankan_hapus(sesi, return_value=None))  # layar bergerak: terus terang
+
+    def test_hapus_teks_gagal_atau_placeholder(self):
+        sesi = mock.Mock()
+        sesi.device.return_value.shell.return_value = ""
+        with self.assertRaisesRegex(common.Gagal, "masih berisi 5 karakter"):  # masih berkurang tapi tetap berisi
+            jalankan_hapus(sesi, side_effect=[ui_field("rahasia"), ui_field("rahasi"), ui_field("rahas")])
+        out = jalankan_hapus(sesi, return_value=ui_field("Email"))  # placeholder di `text` tanpa atribut hint
+        self.assertIn("PERINGATAN: field masih menampilkan 5 karakter", out)
+        sesi.device.return_value.shell.side_effect = shell_sdk_13
+        out = jalankan_hapus(sesi, side_effect=[ui_field("hello worl")] + [ui_field("Masukkan email")] * 3)
+        self.assertIn("PERINGATAN", out)  # Flutter: placeholder baru muncul setelah Ctrl+Backspace, bukan GAGAL
 
     def test_enter_dan_tap_beruntun(self):
         sesi = mock.Mock(data={})
@@ -328,7 +329,8 @@ class OutputJujur(unittest.TestCase):
 
     def test_ketik_field_bermask_tanpa_peringatan(self):
         for diketik, isi, peringatan in (("08123456789", "0812-3456-789", False), ("1000000", "Rp 1.000.000", False),
-                                         ("08123456789", "0812-345", True), ("!!!", "", True)):
+                                         ("08123456789", "0812-345", True), ("!!!", "", True), ("-500", "500", True),
+                                         ("' OR 1=1 --", "OR11", True), ("a b", "ab", True)):  # karakter dibuang app
             with mock.patch.object(device, "field_fokus", return_value={"text": isi}):
                 self.assertEqual(bool(device.cek_ketik(None, diketik)), peringatan, isi)
 
@@ -684,9 +686,11 @@ class LayarDanReset(unittest.TestCase):
             with mock.patch.object(common, "SESI_DIR", Path(tmp)), mock.patch.dict(os.environ, {}, clear=True):
                 common.pointer_path(common.PLATFORM_ANDROID).write_text(str(android_dir))
                 common.pointer_path(common.PLATFORM_IOS).write_text(str(ios_dir))
-                os.utime(common.pointer_path(common.PLATFORM_ANDROID), (1e9, 1e9))  # sesi Android lama, belum di-reset
+                with self.assertRaisesRegex(common.Gagal, "sama-sama sedang dipakai"):
+                    common.Sesi.aktif()  # dua sesi yang sama-sama dipakai: record.py tanpa APK_PLATFORM tidak menebak
+                os.utime(android_dir / "session.json", (1e9, 1e9))  # sesi Android lama, belum di-reset
                 with redirect_stderr(io.StringIO()) as err:
-                    self.assertEqual(common.Sesi.aktif().dir, ios_dir)  # record.py tanpa APK_PLATFORM: setup terbaru
+                    self.assertEqual(common.Sesi.aktif().dir, ios_dir)  # sesi yang ditinggal dilewati
                 self.assertIn("APK_PLATFORM=android", err.getvalue())
                 common.jadi_platform(common.PLATFORM_ANDROID)  # cli device.py
                 self.assertEqual(common.sesi_android().dir, android_dir)  # bukan sesi iOS yang setup belakangan

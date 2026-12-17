@@ -33,6 +33,7 @@ RE_FLUTTER_ERROR = re.compile(r"Unhandled Exception|EXCEPTION CAUGHT BY|overflow
 RE_CRASH_BERAT = re.compile(r"FATAL EXCEPTION|ANR in |Fatal signal|Unhandled Exception|^\d\d-\d\d [\d:.]+ iOS crash \S+: ")
 PLATFORM_IOS = "ios"  # session.json "platform"; tanpa key = Android
 PLATFORM_ANDROID = "android"  # hanya untuk APK_PLATFORM / pointer, tidak ditulis ke session.json
+SESI_DITINGGAL_DETIK = 6 * 3600  # sesi platform lain tanpa aksi selama ini (belum di-reset) dianggap ditinggal
 ENV_PLATFORM = "APK_PLATFORM"  # diisi device.py/destruct.py/security_audit.py/ios.py; skrip bersama: pilihan user
 LOGCAT_WAKTU = slice(0, len("12-15 08:04:01.123"))  # awal baris `logcat -v time`
 RE_LOGCAT_WAKTU = re.compile(r"\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}")
@@ -562,24 +563,30 @@ def lepas_pointer(sesi):
         path.unlink(missing_ok=True)
 
 
-def umur_pointer(path):
-    """mtime pointer (ditulis saat setup); 0 bila hilang di tengah jalan."""
-    try:
-        return path.stat().st_mtime
-    except OSError:
-        return 0
+def aktivitas_sesi(folder):
+    """Waktu aksi terakhir sesi (mtime log.txt, ditulis tiap aksi; tanpa log: session.json); 0 bila tidak terbaca."""
+    for nama in ("log.txt", "session.json"):
+        try:
+            return (Path(folder) / nama).stat().st_mtime
+        except OSError:
+            continue
+    return 0
 
 
 def folder_aktif():
     """Folder sesi aktif. APK_PLATFORM (skrip khusus platform, atau user) memilih pointernya; tanpa itu (record.py,
-    report.py, akun.py, qr.py) dipakai pointer yang paling baru di-setup: pointer Android lama yang belum di-`reset`
-    tidak menggagalkan sesi iOS baru. Keduanya aktif = catatan di stderr, platform lain lewat APK_PLATFORM."""
+    report.py, akun.py, qr.py) sesi Android dan iOS yang sama-sama dipakai (selisih aksi terakhir < SESI_DITINGGAL_DETIK)
+    tidak ditebak: case/temuan bisa masuk ke sesi yang salah. Sesi lain yang sudah lama ditinggal tanpa `reset`
+    dilewati, dengan catatan di stderr."""
     if os.environ.get(ENV_PLATFORM):
         return baca_pointer(pointer_path())
-    aktif = sorted((umur_pointer(pointer_path(p)), p, f) for p in (PLATFORM_ANDROID, PLATFORM_IOS)
+    aktif = sorted((aktivitas_sesi(f), p, f) for p in (PLATFORM_ANDROID, PLATFORM_IOS)
                    if (f := baca_pointer(pointer_path(p))))
+    if len(aktif) > 1 and aktif[-1][0] - aktif[0][0] < SESI_DITINGGAL_DETIK:
+        raise Gagal("sesi Android dan iOS sama-sama sedang dipakai. Tulis platformnya di depan perintah, mis. "
+                    f"`{ENV_PLATFORM}=ios python3 record.py ...` (atau `android`), atau `reset` sesi yang sudah selesai.")
     if len(aktif) > 1:
-        print(f"Catatan: sesi Android dan iOS sama-sama aktif; dipakai sesi {aktif[-1][1]} (terakhir di-setup). "
+        print(f"Catatan: sesi {aktif[0][1]} belum di-reset tapi sudah lama tidak dipakai; dipakai sesi {aktif[-1][1]}. "
               f"Untuk sesi {aktif[0][1]}: tulis `{ENV_PLATFORM}={aktif[0][1]}` di depan perintah.", file=sys.stderr)
     return aktif[-1][2] if aktif else None
 

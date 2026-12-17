@@ -92,6 +92,12 @@ class Regresi(unittest.TestCase):
         baru = [temuan("S-01", regresi.AUDIT, "", i["title"]) for i in sa.component_issues(opened)]
         rows = regresi.bandingkan(lama, baru, [], {regresi.AUDIT})
         self.assertEqual([r["status"] for r in rows], [regresi.MASIH])  # bukan "Sudah diperbaiki" + "Baru"
+        app_lib = [{"kind": "activity", "name": "id.x.DeepLink"}] + opened
+        dua = [temuan(f"S-0{n}", regresi.AUDIT, "", i["title"]) for n, i in enumerate(sa.component_issues(app_lib), 1)]
+        rows = regresi.bandingkan(lama, dua, [], {regresi.AUDIT})  # komponen app tetap ada + library baru dipisah
+        self.assertEqual([(r["baru"]["kode"], r["status"]) for r in rows], [("S-01", regresi.MASIH), ("S-02", regresi.BARU)])
+        rows = regresi.bandingkan(dua, dua[:1], [], {regresi.AUDIT})  # library (Firebase) dihapus dari app
+        self.assertEqual([(r["lama"]["kode"], r["status"]) for r in rows], [("S-01", regresi.MASIH), ("S-02", regresi.DIPERBAIKI)])
 
     def test_waktu_tanpa_zona_dan_session_aneh(self):
         with tempfile.TemporaryDirectory() as tmp:
