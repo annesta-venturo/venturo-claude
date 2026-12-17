@@ -34,6 +34,13 @@ from ._tools import (
     run_gitleaks,
 )
 
+_MIN_BINARY_STRING_LENGTH = 7
+_MAX_ARCHIVE_ENTRIES = 100_000
+_MAX_ARCHIVE_BYTES = 4 * 1024**3
+_MAX_SIGNAL_LENGTH = 120
+_MAX_FLUTTER_SIGNALS = 40
+_TEXT_ASSET_EXTENSIONS = frozenset({".json", ".env", ".yaml", ".yml", ".plist", ".txt", ".js", ".config", ".properties"})
+
 _VENDOR_SDK_PREFIXES = (
     "firebase",
     "google",
@@ -119,27 +126,30 @@ def _extract_entitlements_dict(
         return main_macho.entitlements
 
     codesign_bin = find_executable("codesign")
-    if codesign_bin:
-        for cmd in (
-            [codesign_bin, "-d", "--entitlements", "-", "--xml", str(app_dir)],
-            [codesign_bin, "-d", "--entitlements", ":-", str(app_dir)],
-        ):
-            rc, out, err = run_cmd(cmd, timeout=30)
-            if rc != 0:
-                continue
-            combined = out if "<?xml" in out or "<plist" in out else err
-            plist_idx = combined.find("<?xml")
-            if plist_idx == -1:
-                plist_idx = combined.find("<plist")
-            if plist_idx != -1:
-                try:
-                    parsed = plistlib.loads(combined[plist_idx:].encode("utf-8", errors="ignore"))
-                    if isinstance(parsed, dict):
-                        summary.tools_used.append("codesign")
-                        summary.metadata["entitlements_source"] = "codesign"
-                        return parsed
-                except Exception:
-                    pass
+    if not codesign_bin:
+        return None
+
+    for cmd in (
+        [codesign_bin, "-d", "--entitlements", "-", "--xml", str(app_dir)],
+        [codesign_bin, "-d", "--entitlements", ":-", str(app_dir)],
+    ):
+        rc, out, err = run_cmd(cmd, timeout=30)
+        if rc != 0:
+            continue
+        combined = out if "<?xml" in out or "<plist" in out else err
+        plist_idx = combined.find("<?xml")
+        if plist_idx == -1:
+            plist_idx = combined.find("<plist")
+        if plist_idx == -1:
+            continue
+        try:
+            parsed = plistlib.loads(combined[plist_idx:].encode("utf-8", errors="ignore"))
+        except Exception:
+            continue
+        if isinstance(parsed, dict):
+            summary.tools_used.append("codesign")
+            summary.metadata["entitlements_source"] = "codesign"
+            return parsed
     return None
 
 
@@ -338,6 +348,230 @@ def _analyze_info_plist(info: dict, summary: ScanSummary) -> None:
     summary.metadata["privacy_usage_keys"] = sorted(usage_keys)
 
 
+def _binary_strings(raw: bytes, macho: Optional[MachOInfo]) -> List[str]:
+    strings = extract_ascii_strings(raw, min_len=_MIN_BINARY_STRING_LENGTH)
+    if macho and macho.cstrings:
+        seen = set(strings)
+        for value in macho.cstrings:
+            if len(value) >= _MIN_BINARY_STRING_LENGTH and value not in seen:
+                strings.append(value)
+                seen.add(value)
+    return strings
+
+
+class _IPAScan:
+    """State shared by the ordered stages of a single IPA scan."""
+
+    def __init__(self, summary: ScanSummary, rules: dict, use_gitleaks: bool) -> None:
+        self.summary = summary
+        self.rules = rules
+        self.use_gitleaks = use_gitleaks
+        self.seen_keys: Set[Tuple[str, str, str]] = set()
+
+    def extract(self, ipa_path: Path, unpack_dir: Path) -> None:
+        with zipfile.ZipFile(ipa_path, "r") as zf:
+            entries = zf.infolist()
+            # Reject oversized archives before writing any extracted files.
+            if len(entries) > _MAX_ARCHIVE_ENTRIES or sum(entry.file_size for entry in entries) > _MAX_ARCHIVE_BYTES:
+                raise ValueError("IPA melebihi batas 100.000 entri atau 4 GiB setelah ekstraksi.")
+            zf.extractall(unpack_dir, entries)
+
+        app_dirs = [path for path in (unpack_dir / "Payload").glob("*.app") if path.is_dir()]
+        if not app_dirs:
+            raise ValueError("Struktur Payload/*.app tidak ditemukan.")
+        if len(app_dirs) > 1:
+            raise ValueError("Target scan ambigu: ditemukan lebih dari satu bundle Payload/*.app.")
+        self.app_dir = app_dirs[0]
+        self.assets_stage_dir = unpack_dir / "extracted_assets"
+        self.inspect_frameworks()
+
+    def inspect_frameworks(self) -> None:
+        self.app_framework_bin = self.app_dir / "Frameworks" / "App.framework" / "App"
+        flutter_framework_bin = self.app_dir / "Frameworks" / "Flutter.framework" / "Flutter"
+        has_app_framework = self.app_framework_bin.is_file()
+        has_flutter_framework = flutter_framework_bin.is_file()
+        self.summary.is_flutter = has_app_framework or has_flutter_framework
+        self.summary.metadata["has_App_framework"] = has_app_framework
+        self.summary.metadata["has_Flutter_framework"] = has_flutter_framework
+
+        fw_dir = self.app_dir / "Frameworks"
+        self.embedded_fw_dirs = (
+            sorted(
+                p
+                for p in fw_dir.iterdir()
+                if p.is_dir() and p.suffix == ".framework" and p.name not in ("App.framework", "Flutter.framework")
+            )
+            if fw_dir.exists()
+            else []
+        )
+        embedded_frameworks = [p.name for p in self.embedded_fw_dirs]
+        if embedded_frameworks:
+            self.summary.metadata["embedded_frameworks"] = embedded_frameworks
+
+    def read_info(self) -> dict:
+        info = _read_info_plist(self.app_dir / "Info.plist")
+        bundle_id = info.get("CFBundleIdentifier")
+        if not isinstance(bundle_id, str) or not bundle_id.strip():
+            raise ValueError("CFBundleIdentifier tidak valid di Info.plist.")
+        self.exec_name = info.get("CFBundleExecutable")
+        if not isinstance(self.exec_name, str) or not self.exec_name or Path(self.exec_name).name != self.exec_name:
+            raise ValueError("CFBundleExecutable harus berisi nama file di bundle aplikasi.")
+        self.main_exec_bin = self.app_dir / self.exec_name
+        if not self.main_exec_bin.is_file():
+            raise ValueError("File yang ditunjuk CFBundleExecutable tidak ditemukan dalam bundle aplikasi.")
+        return info
+
+    def audit_native(self) -> None:
+        info = self.read_info()
+        self.summary.tools_used.append("plistlib (built-in)")
+        _analyze_info_plist(info, self.summary)
+        self.main_macho = audit_macho_binary(
+            self.main_exec_bin,
+            self.exec_name,
+            is_main_executable=True,
+            summary=self.summary,
+            seen_keys=self.seen_keys,
+        )
+        if self.main_macho is None:
+            _check_macho_otool_fallback(self.main_exec_bin, self.exec_name, self.summary)
+        else:
+            self.summary.metadata["main_macho_parser"] = self.main_macho.engine
+        self.audit_frameworks()
+        _check_entitlements(self.app_dir, self.main_macho, self.summary)
+
+    def audit_frameworks(self) -> None:
+        for fw_sub in self.embedded_fw_dirs:
+            fw_bin = fw_sub / fw_sub.stem
+            if fw_bin.exists() and fw_bin.is_file():
+                is_vendor_sdk = fw_sub.stem.lower().startswith(_VENDOR_SDK_PREFIXES)
+                audit_macho_binary(
+                    fw_bin,
+                    f"Frameworks/{fw_sub.name}/{fw_sub.stem}",
+                    is_main_executable=False,
+                    summary=self.summary,
+                    seen_keys=self.seen_keys,
+                    include_low_signal=not is_vendor_sdk,
+                )
+
+    def scan_asset(self, fpath: Path) -> None:
+        rel = str(fpath.relative_to(self.app_dir))
+        base_lower = fpath.name.lower()
+        is_text = fpath.suffix.lower() in _TEXT_ASSET_EXTENSIONS or ".env" in base_lower
+        if self.use_gitleaks and not is_text:
+            # gitleaks memindai SEMUA file bundle (seperti scan APK), bukan hanya ekstensi teks:
+            # secret di .xml/.pem/tanpa ekstensi tak boleh lolos dengan status "ran: true"
+            staged_file = self.assets_stage_dir / rel
+            staged_file.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(fpath, staged_file)
+        if is_text:
+            self.scan_text_asset(fpath, rel)
+        if base_lower.startswith(".env") or base_lower.endswith(".env"):
+            self.record_env(fpath, rel)
+
+    def scan_text_asset(self, fpath: Path, rel: str) -> None:
+        raw = fpath.read_bytes()
+        if fpath.suffix.lower() == ".plist" and raw.startswith(b"bplist"):
+            text = _plist_bytes_to_text(raw)
+        else:
+            text = raw.decode("utf-8", errors="ignore")
+
+        if text:
+            if self.use_gitleaks:
+                staged_file = self.assets_stage_dir / rel
+                staged_file.parent.mkdir(parents=True, exist_ok=True)
+                staged_file.write_text(text, encoding="utf-8", errors="ignore")
+
+            scan_text_with_rules(text, rel, self.rules, self.summary.findings, self.seen_keys)
+            scan_firebase_endpoints(text, rel, self.summary.findings, self.seen_keys)
+
+    def record_env(self, fpath: Path, rel: str) -> None:
+        env_key = ("FLUTTER-ENV-FILE", rel, rel)
+        if env_key not in self.seen_keys:
+            self.seen_keys.add(env_key)
+            self.summary.findings.append(
+                Finding(
+                    rule_id="FLUTTER-ENV-FILE",
+                    title=f"Berkas Environment Terkemas di IPA ({rel})",
+                    severity="MEDIUM",
+                    masvs="MASVS-STORAGE",
+                    location=rel,
+                    description="File .env yang ikut dibundel dalam IPA dapat diekstrak dari aplikasi.",
+                    evidence=rel,
+                    recommendation="Jangan simpan kredensial privat di bundle aplikasi.",
+                    code_snippet=redact_env_preview(fpath.read_bytes()),
+                )
+            )
+
+    def scan_assets(self) -> None:
+        for fpath in self.app_dir.rglob("*"):
+            if fpath.is_file():
+                self.scan_asset(fpath)
+
+    def read_dart(self) -> Tuple[Optional[bytes], Optional[MachOInfo]]:
+        app_bytes = None
+        app_macho = None
+        if self.summary.metadata["has_App_framework"]:
+            app_bytes = self.app_framework_bin.read_bytes()
+            app_macho = analyze_macho_binary(self.app_framework_bin, raw_bytes=app_bytes)
+            self.summary.metadata["dart_macho_parsed"] = app_macho is not None
+            if app_macho and app_macho.crypt_id:
+                self.summary.metadata["dart_encrypted"] = True
+                self.summary.metadata.setdefault("encrypted_binaries", []).append("Frameworks/App.framework/App")
+                app_bytes = None
+        return app_bytes, app_macho
+
+    def scan_dart(self) -> List[str]:
+        app_bytes, app_macho = self.read_dart()
+        if app_bytes is None:
+            return []
+        self.summary.tools_used.append("macho-dart-string-scanner (built-in)")
+        ascii_lines = _binary_strings(app_bytes, app_macho)
+        del app_bytes
+        self.summary.metadata["dart_strings_read"] = bool(ascii_lines)
+        joined_ios_strings = "\n".join(ascii_lines)
+        from facts import _facts_from_text
+        self.summary.metadata["dart_facts"] = _facts_from_text(joined_ios_strings)
+        self.scan_binary_text(joined_ios_strings, "Frameworks/App.framework/App")
+        detect_pii_logging_signals(
+            ascii_lines,
+            "Frameworks/App.framework/App",
+            self.summary.findings,
+            self.seen_keys,
+        )
+        return ascii_lines
+
+    def scan_native_strings(self) -> List[str]:
+        if self.summary.metadata.get("macho_encrypted"):
+            return []
+        exec_ascii = _binary_strings(self.main_exec_bin.read_bytes(), self.main_macho)
+        joined_exec_strings = "\n".join(exec_ascii)
+        self.scan_binary_text(joined_exec_strings, self.exec_name)
+        return exec_ascii
+
+    def scan_binary_text(self, text: str, location: str) -> None:
+        scan_text_with_rules(text, location, self.rules, self.summary.findings, self.seen_keys, is_binary_strings=True)
+        scan_firebase_endpoints(text, location, self.summary.findings, self.seen_keys, is_binary_strings=True)
+
+    def record_signals(self, combined_ascii: List[str]) -> None:
+        signal_re = re.compile(r"|".join(self.rules.get("flutter_signal_patterns", [])), re.I)
+        for line in combined_ascii:
+            if signal_re.search(line):
+                trimmed = line.strip()[:_MAX_SIGNAL_LENGTH]
+                if trimmed not in self.summary.flutter_signals:
+                    self.summary.flutter_signals.append(trimmed)
+                    if len(self.summary.flutter_signals) >= _MAX_FLUTTER_SIGNALS:
+                        break
+
+    def scan_secrets(self) -> None:
+        gl_ok, gl_findings, reason = run_gitleaks(self.assets_stage_dir)
+        if gl_ok:
+            self.summary.tools_used.append("gitleaks")
+            self.summary.findings.extend(gl_findings)
+        else:
+            self.summary.tools_missing.append("gitleaks")
+            self.summary.metadata["gitleaks_reason"] = reason
+
+
 def scan_ipa(
     ipa_path: Path,
     work_dir: Optional[Path] = None,
@@ -349,232 +583,22 @@ def scan_ipa(
     prog = progress or StepProgress()
     rules = load_patterns()
     summary = ScanSummary(platform="ios", target_path=str(ipa_path))
-    seen_keys: Set[Tuple[str, str, str]] = set()
-
+    scan = _IPAScan(summary, rules, use_gitleaks)
     with tempfile.TemporaryDirectory(prefix="flutter_scan_ipa_") as tmp:
         unpack_dir = Path(work_dir) if work_dir else Path(tmp)
         unpack_dir.mkdir(parents=True, exist_ok=True)
-
         with prog.step("Ekstraksi IPA"):
-            with zipfile.ZipFile(ipa_path, "r") as zf:
-                entries = zf.infolist()
-                # Reject oversized archives before writing any extracted files.
-                if len(entries) > 100_000 or sum(entry.file_size for entry in entries) > 4 * 1024**3:
-                    raise ValueError("IPA melebihi batas 100.000 entri atau 4 GiB setelah ekstraksi.")
-                zf.extractall(unpack_dir, entries)
-
-            app_dirs = [path for path in (unpack_dir / "Payload").glob("*.app") if path.is_dir()]
-            if not app_dirs:
-                raise ValueError("Struktur Payload/*.app tidak ditemukan.")
-
-            app_dir = app_dirs[0]
-            app_framework_bin = app_dir / "Frameworks" / "App.framework" / "App"
-            flutter_framework_bin = app_dir / "Frameworks" / "Flutter.framework" / "Flutter"
-            has_app_framework = app_framework_bin.is_file()
-            has_flutter_framework = flutter_framework_bin.is_file()
-            summary.is_flutter = has_app_framework or has_flutter_framework
-            summary.metadata["has_App_framework"] = has_app_framework
-            summary.metadata["has_Flutter_framework"] = has_flutter_framework
-
-            fw_dir = app_dir / "Frameworks"
-            embedded_fw_dirs = (
-                sorted(
-                    p
-                    for p in fw_dir.iterdir()
-                    if p.is_dir() and p.suffix == ".framework" and p.name not in ("App.framework", "Flutter.framework")
-                )
-                if fw_dir.exists()
-                else []
-            )
-            embedded_frameworks = [p.name for p in embedded_fw_dirs]
-            if embedded_frameworks:
-                summary.metadata["embedded_frameworks"] = embedded_frameworks
+            scan.extract(ipa_path, unpack_dir)
         with prog.step("Info.plist, Mach-O, dan entitlements"):
-            info = _read_info_plist(app_dir / "Info.plist")
-            bundle_id = info.get("CFBundleIdentifier")
-            if not isinstance(bundle_id, str) or not bundle_id.strip():
-                raise ValueError("CFBundleIdentifier tidak valid di Info.plist.")
-            exec_name = info.get("CFBundleExecutable")
-            if not isinstance(exec_name, str) or not exec_name or Path(exec_name).name != exec_name:
-                raise ValueError("CFBundleExecutable harus berisi nama file di bundle aplikasi.")
-            main_exec_bin = app_dir / exec_name
-            if not main_exec_bin.is_file():
-                raise ValueError("File yang ditunjuk CFBundleExecutable tidak ditemukan dalam bundle aplikasi.")
-
-            summary.tools_used.append("plistlib (built-in)")
-            _analyze_info_plist(info, summary)
-            main_macho = audit_macho_binary(
-                main_exec_bin,
-                exec_name,
-                is_main_executable=True,
-                summary=summary,
-                seen_keys=seen_keys,
-            )
-            if main_macho is None:
-                _check_macho_otool_fallback(main_exec_bin, exec_name, summary)
-            else:
-                summary.metadata["main_macho_parser"] = main_macho.engine
-
-            for fw_sub in embedded_fw_dirs:
-                fw_bin = fw_sub / fw_sub.stem
-                if fw_bin.exists() and fw_bin.is_file():
-                    is_vendor_sdk = fw_sub.stem.lower().startswith(_VENDOR_SDK_PREFIXES)
-                    audit_macho_binary(
-                        fw_bin,
-                        f"Frameworks/{fw_sub.name}/{fw_sub.stem}",
-                        is_main_executable=False,
-                        summary=summary,
-                        seen_keys=seen_keys,
-                        include_low_signal=not is_vendor_sdk,
-                    )
-
-            _check_entitlements(app_dir, main_macho, summary)
-
-        text_exts = {".json", ".env", ".yaml", ".yml", ".plist", ".txt", ".js", ".config", ".properties"}
-        assets_stage_dir = unpack_dir / "extracted_assets"
-
+            scan.audit_native()
         with prog.step("Analisis aset dan string Dart"):
-            for fpath in app_dir.rglob("*"):
-                if not fpath.is_file():
-                    continue
-                rel = str(fpath.relative_to(app_dir))
-                base_lower = fpath.name.lower()
-                is_text = fpath.suffix.lower() in text_exts or ".env" in base_lower
-                if use_gitleaks and not is_text:
-                    # gitleaks memindai SEMUA file bundle (seperti scan APK), bukan hanya ekstensi teks:
-                    # secret di .xml/.pem/tanpa ekstensi tak boleh lolos dengan status "ran: true"
-                    staged_file = assets_stage_dir / rel
-                    staged_file.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(fpath, staged_file)
-                if is_text:
-                    raw = fpath.read_bytes()
-                    if fpath.suffix.lower() == ".plist" and raw.startswith(b"bplist"):
-                        text = _plist_bytes_to_text(raw)
-                    else:
-                        text = raw.decode("utf-8", errors="ignore")
-
-                    if text:
-                        if use_gitleaks:
-                            staged_file = assets_stage_dir / rel
-                            staged_file.parent.mkdir(parents=True, exist_ok=True)
-                            staged_file.write_text(text, encoding="utf-8", errors="ignore")
-
-                        scan_text_with_rules(text, rel, rules, summary.findings, seen_keys)
-                        scan_firebase_endpoints(text, rel, summary.findings, seen_keys)
-
-                if base_lower.startswith(".env") or base_lower.endswith(".env"):
-                    env_key = ("FLUTTER-ENV-FILE", rel, rel)
-                    if env_key not in seen_keys:
-                        seen_keys.add(env_key)
-                        summary.findings.append(
-                            Finding(
-                                rule_id="FLUTTER-ENV-FILE",
-                                title=f"Berkas Environment Terkemas di IPA ({rel})",
-                                severity="MEDIUM",
-                                masvs="MASVS-STORAGE",
-                                location=rel,
-                                description="File .env yang ikut dibundel dalam IPA dapat diekstrak dari aplikasi.",
-                                evidence=rel,
-                                recommendation="Jangan simpan kredensial privat di bundle aplikasi.",
-                                code_snippet=redact_env_preview(fpath.read_bytes()),
-                            )
-                        )
-
-            signal_re = re.compile(r"|".join(rules.get("flutter_signal_patterns", [])), re.I)
-            combined_ascii: List[str] = []
-
-            # Scan App.framework binary (Mach-O sections + ASCII Dart strings)
-            app_bytes = None
-            app_macho = None
-            if has_app_framework:
-                app_bytes = app_framework_bin.read_bytes()
-                app_macho = analyze_macho_binary(app_framework_bin, raw_bytes=app_bytes)
-                if app_macho and app_macho.crypt_id:
-                    summary.metadata["dart_encrypted"] = True
-                    summary.metadata.setdefault("encrypted_binaries", []).append("Frameworks/App.framework/App")
-                    app_bytes = None
-            if app_bytes is not None:
-                summary.tools_used.append("macho-dart-string-scanner (built-in)")
-                ascii_lines = extract_ascii_strings(app_bytes, min_len=7)
-                del app_bytes
-                if app_macho and app_macho.cstrings:
-                    seen_str = set(ascii_lines)
-                    for cs in app_macho.cstrings:
-                        if len(cs) >= 7 and cs not in seen_str:
-                            ascii_lines.append(cs)
-                            seen_str.add(cs)
-                summary.metadata["dart_strings_read"] = bool(ascii_lines)
-                combined_ascii.extend(ascii_lines)
-                joined_ios_strings = "\n".join(ascii_lines)
-                from facts import _facts_from_text
-                summary.metadata["dart_facts"] = _facts_from_text(joined_ios_strings)
-                scan_text_with_rules(
-                    joined_ios_strings,
-                    "Frameworks/App.framework/App",
-                    rules,
-                    summary.findings,
-                    seen_keys,
-                    is_binary_strings=True,
-                )
-                scan_firebase_endpoints(
-                    joined_ios_strings,
-                    "Frameworks/App.framework/App",
-                    summary.findings,
-                    seen_keys,
-                    is_binary_strings=True,
-                )
-                detect_pii_logging_signals(
-                    ascii_lines,
-                    "Frameworks/App.framework/App",
-                    summary.findings,
-                    seen_keys,
-                )
-
-            # Also inspect main executable Mach-O strings (native iOS plugins / delegates)
-            if not summary.metadata.get("macho_encrypted"):
-                exec_ascii = extract_ascii_strings(main_exec_bin.read_bytes(), min_len=7)
-                if main_macho and main_macho.cstrings:
-                    seen_ex = set(exec_ascii)
-                    for cs in main_macho.cstrings:
-                        if len(cs) >= 7 and cs not in seen_ex:
-                            exec_ascii.append(cs)
-                            seen_ex.add(cs)
-                combined_ascii.extend(exec_ascii)
-                joined_exec_strings = "\n".join(exec_ascii)
-                scan_text_with_rules(
-                    joined_exec_strings,
-                    exec_name,
-                    rules,
-                    summary.findings,
-                    seen_keys,
-                    is_binary_strings=True,
-                )
-                scan_firebase_endpoints(
-                    joined_exec_strings,
-                    exec_name,
-                    summary.findings,
-                    seen_keys,
-                    is_binary_strings=True,
-                )
-
-            for line in combined_ascii:
-                if signal_re.search(line):
-                    trimmed = line.strip()[:120]
-                    if trimmed not in summary.flutter_signals:
-                        summary.flutter_signals.append(trimmed)
-                        if len(summary.flutter_signals) >= 40:
-                            break
-
-        if use_gitleaks and assets_stage_dir.exists():
+            scan.scan_assets()
+            strings = scan.scan_dart()
+            strings.extend(scan.scan_native_strings())
+            scan.record_signals(strings)
+        if use_gitleaks and scan.assets_stage_dir.exists():
             with prog.step("Gitleaks pada aset IPA"):
-                gl_ok, gl_findings, reason = run_gitleaks(assets_stage_dir)
-                if gl_ok:
-                    summary.tools_used.append("gitleaks")
-                    summary.findings.extend(gl_findings)
-                else:
-                    summary.tools_missing.append("gitleaks")
-                    summary.metadata["gitleaks_reason"] = reason
-
+                scan.scan_secrets()
     summary.tools_missing = sorted(set(summary.tools_missing))
     summary.tools_used = sorted(set(summary.tools_used))
     return summary

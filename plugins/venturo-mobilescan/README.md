@@ -130,6 +130,12 @@ Langsung dari terminal, tanpa Claude:
 "$MOBILESCAN_PY" scripts/cli.py --source ./monorepo/mobile --no-gitleaks   # cepat: tanpa scan secret gitleaks
 ```
 
+Untuk IPA, exit `2` berarti input tidak valid atau scan gagal (misalnya memori atau disk habis).
+Dengan `--fail-under N`, exit `1` jika skor di bawah N, termasuk saat cakupan terbatas.
+Jika skor memenuhi ambang tetapi cakupan kode Flutter iOS terbatas, exit `3`.
+Laporan tetap tersedia untuk exit `1` dan `3`. Tanpa ambang, scan yang selesai menghasilkan
+exit `0` meskipun cakupan terbatas. Periksa `scan_meta.code_limited` dan alasan di laporan.
+
 Monorepo (app Flutter di subfolder, mis. `mobile/` di samping `server/` dan `web/`): tunjuk folder app-nya.
 Secret dan file kredensial di luar folder itu tetap dilaporkan, tapi di bagian terpisah "Di luar app"
 (JSON: `outside_app`), tidak ikut dihitung sebagai temuan app.

@@ -18,6 +18,7 @@ from findings import SEV_PENALTY, Findings, compute_score  # noqa: E402
 from ios._tools import StepProgress  # noqa: E402
 from ios.common import ATS_SCOPED_KEYS, Finding, ScanSummary, ats_global_loads_ignored, load_patterns, redact_secret  # noqa: E402
 from ios.ios_scanner import scan_ipa  # noqa: E402
+from ios.report_coverage import report_coverage  # noqa: E402
 
 
 # Keyakinan: fakta pasti dari Info.plist/entitlements/berkas terkemas = confirmed; selain itu
@@ -280,30 +281,6 @@ def _controls(meta: dict) -> list[dict]:
     ]
 
 
-def _scan_coverage(summary: ScanSummary, *, use_gitleaks: bool) -> dict:
-    meta = summary.metadata
-    dart_read = bool(meta.get("dart_strings_read"))
-    dart_reason = "String Dart tidak terbaca dari App.framework/App."
-    if not meta.get("has_App_framework"):
-        dart_reason = "Biner App.framework/App tidak ditemukan."
-    parser = meta.get("main_macho_parser")
-    macho_reason = None if parser else "Parser tidak dapat membaca Mach-O utama."
-    if meta.get("dart_encrypted"):
-        dart_read = False
-        dart_reason = "Biner App.framework/App terenkripsi (FairPlay)."
-    if meta.get("macho_encrypted"):
-        macho_reason = "Biner Mach-O utama terenkripsi (FairPlay)."
-    entitlements_read = bool(meta.get("entitlements_read"))
-    return {
-        "dart": {"ran": dart_read, "reason": None if dart_read else dart_reason},
-        "macho": {"ran": macho_reason is None, "source": parser, "reason": macho_reason},
-        "entitlements": {"ran": entitlements_read, "source": meta.get("entitlements_source"),
-                         "reason": None if entitlements_read else "Entitlements dari signature tidak terbaca."},
-        "gitleaks": _gitleaks_status(summary, use_gitleaks=use_gitleaks),
-        **({"encrypted_binaries": meta["encrypted_binaries"]} if meta.get("encrypted_binaries") else {}),
-    }
-
-
 NON_BACKEND_DOMAINS = ("llvm.org", "tensorflow.org", "apple.com", "goo.gl")   # muncul di string bawaan toolchain
 
 
@@ -351,7 +328,7 @@ def _report(summary: ScanSummary, *, use_gitleaks: bool = True) -> dict:
         "findings": F.items,
         "must_check": [{"id": f["id"], "title": f["title"], "steps": f["must_check"],
                         "cvss_if_open": f["cvss"]["score"]} for f in F.items if f.get("must_check")],
-        "scan_meta": _scan_coverage(summary, use_gitleaks=use_gitleaks),
+        "scan_meta": report_coverage(summary, gitleaks=_gitleaks_status(summary, use_gitleaks=use_gitleaks)),
     }
 
 
