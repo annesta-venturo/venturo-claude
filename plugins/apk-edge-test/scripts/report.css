@@ -135,6 +135,7 @@ table.tc th:nth-child(2) { width: 24%; }
 table.tc th:nth-child(5) { width: 104px; }
 table.tc tr { break-inside: avoid; scroll-margin-top: 16px; }
 table.tc thead { display: table-header-group; }
+.tshot { display: block; width: 72px; height: auto; margin-top: 8px; border-radius: 6px; border: 2px solid var(--ink); }
 .tid { font-weight: 700; white-space: nowrap; font-stretch: 100%; }
 .ttl strong { font-weight: 600; display: block; }
 .scr { display: block; color: var(--ink-3); font-size: 12px; margin-top: 2px; }

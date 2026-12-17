@@ -301,7 +301,7 @@ def cli(argv):
         except OSError as err:
             raise Gagal(f"QR tersimpan di {path} tapi tidak bisa dibuka otomatis ({err}); buka file itu manual") from None
     print(f"OK QR uji: {path}\nMinta user mengarahkan kamera belakang HP ke QR di layar laptop (jarak ±20-30 cm, "
-          "kecerahan layar penuh), lalu `device.py layar` untuk melihat hasil scan.")
+          "kecerahan layar penuh), lalu `layar` untuk melihat hasil scan.")
 
 
 if __name__ == "__main__":

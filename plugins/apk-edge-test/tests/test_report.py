@@ -2,11 +2,12 @@
 import base64
 import io
 import json
+import os
 import struct
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -16,8 +17,53 @@ import common  # noqa: E402
 import record  # noqa: E402
 import report  # noqa: E402
 
+BUAT_THUMBNAIL = report.buat_thumbnail
+
+
+def setUpModule():  # tes laporan tidak memanggil sips/PowerShell sungguhan (lambat, beda per OS)
+    patcher = mock.patch.object(report, "buat_thumbnail")
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
+
 
 class Report(unittest.TestCase):
+    def test_thumbnail_dipakai_bila_ada(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shots = Path(tmp) / "shots"
+            (shots / report.THUMB_DIR).mkdir(parents=True)
+            utuh, kecil = common.PNG_MAGIC + b"utuh" * 50, common.PNG_MAGIC + b"kecil"
+            (shots / "case-tc-01.png").write_bytes(utuh)
+            self.assertEqual(report.shot_case(shots / "case-tc-01.png", shots), "")  # tanpa thumbnail: bukan PNG utuh
+            (shots / report.THUMB_DIR / "case-tc-01.png").write_bytes(kecil)
+            self.assertIn(base64.b64encode(kecil).decode(), report.shot_case(shots / "case-tc-01.png", shots))
+            os.utime(shots / "case-tc-01.png", (2e9, 2e9))  # screenshot ditimpa setelah thumbnail dibuat
+            self.assertEqual(report.shot_case(shots / "case-tc-01.png", shots), "")
+            (shots / report.THUMB_DIR / "luar.png").write_bytes(kecil)
+            self.assertEqual(report.shot_case(Path(tmp) / "luar.png", shots), "")  # bukan screenshot sesi
+
+    def test_laporan_tidak_menghidupkan_sesi_lama(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "session.json").write_text(json.dumps({"package": "a.b", "mulai": "2026-12-17T09:00:00+07:00"}))
+            (Path(tmp) / "log.txt").write_text("09:00:00 tap\n")
+            os.utime(Path(tmp) / "log.txt", (1e9, 1e9))
+            sesi = common.Sesi(tmp)
+            with redirect_stdout(io.StringIO()):
+                report.log_tanpa_aktivitas(sesi, "laporan PDF dibuat")
+            self.assertEqual(common.aktivitas_sesi(tmp), 1e9)  # sesi.log biasa menggeser ke sekarang
+            self.assertIn("laporan PDF dibuat", (Path(tmp) / "log.txt").read_text())
+
+    def test_thumbnail_tanpa_tool_dilewati(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            png = Path(tmp) / "a.png"
+            png.write_bytes(common.PNG_MAGIC)
+            with mock.patch.object(report.shutil, "which", return_value=None), \
+                    mock.patch.object(report.subprocess, "run") as run:
+                BUAT_THUMBNAIL([png], Path(tmp) / "thumb")
+            run.assert_not_called()
+            with mock.patch.object(report.shutil, "which", side_effect=lambda t: t if t == "sips" else None), \
+                    mock.patch.object(report.subprocess, "run", side_effect=OSError("rusak")):
+                BUAT_THUMBNAIL([png], Path(tmp) / "thumb")  # gagal: laporan tetap jadi
+
     def test_report_masks_password(self):
         with tempfile.TemporaryDirectory() as tmp:
             akun = Path(tmp) / "akun.json"
@@ -35,6 +81,69 @@ class Report(unittest.TestCase):
         self.assertIn("Nama 300 karakter", html)
         self.assertIn("T-01", html)
         self.assertNotIn("Rahasia123", html)
+
+    def test_screenshot_case_pass_ikut_laporan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sesi_dir = Path(tmp) / "sesi"
+            (sesi_dir / "shots").mkdir(parents=True)
+            (sesi_dir / "session.json").write_text(json.dumps({"app": "NJS", "package": "a.b", "apk": "njs.apk",
+                                                                "mulai": "2026-12-10T09:00:00+07:00"}))
+            sesi = common.Sesi(sesi_dir)
+            png = sesi_dir / "shots" / "case-tc-01.png"
+            png.write_bytes(common.PNG_MAGIC + b"\x00" * 20)
+            sesi.device = mock.Mock()
+            sesi.device.return_value.screenshot.side_effect = lambda p: Path(p).write_bytes(common.PNG_MAGIC + b"x")
+            sesi.save_progress({"edge-input": {"mulai": 1}})
+            a = mock.Mock(kategori="edge-input", hasil="pass", judul="Login kosong", layar="Login", langkah=["Tap Login"],
+                          expected="Pesan wajib isi", actual="Pesan tampil", catatan=None, temuan=None, ulang=None, shot=None, tanpa_shot=False)
+            with redirect_stdout(io.StringIO()):
+                record.cmd_case(sesi, a)
+            self.assertTrue(sesi.read_jsonl("cases.jsonl")[0]["screenshot"].endswith("case-tc-01.png"))
+            (sesi_dir / "shots" / report.THUMB_DIR).mkdir()
+            (sesi_dir / "shots" / report.THUMB_DIR / "case-tc-01.png").write_bytes(common.PNG_MAGIC + b"t")  # buat_thumbnail
+            html = report.render(sesi)
+        self.assertIn('class="tshot"', html)  # case pass punya bukti screenshot
+        self.assertIn("data:image/png;base64,", html)
+
+    def test_screenshot_case_gagal_tidak_membatalkan_case(self):
+        sesi = mock.Mock()
+        sesi.shot_path.return_value = Path("x.png")
+        sesi.device.return_value.screenshot.side_effect = common.Gagal("FLAG_SECURE")
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(record.bukti_case(sesi, None, "TC-01"), "")
+        sesi.device.return_value.screenshot.side_effect = common.Terputus("HP TERPUTUS")
+        with self.assertRaises(common.Terputus):
+            record.bukti_case(sesi, None, "TC-01")
+
+    def test_case_tanpa_shot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "session.json").write_text(json.dumps({"package": "a.b"}))
+            sesi = common.Sesi(tmp)
+            sesi.device = mock.Mock()
+            sesi.save_progress({"edge-keamanan": {"mulai": 1}})
+            a = record.build_parser().parse_args(["case", "edge-keamanan", "pass", "Toggle tampilkan password",
+                                                  "--langkah", "Tap ikon mata", "--expected", "x", "--actual", "y",
+                                                  "--tanpa-shot"])
+            with redirect_stdout(io.StringIO()):
+                record.cmd_case(sesi, a)
+            sesi.device.return_value.screenshot.assert_not_called()  # password tampil tidak masuk laporan
+            self.assertEqual(sesi.read_jsonl("cases.jsonl")[0]["screenshot"], "")
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+            record.build_parser().parse_args(["case", "edge-input", "pass", "x", "--langkah", "a", "--expected", "b",
+                                              "--actual", "c", "--shot", "s.png", "--tanpa-shot"])
+
+    def test_case_tetap_tersimpan_saat_terputus(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "session.json").write_text(json.dumps({"package": "a.b"}))
+            sesi = common.Sesi(tmp)
+            sesi.save_progress({"edge-input": {"mulai": 1}})
+            sesi.device = mock.Mock()
+            sesi.device.return_value.screenshot.side_effect = common.Terputus("HP TERPUTUS")
+            a = mock.Mock(kategori="edge-input", hasil="pass", judul="X", layar="", langkah=["a"], expected="e",
+                          actual="b", catatan=None, temuan=None, ulang=None, shot=None, tanpa_shot=False)
+            with redirect_stdout(io.StringIO()), self.assertRaises(common.Terputus):
+                record.cmd_case(sesi, a)
+            self.assertEqual(sesi.read_jsonl("cases.jsonl")[0]["screenshot"], "")  # tidak perlu dicatat ulang
 
     def test_logcat_terlipat_di_html_terbuka_di_pdf(self):
         blok = report.logcat_html("E/x: <FATAL>\nE/y: Process: a.b")

@@ -12,6 +12,7 @@ import common  # noqa: E402
 import record  # noqa: E402
 import regresi  # noqa: E402
 import report  # noqa: E402
+import security_audit as sa  # noqa: E402
 
 
 def temuan(kode, kategori, layar, judul):
@@ -40,6 +41,17 @@ class Regresi(unittest.TestCase):
             pertama = buat_sesi(root, "pertama", "baru.app", "2026-12-11T10:00:00+07:00")
             self.assertIsNone(regresi.sesi_sebelumnya(pertama, root))
             self.assertIsNone(regresi.regresi(pertama, None))
+
+    def test_sesi_ios_tidak_dibanding_dengan_android(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            buat_sesi(root, "android", "a.b", "2026-12-10T10:00:00+07:00")
+            ios_ = buat_sesi(root, "ios", "a.b", "2026-12-11T10:00:00+07:00")
+            ios_.data["platform"] = common.PLATFORM_IOS
+            ios_.save()
+            self.assertIsNone(regresi.sesi_sebelumnya(ios_, root))  # bundle id sama, platform beda
+            android = buat_sesi(root, "android-2", "a.b", "2026-12-12T10:00:00+07:00")
+            self.assertEqual(regresi.sesi_sebelumnya(android, root).dir.name, "android")
 
     def test_bandingkan_status(self):
         lama = [temuan("T-01", "edge-input", "Login", "Field login menerima isian spasi saja tanpa validasi klien"),
@@ -73,6 +85,25 @@ class Regresi(unittest.TestCase):
         self.assertEqual(regresi.status_hilang(f, campur, {"edge-input"}), regresi.TIDAK_DIUJI)
         beda = temuan("T-09", "edge-input", "Login", "Login lambat sekali")
         self.assertEqual(regresi.skor(f, beda), 0.0)  # hanya "login" yang sama
+
+    def test_judul_sama_layar_beda_tidak_mengalahkan_layar_sama(self):
+        lama = [temuan("T-01", "edge-input", "Checkout", "Crash saat tombol bayar ditekan")]
+        baru = [temuan("T-01", "edge-input", "Profil", "Crash saat tombol bayar ditekan"),
+                temuan("T-02", "edge-input", "Checkout", "Crash saat tombol bayar ditekan cepat")]
+        self.assertEqual(regresi.pasangkan(lama, baru), {0: 1})
+
+    def test_komponen_library_bukan_komponen_app(self):
+        lama = [temuan("S-01", regresi.AUDIT, "", "1 komponen app bisa dibuka app lain tanpa izin")]
+        opened = [{"kind": "activity", "name": "com.google.firebase.auth.internal.GenericIdpActivity"}]
+        baru = [temuan("S-01", regresi.AUDIT, "", i["title"]) for i in sa.component_issues(opened)]
+        rows = regresi.bandingkan(lama, baru, [], {regresi.AUDIT})  # komponen app diperbaiki, Firebase ditambah
+        self.assertEqual([r["status"] for r in rows], [regresi.BARU, regresi.DIPERBAIKI])
+        app_lib = [{"kind": "activity", "name": "id.x.DeepLink"}, {"kind": "service", "name": "id.x.Sync"}] + opened
+        dua = [temuan(f"S-0{n}", regresi.AUDIT, "", i["title"]) for n, i in enumerate(sa.component_issues(app_lib), 1)]
+        rows = regresi.bandingkan(lama, dua, [], {regresi.AUDIT})  # jumlah komponen app berubah: tetap temuan sama
+        self.assertEqual([(r["baru"]["kode"], r["status"]) for r in rows], [("S-01", regresi.MASIH), ("S-02", regresi.BARU)])
+        rows = regresi.bandingkan(dua, dua[:1], [], {regresi.AUDIT})  # library (Firebase) dihapus dari app
+        self.assertEqual([(r["lama"]["kode"], r["status"]) for r in rows], [("S-01", regresi.MASIH), ("S-02", regresi.DIPERBAIKI)])
 
     def test_waktu_tanpa_zona_dan_session_aneh(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -112,23 +143,23 @@ class UjiUlang(unittest.TestCase):
     def test_setup_butuh_sesi_dengan_temuan(self):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(common.Gagal):
-                regresi.temuan_uji_ulang("a.b", "2026-12-15T10:00:00+07:00", Path(tmp) / "x", Path(tmp))
+                regresi.temuan_uji_ulang({"package": "a.b"}, "2026-12-15T10:00:00+07:00", Path(tmp) / "x", Path(tmp))
             buat_sesi(tmp, "bersih", "a.b", "2026-12-10T10:00:00+07:00")
             with self.assertRaises(common.Gagal):  # sesi sebelumnya tanpa temuan
-                regresi.temuan_uji_ulang("a.b", "2026-12-15T10:00:00+07:00", Path(tmp) / "x", Path(tmp))
+                regresi.temuan_uji_ulang({"package": "a.b"}, "2026-12-15T10:00:00+07:00", Path(tmp) / "x", Path(tmp))
             sesi_uji_ulang(tmp)
             batal = buat_sesi(tmp, "batal", "a.b", "2026-12-14T10:00:00+07:00")  # sesi lebih baru tanpa temuan
             batal.data["lingkungan"] = "production"
             batal.save()
-            prev, items = regresi.temuan_uji_ulang("a.b", "2026-12-15T10:00:00+07:00", Path(tmp) / "kini", Path(tmp))
+            prev, items = regresi.temuan_uji_ulang({"package": "a.b"}, "2026-12-15T10:00:00+07:00", Path(tmp) / "kini", Path(tmp))
             self.assertEqual((prev.dir.name, len(items)), ("penuh", 3))
             batal.append_jsonl("findings.jsonl", temuan("T-01", "edge-input", "Login", "Prod"))
-            prev, _ = regresi.temuan_uji_ulang("a.b", "2026-12-15T10:00:00+07:00", Path(tmp) / "kini", Path(tmp))
+            prev, _ = regresi.temuan_uji_ulang({"package": "a.b"}, "2026-12-15T10:00:00+07:00", Path(tmp) / "kini", Path(tmp))
             self.assertEqual(prev.dir.name, "batal")  # terbaru yang punya temuan
             lama = common.Sesi(Path(tmp) / "penuh")
             lama.data["lingkungan"] = "staging"
             lama.save()
-            prev, _ = regresi.temuan_uji_ulang("a.b", "2026-12-15T10:00:00+07:00", Path(tmp) / "kini", Path(tmp),
+            prev, _ = regresi.temuan_uji_ulang({"package": "a.b"}, "2026-12-15T10:00:00+07:00", Path(tmp) / "kini", Path(tmp),
                                                lingkungan="staging")
             self.assertEqual(prev.dir.name, "penuh")  # lingkungan sama didahulukan
             teks = regresi.catatan_uji_ulang(prev, items)

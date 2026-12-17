@@ -19,7 +19,10 @@ import zlib
 from html import escape
 from pathlib import Path
 
-from common import PNG_MAGIC, Gagal, Sesi, aapt_path, main, mask_password, now_wib, run
+from common import (PLATFORM_ANDROID, PNG_MAGIC, Gagal, aapt_path, jadi_platform, main, mask_password, now_wib, run,
+                    sesi_android)
+
+WADAH_APK = "APK"  # sebutan file yang diaudit di judul temuan (ios.py: "app iOS")
 
 # ---------- manifest ----------
 
@@ -28,6 +31,8 @@ RE_ATTR = re.compile(r"^\s*A: (?:android:)?(\w+)\([^)]*\)=(.*)$")
 RE_STR = re.compile(r'^"([^"]*)"')
 RE_HEX = re.compile(r"0x([0-9a-f]+)$")
 COMPONENTS = {"activity", "activity-alias", "service", "receiver", "provider"}
+# komponen exported bawaan library (redirect OAuth Firebase Auth, Play services): bukan kode app, jadi info
+LIB_KOMPONEN = ("com.google.firebase.", "com.google.android.gms.")
 IMPLICIT_EXPORT_SDK = 31  # sebelum Android 12, komponen ber-intent-filter otomatis exported
 HEX_BASE = 16
 APP_ATTRS = {"debuggable": "debuggable", "allowBackup": "allowBackup", "usesCleartextTraffic": "cleartext"}
@@ -134,13 +139,27 @@ def manifest_issues(m):
         out.append(issue("medium", "App mengizinkan koneksi HTTP tanpa enkripsi", "Manifest: android:usesCleartextTraffic=true.",
                          "Matikan cleartext traffic dan pakai HTTPS saja; bila perlu pengecualian, batasi per domain lewat networkSecurityConfig.",
                          ["Cek android:usesCleartextTraffic pada elemen application"]))
-    opened = open_components(m)
-    if opened:
-        names = "; ".join(f"{c['kind']} {c['name']}" for c in opened)
-        out.append(issue("medium", f"{len(opened)} komponen app bisa dibuka app lain tanpa izin",
-                         "Exported tanpa android:permission: " + names,
-                         'Set android:exported="false" bila tidak perlu dipanggil app lain, atau lindungi dengan permission dan validasi data intent.',
+    return out + component_issues(open_components(m))
+
+
+def component_issues(opened):
+    """Komponen exported tanpa permission: milik app = medium; bawaan library (LIB_KOMPONEN) = info. Uji ulang
+    mencocokkan keduanya sebagai temuan berbeda (regresi.skor: judul audit harus sama persis)."""
+    out = []
+    lib = [c for c in opened if c["name"].startswith(LIB_KOMPONEN)]
+    app = [c for c in opened if c not in lib]
+    if app:
+        out.append(issue("medium", f"{len(app)} komponen app bisa dibuka app lain tanpa izin",
+                         "Exported tanpa android:permission: " + "; ".join(f"{c['kind']} {c['name']}" for c in app),
+                         'Set android:exported="false" bila tidak perlu dipanggil app lain, atau lindungi dengan permission '
+                         "dan validasi data intent.",
                          ["Cek android:exported dan android:permission tiap activity/service/receiver/provider"]))
+    if lib:
+        out.append(issue("info", f"{len(lib)} komponen bawaan library bisa dibuka app lain tanpa izin "
+                                 "(Firebase/Google Play services)",
+                         "Exported tanpa android:permission: " + "; ".join(f"{c['kind']} {c['name']}" for c in lib),
+                         "Umumnya bawaan library (mis. redirect login Firebase Auth), bukan kode app. Cukup pastikan "
+                         "versi library terbaru.", ["aapt dump xmltree app.apk AndroidManifest.xml"]))
     return out
 
 
@@ -160,13 +179,17 @@ SECRET_PATTERNS = [
 HTTP_IGNORED = ("android.com", "w3.org", "adobe.com", "xmlpull.org", "apache.org", "microsoft.com", "purl.org",
                 "xml.org", "xmlsoap.org", "apple.com", "json-schema.org", "example.com", "unicode.org", "google.com",
                 "goo.gl", "g.co", "github.com", "openssl.org", "mozilla.org", "ietf.org", "whatwg.org", "semver.org",
-                "sourceforge.net", "caltech.edu", "attribution.com", "localhost")
+                "sourceforge.net", "caltech.edu", "attribution.com", "localhost",
+                # teks bawaan Dart SDK/Flutter engine (pesan error, lisensi), ada di semua app Flutter
+                "dartbug.com", "dart.dev", "dartlang.org", "flutter.dev", "flutter.io", "pub.dev", "wikipedia.org",
+                "creativecommons.org", "sil.org", "gnu.org", "fsf.org", "opensource.org")
 HTTP_LIB_DEFAULTS = {"http://10.0.2.2:8969"}  # Sentry Spotlight (sentry-android), ikut di semua app ber-Sentry
 RE_IPV4 = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")
 OCTET_MAX = 255
 SKIP_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".ttf", ".otf", ".mp3", ".ogg", ".wav", ".mp4"}
 BYTES_PER_MB = 1 << 20
-MAX_ENTRY = 64 * BYTES_PER_MB
+MAX_ENTRY = 64 * BYTES_PER_MB  # file lebih besar (mis. kernel_blob.bin) dipindai per potongan sebesar ini
+CHUNK_OVERLAP = 4096  # secret/URL yang terbelah di batas potongan tetap utuh di potongan berikutnya
 MAX_TOTAL_MB = 1024  # zip bomb: total isi yang dibaca dibatasi 1 GB
 MAX_TOTAL = MAX_TOTAL_MB * BYTES_PER_MB
 MAX_PER_KIND = 5
@@ -197,35 +220,58 @@ def http_server(m):
     return url if ok and url not in HTTP_LIB_DEFAULTS else None
 
 
-def find_secrets(name, data):
-    """Secret unik per jenis di satu file (maks MAX_PER_KIND); `raw` = nilai asli untuk dedup, tidak ditampilkan."""
+def find_secrets(name, data, terpotong=False):
+    """Secret unik per jenis di satu file (maks MAX_PER_KIND); `raw` = nilai asli untuk dedup, tidak ditampilkan.
+    terpotong = masih ada potongan berikutnya (potongan()): match yang menyentuh ujung data (bisa terbelah) atau
+    mulai di CHUNK_OVERLAP byte terakhir (mis. `http://host` tanpa `:port` yang terpotong) dilewati, karena dipindai
+    utuh di awal potongan berikutnya."""
     out = []
     for kind, sev, pat in SECRET_PATTERNS:
-        if kind == HTTP_KIND and (name.endswith(".proto") or name.startswith("META-INF/")):
-            continue  # lisensi/dokumentasi library, bukan kode app
-        seen = set()
-        for m in re.finditer(pat, data):
-            v = http_server(m) if kind == HTTP_KIND else m.group(0).decode("latin-1")
-            if v is None or v in seen:
-                continue
-            seen.add(v)
-            out.append({"kind": kind, "severity": sev, "file": name, "value": mask(v, kind), "raw": v})
-            if len(seen) >= MAX_PER_KIND:
-                break
+        if kind == HTTP_KIND and (name.endswith((".proto", ".h")) or name.startswith("META-INF/")
+                                  or "Flutter.framework/" in name):
+            continue  # lisensi/dokumentasi library dan engine Flutter iOS, bukan kode app
+        out += [{"kind": kind, "severity": sev, "file": name, "value": mask(v, kind), "raw": v}
+                for v in nilai_unik(kind, pat, data, terpotong)]
     return out
 
 
+def nilai_unik(kind, pat, data, terpotong):
+    """Nilai unik satu jenis secret (maks MAX_PER_KIND); match di ujung potongan yang belum terakhir dilewati."""
+    seen, ujung = [], len(data) - CHUNK_OVERLAP
+    for m in re.finditer(pat, data):
+        if terpotong and (m.end() == len(data) or m.start() >= ujung):
+            continue
+        v = http_server(m) if kind == HTTP_KIND else m.group(0).decode("latin-1")
+        if v is not None and v not in seen:
+            seen.append(v)
+        if len(seen) >= MAX_PER_KIND:
+            break
+    return seen
+
+
+def potongan(f):
+    """(isi, terpotong) per potongan MAX_ENTRY (+ CHUNK_OVERLAP byte potongan sebelumnya): file besar tetap dipindai
+    tanpa dimuat utuh ke memori. terpotong = masih ada potongan berikutnya (f.peek tidak memajukan posisi baca)."""
+    sisa = b""
+    while data := f.read(MAX_ENTRY):
+        yield sisa + data, bool(f.peek(1))
+        sisa = data[-CHUNK_OVERLAP:]
+
+
 def apk_entries(z):
-    """(nama, isi) entri APK yang perlu dicek; berhenti (None, None) bila total melebihi MAX_TOTAL."""
+    """(nama, isi, terpotong) entri APK yang perlu dicek, file besar per potongan (potongan()); berhenti
+    (None, None, False) bila total melebihi MAX_TOTAL. File besar (> MAX_ENTRY, mis. model ML/aset game) dipindai
+    terakhir: batas total tidak habis sebelum classes.dex dan libapp.so (tempat key biasanya) terbaca."""
     total = 0
-    for info in z.infolist():
-        if Path(info.filename).suffix.lower() in SKIP_EXT or info.file_size > MAX_ENTRY:
+    for info in sorted(z.infolist(), key=lambda i: i.file_size > MAX_ENTRY):
+        if Path(info.filename).suffix.lower() in SKIP_EXT:
             continue
         total += info.file_size
         if total > MAX_TOTAL:
-            yield None, None
+            yield None, None, False
             return
-        yield info.filename, z.read(info)
+        with z.open(info) as f:
+            yield from ((info.filename, data, terpotong) for data, terpotong in potongan(f))
 
 
 def scan_apk(apk):
@@ -233,11 +279,11 @@ def scan_apk(apk):
     found, truncated = {}, False
     try:
         with zipfile.ZipFile(apk) as z:
-            for name, data in apk_entries(z):
+            for name, data, terpotong in apk_entries(z):
                 if name is None:
                     truncated = True
                     break
-                for s in find_secrets(name, data):
+                for s in find_secrets(name, data, terpotong):
                     found.setdefault((s["kind"], s.pop("raw")), s)
     except ZIP_ERRORS as e:
         raise Gagal(f"APK tidak bisa dibaca sebagai zip ({e}); cek file APK") from None
@@ -254,18 +300,23 @@ def limit_per_kind(found):
     return out
 
 
-def secret_issues(secrets):
+def secret_issues(secrets, wadah=WADAH_APK):
     by_kind = {}
     for s in secrets:
         by_kind.setdefault(s["kind"], []).append(s)
     out = []
     for kind, items in by_kind.items():
         sev = items[0]["severity"]
-        advice = ("Wajar untuk app Firebase, tetapi pastikan key dibatasi (application restriction + API restriction) di Google Cloud Console."
-                  if sev == "info" else
-                  "Jangan simpan secret di app: pindahkan ke server, ganti (rotate) nilai yang terlanjur ada di APK, dan pakai HTTPS untuk semua endpoint.")
-        out.append(issue(sev, f"{kind} ditemukan di dalam APK", "; ".join(f"{s['value']} ({s['file']})" for s in items),
-                         advice, ["Ekstrak APK (unzip) lalu cari nilai di file yang disebut"]))
+        if kind == HTTP_KIND:
+            advice = "Pakai HTTPS untuk endpoint ini. Bila bukan server yang dipanggil app (mis. teks dokumentasi library), abaikan."
+        elif sev == "info":
+            advice = ("Wajar untuk app Firebase, tetapi pastikan key dibatasi (application restriction + API restriction) "
+                      "di Google Cloud Console.")
+        else:
+            advice = (f"Jangan simpan secret di app: pindahkan ke server dan ganti (rotate) nilai yang terlanjur ada di "
+                      f"{wadah}.")
+        out.append(issue(sev, f"{kind} ditemukan di dalam {wadah}", "; ".join(f"{s['value']} ({s['file']})" for s in items),
+                         advice, [f"Ekstrak {wadah} (unzip) lalu cari nilai di file yang disebut"]))
     return out
 
 
@@ -281,19 +332,29 @@ def has_password(text, password):
     return bool(password) and any(mask_password(text, pw) != text for pw in {password, escape(password)})
 
 
-def storage_issues(prefs, password, readable):
+PENYIMPANAN_ANDROID = {
+    "tempat": "shared_preferences", "langkah": ["Login di app", "adb shell run-as <package> cat shared_prefs/*.xml"],
+    "saran_password": "Jangan simpan password. Simpan token saja di penyimpanan terenkripsi "
+                      "(flutter_secure_storage / Android Keystore).",
+    "saran_token": "Simpan token di flutter_secure_storage (Android Keystore), bukan SharedPreferences biasa."}
+
+
+def storage_issues(prefs, password, readable, penyimpanan=None):
+    """penyimpanan = nama tempat simpan, penyimpanan aman, dan langkah cek ulang per platform (default Android;
+    ios.py memberi NSUserDefaults/Keychain)."""
     if not readable:
         return []
-    steps = ["Login di app", "adb shell run-as <package> cat shared_prefs/*.xml"]
+    p = penyimpanan or PENYIMPANAN_ANDROID
+    tempat, steps = p["tempat"], list(p["langkah"])  # salinan: temuan tidak berbagi list konstanta modul
     out = []
     if has_password(prefs, password):
         out.append(issue("high", "Password akun tersimpan polos di penyimpanan app",
-                         "Password akun uji ditemukan apa adanya di shared_preferences (nilai tidak ditampilkan).",
-                         "Jangan simpan password. Simpan token saja di penyimpanan terenkripsi (flutter_secure_storage / Android Keystore).", steps))
+                         f"Password akun uji ditemukan apa adanya di {tempat} (nilai tidak ditampilkan).",
+                         p["saran_password"], steps))
     if RE_TOKEN.search(prefs):
-        out.append(issue("medium", "Token login tersimpan polos di shared_preferences",
-                         "Ditemukan token berformat JWT/Bearer di shared_preferences tanpa enkripsi.",
-                         "Simpan token di flutter_secure_storage (Android Keystore), bukan SharedPreferences biasa.", steps))
+        out.append(issue("medium", f"Token login tersimpan polos di {tempat}",
+                         f"Ditemukan token berformat JWT/Bearer di {tempat} tanpa enkripsi.",
+                         p["saran_token"], steps))
     return out
 
 
@@ -449,8 +510,13 @@ def cli(argv):
     if a.statis:
         print(json.dumps(static_issues(a.statis), indent=2, ensure_ascii=False))
         return
-    sesi = Sesi.aktif()
-    issues = static_issues(sesi.data["apk"]) + runtime_issues(sesi)
+    jadi_platform(PLATFORM_ANDROID)
+    sesi = sesi_android()
+    simpan_audit(sesi, static_issues(sesi.data["apk"]) + runtime_issues(sesi))
+
+
+def simpan_audit(sesi, issues):
+    """Tulis <sesi>/audit.json (password akun uji disamarkan) dan cetak ringkasannya; dipakai juga oleh ios.py."""
     text = json.dumps({"waktu": now_wib().isoformat(timespec="seconds"), "issues": issues}, indent=2, ensure_ascii=False)
     pw = sesi.account().get("password", "")
     for form in (pw, json.dumps(pw, ensure_ascii=False)[1:-1]):  # bentuk asli dan ter-escape JSON (" dan \\)

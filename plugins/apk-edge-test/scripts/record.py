@@ -5,9 +5,11 @@
   record.py mulai <kategori>             tandai kategori mulai (batas waktu dihitung dari sini)
   record.py lanjut <kategori>            lanjutkan kategori yang berjalan/dijeda (HP terputus) tanpa mengulang case
   record.py case <kategori> pass|fail|blocked "<judul>" --langkah "1" --langkah "2" --expected E --actual A
-                 [--layar L] [--catatan ..] [--temuan T-01] [--ulang T-03]
+                 [--layar L] [--catatan ..] [--temuan T-01] [--ulang T-03] [--shot path | --tanpa-shot]
+                                        screenshot bukti otomatis (layar saat case dicatat) bila tanpa --shot;
+                                        --tanpa-shot: layar menampilkan password/token (screenshot tidak disamarkan)
   record.py temuan --kategori K --judul J --tingkat high|medium|low|info --layar L
-                   --langkah "1" --langkah "2" --expected E --actual A [--shot path] [--logcat]
+                   --langkah "1" --langkah "2" --expected E --actual A [--shot path | --tanpa-shot] [--logcat]
   record.py selesai <kategori> "<ringkasan 1-3 kalimat>"
   record.py kesimpulan "<1-2 kalimat untuk pembuka laporan>" [--alasan "<kenapa case tidak bisa diuji>"]
                        [--catatan "<catatan kaki>"]
@@ -17,8 +19,8 @@ import re
 import time
 from pathlib import Path
 
-from common import (CRASH_FILE, CRASH_MAKS_BARIS, LIMIT_MENIT, PNG_MAGIC, Gagal, Sesi, main, menit_aktif, now_wib,
-                    samarkan_rahasia, tutup_jeda)
+from common import (CRASH_FILE, CRASH_MAKS_BARIS, LIMIT_MENIT, PNG_MAGIC, Gagal, Sesi, Terputus, main, menit_aktif,
+                    now_wib, samarkan_rahasia, tutup_jeda)
 from regresi import UJI_ULANG
 
 RE_KODE_TEMUAN = re.compile(r"T-\d{2,}")
@@ -46,7 +48,7 @@ def normal_hp(sesi):
     """Jaringan nyala, potret, dan izin yang dicabut deny-permissions diberikan lagi."""
     dev = sesi.device()
     dev.reset_state()
-    sesi.data.pop("layar_wh", None)  # rotasi kembali potret: swipe menunggu `device.py layar` berikutnya
+    sesi.data.pop("layar_wh", None)  # rotasi kembali potret: swipe menunggu `layar` berikutnya
     sesi.save()
     sesi.grant_back(dev)
 
@@ -98,7 +100,7 @@ def cmd_lanjut(sesi, a):
     sesi.jeda(sesi.aktivitas_terakhir())  # terhenti tanpa HP terputus (Esc, Claude mati): jeda sejak aksi terakhir
     prog = sesi.progress()
     p = prog[a.kategori]
-    sesi.device().shell("true")  # HP masih terputus = GAGAL di sini, jeda tetap berjalan
+    sesi.device().ping()  # HP masih terputus = GAGAL di sini, jeda tetap berjalan
     normal_hp(sesi)
     jeda = tutup_jeda(p)
     sesi.save_progress(prog)
@@ -124,9 +126,32 @@ def cmd_case(sesi, a):
         rec["temuan"] = cek_temuan(sesi, a.temuan)
     if a.ulang:
         rec["ulang"] = cek_ulang(sesi, a.ulang)
+    terputus = None
+    try:
+        rec["screenshot"] = "" if a.tanpa_shot else bukti_case(sesi, a.shot, kode)
+    except Terputus as e:  # case tetap tersimpan (tanpa screenshot), lalu HP TERPUTUS menjeda kategori
+        rec["screenshot"], terputus = "", e
     sesi.append_jsonl("cases.jsonl", rec)
     sesi.log(f"case {kode} {a.kategori} {a.hasil}: {a.judul}")
-    print(f"OK case {kode} dicatat ({a.hasil})")
+    print(f"OK case {kode} dicatat ({a.hasil})" + (f", screenshot {rec['screenshot']}" if rec["screenshot"] else ""))
+    if terputus:
+        raise terputus
+
+
+def bukti_case(sesi, shot, kode):
+    """Screenshot bukti test case (juga yang pass): --shot, atau layar saat case dicatat. Screenshot gagal (mis. layar
+    FLAG_SECURE) tidak membatalkan case; HP/Simulator terputus dilempar lagi sebagai Terputus oleh cmd_case."""
+    if shot:
+        return str(cek_shot(sesi, shot))
+    path = sesi.shot_path(f"case-{kode.lower()}")
+    try:
+        sesi.device().screenshot(path)
+    except Terputus:
+        raise
+    except Gagal as e:
+        print(f"Catatan: screenshot case gagal ({e}); case tetap dicatat tanpa screenshot")
+        return ""
+    return str(path.resolve())
 
 
 def cek_temuan(sesi, kode):
@@ -155,7 +180,7 @@ def cek_shot(sesi, shot):
     path = Path(shot).resolve()
     shots = (sesi.dir / "shots").resolve()
     if shots not in path.parents or not path.is_file() or not is_png(path):
-        raise Gagal(f"--shot harus file PNG hasil `device.py layar` di {shots}")
+        raise Gagal(f"--shot harus file PNG hasil `layar` (device.py/ios.py) di {shots}")
     return path
 
 
@@ -173,7 +198,7 @@ def potongan_logcat(sesi):
     path = sesi.dir / CRASH_FILE
     if path.exists():
         return path.read_text("utf-8")
-    lines = sesi.device().crash_lines(sesi.pkg)[-CRASH_MAKS_BARIS:]
+    lines = sesi.crash_sejak_clear(sesi.device())[-CRASH_MAKS_BARIS:]  # iOS: crash sebelum sesi tidak ikut
     if not lines:
         raise Gagal("--logcat: tidak ada baris crash/ANR/error Flutter di logcat HP")
     return sesi.mask(samarkan_rahasia("\n".join(lines)))
@@ -182,15 +207,19 @@ def potongan_logcat(sesi):
 def cmd_temuan(sesi, a):
     check_kategori(a.kategori)
     n = len(sesi.read_jsonl("findings.jsonl")) + 1
-    if a.shot:
+    if a.tanpa_shot:
+        shot = ""
+    elif a.shot:
         shot = str(cek_shot(sesi, a.shot))
     else:
         path = sesi.shot_path(f"temuan-{n:02d}")
         sesi.device().screenshot(path)
         shot = str(path)
+        print("Catatan: tanpa --shot, bukti temuan = layar SAAT INI. Dialog/toast yang sudah hilang: catat ulang dengan "
+              "--shot <frame tap-rekam>. Screenshot tidak disamarkan: jangan rekam layar berisi token/HTTP inspector.")
     rec = {"kode": f"T-{n:02d}", "kategori": a.kategori, "judul": a.judul, "tingkat": a.tingkat,
            "layar": a.layar, "langkah": a.langkah, "expected": a.expected, "actual": a.actual,
-           "screenshot": str(Path(shot).resolve()), "waktu": now_wib().isoformat(timespec="seconds")}
+           "screenshot": str(Path(shot).resolve()) if shot else "", "waktu": now_wib().isoformat(timespec="seconds")}
     if a.logcat:
         rec["logcat"] = potongan_logcat(sesi)
     rec["langkah"] = [sesi.mask(s) for s in rec["langkah"]]
@@ -198,7 +227,7 @@ def cmd_temuan(sesi, a):
     # sekali pakai, juga untuk temuan tanpa --logcat: potongan crash lama tidak menempel ke temuan lain
     (sesi.dir / CRASH_FILE).unlink(missing_ok=True)
     sesi.log(f"temuan {rec['kode']} [{a.tingkat}] {a.judul}")
-    print(f"OK temuan {rec['kode']} dicatat, screenshot {shot}")
+    print(f"OK temuan {rec['kode']} dicatat, screenshot {shot or '-'}")
 
 
 def cmd_selesai(sesi, a):
@@ -249,13 +278,20 @@ def build_parser():
     s.add_argument("--catatan")
     s.add_argument("--temuan", action="append")
     s.add_argument("--ulang", action="append", help="kode temuan sesi sebelumnya yang diuji ulang (mode --uji-ulang)")
+    bukti = s.add_mutually_exclusive_group()
+    bukti.add_argument("--shot", help="screenshot bukti dari shots/ sesi (default: layar saat case dicatat)")
+    bukti.add_argument("--tanpa-shot", action="store_true",
+                       help="tanpa screenshot: layar sedang menampilkan password/token (screenshot tidak disamarkan)")
     s.set_defaults(fn=cmd_case)
     s = sub.add_parser("temuan")
     for name in ("kategori", "judul", "layar", "expected", "actual"):
         s.add_argument(f"--{name}", required=True)
     s.add_argument("--tingkat", required=True, choices=["high", "medium", "low", "info"])
     s.add_argument("--langkah", action="append", required=True)
-    s.add_argument("--shot")
+    bukti = s.add_mutually_exclusive_group()
+    bukti.add_argument("--shot")
+    bukti.add_argument("--tanpa-shot", action="store_true",
+                       help="tanpa screenshot: layar menampilkan token/password (screenshot tidak disamarkan)")
     s.add_argument("--logcat", action="store_true", help="lampirkan potongan logcat crash (maks 30 baris, tersamar)")
     s.set_defaults(fn=cmd_temuan)
     s = sub.add_parser("selesai")

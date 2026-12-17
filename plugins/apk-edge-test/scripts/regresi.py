@@ -2,7 +2,7 @@
 
 Sesi sebelumnya = folder di ~/.apk-edge-test/sesi dengan package sama dan waktu mulai paling akhir sebelum sesi ini
 (versi APK, HP, dan lingkungan boleh beda). Temuan dicocokkan per kategori lewat kemiripan kata judul + layar;
-temuan audit (S) lewat judul yang sama. Status: Masih ada, Baru, Sudah diperbaiki, Tidak diuji ulang.
+temuan audit (S) hanya bila kata judulnya sama persis (angka diabaikan). Status: Masih ada, Baru, Sudah diperbaiki, Tidak diuji ulang.
 Mode uji ulang (device.py setup --uji-ulang): temuan app lama dinilai dari case `record.py case uji-ulang --ulang T-xx`.
 """
 import datetime
@@ -37,9 +37,11 @@ def _mulai(data):
     return t if t.tzinfo else t.replace(tzinfo=WIB)
 
 
-def daftar_sesi(pkg, sebelum, kecuali, root=SESI_DIR):
-    """[(folder, data)] sesi penuh package pkg yang mulai sebelum `sebelum` (folder `kecuali` dilewati), terbaru
-    dulu. Sesi uji ulang dilewati: isinya hanya temuan yang masih ada, jadi tidak bisa jadi pembanding lengkap."""
+def daftar_sesi(pkg, sebelum, kecuali, root=SESI_DIR, platform=None):
+    """[(folder, data)] sesi penuh package pkg di platform yang sama (None = Android) yang mulai sebelum `sebelum`
+    (folder `kecuali` dilewati), terbaru dulu. Bundle id iOS bisa sama dengan package Android (app Flutter), jadi
+    platform ikut dicocokkan. Sesi uji ulang dilewati: isinya hanya temuan yang masih ada, jadi tidak bisa jadi
+    pembanding lengkap."""
     calon = []
     for path in root.glob("*/session.json"):
         if path.parent.resolve() == Path(kecuali).resolve():
@@ -51,15 +53,15 @@ def daftar_sesi(pkg, sebelum, kecuali, root=SESI_DIR):
         if not isinstance(data, dict) or data.get("mode") == UJI_ULANG:
             continue
         t = _mulai(data)
-        if data.get("package") == pkg and t and t < sebelum:
+        if data.get("package") == pkg and data.get("platform") == platform and t and t < sebelum:
             calon.append((t, path.parent, data))
     calon.sort(key=lambda c: c[0], reverse=True)
     return [(folder, data) for _, folder, data in calon]
 
 
-def cari_sesi(pkg, sebelum, kecuali, root=SESI_DIR):
-    """Sesi penuh package pkg dengan waktu mulai paling akhir sebelum `sebelum`, atau None."""
-    calon = daftar_sesi(pkg, sebelum, kecuali, root)
+def cari_sesi(pkg, sebelum, kecuali, root=SESI_DIR, platform=None):
+    """Sesi penuh package pkg (platform sama) dengan waktu mulai paling akhir sebelum `sebelum`, atau None."""
+    calon = daftar_sesi(pkg, sebelum, kecuali, root, platform)
     return Sesi(calon[0][0]) if calon else None
 
 
@@ -70,15 +72,18 @@ def sesi_sebelumnya(sesi, root=SESI_DIR):
     if dari and (root / dari / "session.json").exists():
         return Sesi(root / dari)
     now = _mulai(sesi.data)
-    return cari_sesi(sesi.pkg, now, sesi.dir, root) if now else None
+    return cari_sesi(sesi.pkg, now, sesi.dir, root, sesi.data.get("platform")) if now else None
 
 
-def temuan_uji_ulang(pkg, mulai, folder, root=SESI_DIR, lingkungan=None):
+def temuan_uji_ulang(info, mulai, folder, root=SESI_DIR, lingkungan=None):
     """(sesi sebelumnya, temuan app lengkap dengan langkahnya) untuk setup --uji-ulang; Gagal bila tidak ada.
+    `info` = keterangan app dari setup (package, dan platform untuk iOS).
     Sesi tanpa temuan (mis. dibatalkan) dilewati; sesi dengan lingkungan yang sama didahulukan."""
-    calon = daftar_sesi(pkg, _mulai({"mulai": mulai}), folder, root)
+    platform = info.get("platform")
+    calon = daftar_sesi(info["package"], _mulai({"mulai": mulai}), folder, root, platform)
     if not calon:
-        raise Gagal("--uji-ulang: belum ada sesi sebelumnya untuk package ini. Jalankan mode penuh dulu (tanpa --uji-ulang).")
+        di = " di iOS" if platform else ""  # sesi Android dengan bundle id sama tidak dipakai untuk iOS, dan sebaliknya
+        raise Gagal(f"--uji-ulang: belum ada sesi sebelumnya untuk package ini{di}. Jalankan mode penuh dulu (tanpa --uji-ulang).")
     if lingkungan:  # stabil: dalam tiap kelompok tetap terbaru dulu
         calon.sort(key=lambda c: c[1].get("lingkungan") != lingkungan)
     for path, _ in calon:
@@ -110,16 +115,24 @@ def kata(text):
     return {w for w in RE_KATA.findall(str(text or "").lower()) if len(w) >= MIN_KATA and w not in KATA_UMUM}
 
 
+def tanpa_angka(words):
+    return {w for w in words if not w.isdigit()}
+
+
 def layar_inti(text):
     """'Scan QR (Check QR)' dan 'Scan QR' dianggap layar yang sama."""
     return " ".join(RE_KATA.findall(RE_KURUNG.sub("", str(text or "")).lower()))
 
 
 def skor(a, b):
-    """0..1.2: overlap kata judul (dibagi judul terpendek) + bonus layar sama; 0 bila kategori beda."""
+    """0..1.2: overlap kata judul (dibagi judul terpendek) + bonus layar sama; 0 bila kategori beda.
+    Temuan audit: 1 hanya bila kata judulnya sama persis tanpa angka. Judul audit tetap per pemeriksaan, jadi judul
+    yang sekadar mirip (komponen app vs komponen bawaan library) adalah pemeriksaan lain."""
     if a["kategori"] != b["kategori"]:
         return 0.0
     ka, kb = kata(a["judul"]), kata(b["judul"])
+    if a["kategori"] == AUDIT:
+        return 1.0 if ka and tanpa_angka(ka) == tanpa_angka(kb) else 0.0
     if not ka or not kb:
         return 0.0
     sama = len(ka & kb)

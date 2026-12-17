@@ -25,9 +25,16 @@ LIMIT_MENIT = 15  # batas waktu per kategori edge case
 DETIK_PER_MENIT = 60
 WIB = datetime.timezone(datetime.timedelta(hours=7))
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+PNG_SIZE = slice(16, 24)  # lebar, tinggi (big-endian uint32) di header IHDR PNG
+ALIVE_CEK, ALIVE_JEDA = 3, 1  # app belum terlihat berjalan: cek ulang (baru dibuka setelah kill/relaunch)
 CRASH_GREP = "AndroidRuntime|ANR in |Fatal signal|flutter"  # disaring di HP: yang dikirim lewat USB sedikit
 RE_FLUTTER_ERROR = re.compile(r"Unhandled Exception|EXCEPTION CAUGHT BY|overflowed by")
-RE_CRASH_BERAT = re.compile(r"FATAL EXCEPTION|ANR in |Fatal signal|Unhandled Exception")  # memicu CRASH TERDETEKSI
+# memicu CRASH TERDETEKSI; baris iOS = buatan ios.baris_crash_ips (bukan teks log app Android yang kebetulan mirip)
+RE_CRASH_BERAT = re.compile(r"FATAL EXCEPTION|ANR in |Fatal signal|Unhandled Exception|^\d\d-\d\d [\d:.]+ iOS crash \S+: ")
+PLATFORM_IOS = "ios"  # session.json "platform"; tanpa key = Android
+PLATFORM_ANDROID = "android"  # hanya untuk APK_PLATFORM / pointer, tidak ditulis ke session.json
+SESI_DITINGGAL_DETIK = 6 * 3600  # sesi platform lain tanpa aksi selama ini (belum di-reset) dianggap ditinggal
+ENV_PLATFORM = "APK_PLATFORM"  # diisi device.py/destruct.py/security_audit.py/ios.py; skrip bersama: pilihan user
 LOGCAT_WAKTU = slice(0, len("12-15 08:04:01.123"))  # awal baris `logcat -v time`
 RE_LOGCAT_WAKTU = re.compile(r"\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}")
 RE_LOGCAT_PID = re.compile(r"^\S+ \S+ \w/[^(]*\(\s*(\d+)\)")  # PID di baris `logcat -v time`
@@ -57,6 +64,10 @@ PESAN_TERPUTUS = ("HP TERPUTUS dari adb. Minta user mencolok ulang kabel USB dan
 
 class Gagal(Exception):
     """Error yang pesannya ditampilkan ke user apa adanya (tanpa traceback)."""
+
+
+class TimeoutGagal(Gagal):
+    """Perintah melewati batas waktu (bukan exit code bukan 0): tetap dilempar walau check=False."""
 
 
 class Terputus(Gagal):
@@ -157,12 +168,15 @@ def aapt_path():
     return path
 
 
-def run(cmd, timeout=120, check=True):
-    """Jalankan perintah, kembalikan stdout (bytes)."""
+def run(cmd, timeout=120, check=True, masukan=None):
+    """Jalankan perintah, kembalikan stdout (bytes). masukan = stdin (bytes), mis. teks rahasia yang tidak boleh
+    lewat argumen."""
     try:
-        p = subprocess.run(cmd, capture_output=True, timeout=timeout)
+        p = subprocess.run(cmd, capture_output=True, timeout=timeout, input=masukan)
     except subprocess.TimeoutExpired:
-        raise Gagal(f"perintah terlalu lama (> {timeout} dtk): {' '.join(cmd[:4])}")
+        raise TimeoutGagal(f"perintah terlalu lama (> {timeout} dtk): {' '.join(cmd[:4])}") from None
+    except OSError as e:  # tool tidak ada/tidak bisa dieksekusi: GAGAL dengan pesan, bukan traceback
+        raise Gagal(f"{Path(cmd[0]).name} tidak bisa dijalankan: {e.strerror or e}") from None
     if p.returncode == 0:
         return p.stdout
     msg = (p.stderr or p.stdout).decode("utf-8", "replace").strip()
@@ -215,6 +229,24 @@ class Device:
     def screen_size(self):
         return parse_wm_size(self.shell("wm size"))
 
+    def ping(self):
+        """HP masih tersambung (adb putus = Terputus)."""
+        self.shell("true")
+
+    def info(self):
+        """Keterangan HP untuk session.json dan laporan."""
+        w, h = self.screen_size()
+        return {"model": self.shell("getprop ro.product.model"), "android": self.shell("getprop ro.build.version.release"),
+                "width": w, "height": h}
+
+    def terpasang(self, pkg):
+        return bool(self.shell(f"pm path {shlex.quote(pkg)}", check=False))
+
+    def grant(self, pkg, perms):
+        """Berikan lagi izin runtime yang dicabut `deny-permissions`."""
+        q = shlex.quote(pkg)
+        self.shell("; ".join(f"pm grant {q} {shlex.quote(p)}" for p in perms) + "; true")  # adb putus = GAGAL, daftar tetap
+
     def screenshot(self, dst):
         png = self.run("exec-out", "screencap", "-p")
         if not png.startswith(PNG_MAGIC):
@@ -265,9 +297,11 @@ class Device:
         return radios_off(out[:-1]) and out[-1:] == ["OFFLINE"]
 
     def reset_state(self):
-        """Mode pesawat mati, WiFi + data nyala, layar potret (kondisi normal antar kategori)."""
+        """Mode pesawat mati, WiFi + data nyala, layar potret (kondisi normal antar kategori; tablet yang bawaannya
+        landscape juga potret, lihat user_rotation)."""
         self.shell("cmd connectivity airplane-mode disable; svc wifi enable; svc data enable; "
-                   "settings put system accelerometer_rotation 0; settings put system user_rotation 0", check=False)
+                   "settings put system accelerometer_rotation 0; "
+                   f"settings put system user_rotation {user_rotation(self, 'portrait')}", check=False)
 
     def snapshot_settings(self):
         """Setelan HP yang diubah skrip, dibaca saat setup agar bisa dikembalikan."""
@@ -352,8 +386,11 @@ def samarkan_rahasia(text):
     return RE_KUNCI_RAHASIA.sub(r"\1***", text)
 
 
+# animasi HP dimatikan selama sesi: carousel/transisi tidak membuat dump UI menunggu idle terus (device.py layar)
+ANIMATION_SETTINGS = [("global", "animator_duration_scale"), ("global", "transition_animation_scale"),
+                      ("global", "window_animation_scale")]
 # (namespace, key) setelan HP yang diubah skrip apk-edge-test
-VALUE_SETTINGS = [("global", "stay_on_while_plugged_in"), ("global", "hide_error_dialogs"),
+VALUE_SETTINGS = ANIMATION_SETTINGS + [("global", "stay_on_while_plugged_in"), ("global", "hide_error_dialogs"),
                   ("system", "accelerometer_rotation"), ("system", "user_rotation"),
                   ("secure", "enabled_input_methods"), ("secure", "default_input_method")]  # keyboard: `ketik` non-ASCII
 NETWORK_SETTINGS = [("global", "wifi_on"), ("global", "mobile_data"), ("global", "airplane_mode_on")]
@@ -387,6 +424,7 @@ def restore_cmd(orig):
 
 
 RE_WM = re.compile(r"(Physical|Override) size: (\d+)x(\d+)")
+ROTATION = {"portrait": 0, "landscape": 1}  # settings system user_rotation di HP yang bawaannya portrait (user_rotation())
 RE_AM_ERROR = re.compile(r"^Error", re.M)  # baris error `am start`, bukan nama activity yang memuat "Error"
 
 
@@ -401,11 +439,24 @@ def parse_wm_size(out):
     return w, h
 
 
+def user_rotation(dev, arah):
+    """user_rotation 0 = orientasi bawaan HP (`wm size`): di tablet yang bawaannya landscape, portrait = 1.
+    `wm size` tidak terbaca: dianggap bawaan portrait (seperti HP pada umumnya)."""
+    try:
+        w, h = dev.screen_size()
+    except Terputus:
+        raise
+    except Gagal:
+        w = h = 0
+    return ROTATION[arah] ^ (w > h)
+
+
 RE_PKG = re.compile(r"^package: name='([^']+)'", re.M)
 RE_ACT = re.compile(r"^launchable-activity: name='([^']+)'", re.M)
 RE_LABEL = re.compile(r"^application-label(?:-[a-zA-Z_]+)?:'([^']*)'", re.M)
 RE_VER = re.compile(r"versionName='([^']*)'")
 RE_JAVA_NAME = re.compile(r"[A-Za-z0-9_.$]+")
+RE_NAMA_APP = re.compile(r"[A-Za-z0-9_.$-]+")  # package Android atau bundle id iOS (boleh '-')
 
 
 def parse_badging(out):
@@ -422,11 +473,22 @@ def parse_badging(out):
             "versi": ver.group(1) if ver else ""}
 
 
-def akun_path(pkg):
-    """File akun uji per app, di luar folder hasil (diisi lewat akun.py)."""
-    if not RE_JAVA_NAME.fullmatch(pkg or ""):
+def akun_path(pkg, platform=None):
+    """File akun uji per app, di luar folder hasil (diisi lewat akun.py). iOS punya file sendiri (<pkg>-ios.json):
+    menyimpan akun dari sesi iOS tidak menimpa akun Android dengan bundle id sama (mis. akun Google Android)."""
+    if not RE_NAMA_APP.fullmatch(pkg or ""):
         raise Gagal(f"nama package tidak wajar: {pkg!r}")
-    return Path.home() / ".apk-edge-test" / "akun" / f"{pkg}.json"
+    return Path.home() / ".apk-edge-test" / "akun" / f"{pkg}{'-ios' if platform == PLATFORM_IOS else ''}.json"
+
+
+def baca_akun(path):
+    """Isi file akun uji; {} bila belum ada."""
+    if not Path(path).exists():
+        return {}
+    try:
+        return json.loads(Path(path).read_text("utf-8"))
+    except (OSError, ValueError) as e:
+        raise Gagal(f"file akun uji tidak terbaca ({path}): {e}")
 
 
 def hp_asli_path(serial):
@@ -466,10 +528,78 @@ def mask_password(text, pw):
     return re.sub(rf"(?<![A-Za-z0-9]){re.escape(pw)}(?![A-Za-z0-9])", "***", text)
 
 
-def pointer_path():
-    """Pointer sesi aktif per HP (ANDROID_SERIAL) agar dua HP bisa dipakai bersamaan."""
-    serial = os.environ.get("ANDROID_SERIAL")
-    return SESI_DIR / (f".sesi-aktif-{slug(serial)}" if serial else ".sesi-aktif")
+PESAN_SESI_IOS = "sesi aktif adalah iOS: pakai ios.py (bukan device.py/destruct.py/security_audit.py)"
+
+
+def sesi_android():
+    """Sesi aktif untuk skrip khusus Android; sesi iOS ditolak sebelum ada yang diubah (mis. ukuran layar)."""
+    sesi = Sesi.aktif()  # APK_PLATFORM=android diisi cli skrip Android: pointer Android
+    if sesi.data.get("platform") == PLATFORM_IOS:  # APK_SESI menunjuk sesi iOS
+        raise Gagal(PESAN_SESI_IOS)
+    return sesi
+
+
+def jadi_platform(platform):
+    """Tandai platform skrip yang berjalan (cli device.py/destruct.py/security_audit.py/ios.py): sesi aktif, pointer,
+    dan jeda saat terputus memakai pointer platform ini, bukan pointer platform lain."""
+    os.environ[ENV_PLATFORM] = platform
+
+
+def pointer_path(platform=None):
+    """Pointer sesi aktif per platform (Android .sesi-aktif, iOS .sesi-aktif-ios) dan per device (ANDROID_SERIAL /
+    IOS_UDID): sesi Android dan iOS tidak saling menimpa walau env device tidak di-set."""
+    platform = platform or os.environ.get(ENV_PLATFORM) or PLATFORM_ANDROID
+    if platform not in (PLATFORM_ANDROID, PLATFORM_IOS):
+        raise Gagal(f"{ENV_PLATFORM}={platform} tidak dikenal; pakai {PLATFORM_ANDROID} atau {PLATFORM_IOS}")
+    if platform == PLATFORM_IOS:
+        base, serial = ".sesi-aktif-ios", os.environ.get("IOS_UDID")
+    else:
+        base, serial = ".sesi-aktif", os.environ.get("ANDROID_SERIAL")
+    return SESI_DIR / (f"{base}-{slug(serial)}" if serial else base)
+
+
+def baca_pointer(path):
+    """Folder sesi yang ditunjuk pointer, atau None bila pointer/sesinya tidak ada."""
+    try:
+        folder = path.read_text("utf-8").strip()
+    except OSError:
+        return None
+    return folder if folder and (Path(folder) / "session.json").exists() else None
+
+
+def lepas_pointer(sesi):
+    """Saat reset: pointer platform ini dilepas hanya bila menunjuk sesi yang direset (bukan sesi APK_SESI lain)."""
+    path = pointer_path()
+    if baca_pointer(path) and Path(baca_pointer(path)).resolve() == sesi.dir.resolve():
+        path.unlink(missing_ok=True)
+
+
+def aktivitas_sesi(folder):
+    """Waktu aksi terakhir sesi (mtime log.txt, ditulis tiap aksi; tanpa log: session.json); 0 bila tidak terbaca."""
+    for nama in ("log.txt", "session.json"):
+        try:
+            return (Path(folder) / nama).stat().st_mtime
+        except OSError:
+            continue
+    return 0
+
+
+def folder_aktif():
+    """Folder sesi aktif. APK_PLATFORM (skrip khusus platform, atau user) memilih pointernya; tanpa itu (record.py,
+    report.py, akun.py, qr.py) sesi Android dan iOS yang sama-sama dipakai (selisih aksi terakhir < SESI_DITINGGAL_DETIK)
+    tidak ditebak: case/temuan bisa masuk ke sesi yang salah. Sesi lain yang sudah lama ditinggal tanpa `reset`
+    dilewati, dengan catatan di stderr."""
+    if os.environ.get(ENV_PLATFORM):
+        return baca_pointer(pointer_path())
+    aktif = sorted((aktivitas_sesi(f), p, f) for p in (PLATFORM_ANDROID, PLATFORM_IOS)
+                   if (f := baca_pointer(pointer_path(p))))
+    if len(aktif) > 1 and aktif[-1][0] - aktif[0][0] < SESI_DITINGGAL_DETIK:
+        raise Gagal("sesi Android dan iOS sama-sama sedang dipakai. Tulis platformnya di depan perintah, mis. "
+                    f"`{ENV_PLATFORM}=ios python3 record.py ...` (atau `android`), atau `reset` sesi yang sudah selesai.")
+    if len(aktif) > 1:
+        print(f"Catatan: sesi {aktif[0][1]} belum di-reset tapi sudah lama tidak dipakai; dipakai sesi {aktif[-1][1]}. "
+              f"Untuk sesi {aktif[0][1]}: tulis `{ENV_PLATFORM}={aktif[0][1]}` di depan perintah.", file=sys.stderr)
+    return aktif[-1][2] if aktif else None
 
 
 class Sesi:
@@ -481,12 +611,9 @@ class Sesi:
 
     @classmethod
     def aktif(cls, folder=None):
-        folder = folder or os.environ.get("APK_SESI")
-        pointer = pointer_path()
-        if not folder and pointer.exists():
-            folder = pointer.read_text("utf-8").strip()
+        folder = folder or os.environ.get("APK_SESI") or folder_aktif()
         if not folder or not (Path(folder) / "session.json").exists():
-            raise Gagal("belum ada sesi. Jalankan dulu: device.py setup <file.apk>")
+            raise Gagal("belum ada sesi. Jalankan dulu: device.py setup <file.apk> (iOS: ios.py setup <App.zip>)")
         return cls(folder)
 
     def save(self):
@@ -497,17 +624,20 @@ class Sesi:
         return self.data["package"]
 
     def device(self):
+        if self.data.get("platform") == PLATFORM_IOS:
+            from ios import IosDevice  # impor di sini: ios.py memakai common.py
+            return IosDevice(self.data["serial"])
         return Device(self.data["serial"])
 
     def account(self):
-        """Akun uji {email, password}: file --akun, atau yang diisi lewat akun.py (tidak disalin)."""
-        path = self.data.get("account_file") or akun_path(self.pkg)
-        if not Path(path).exists():
-            return {}
-        try:
-            return json.loads(Path(path).read_text("utf-8"))
-        except (OSError, ValueError) as e:
-            raise Gagal(f"file akun uji tidak terbaca ({path}): {e}")
+        """Akun uji {email, password}: file --akun, atau yang diisi lewat akun.py (tidak disalin). iOS tanpa akun iOS
+        memakai akun email + password Android app yang sama; akun Google Android tidak (Simulator tanpa akun Google)."""
+        if self.data.get("account_file"):
+            return baca_akun(self.data["account_file"])
+        if self.data.get("platform") != PLATFORM_IOS:
+            return baca_akun(akun_path(self.pkg))
+        akun = baca_akun(akun_path(self.pkg, PLATFORM_IOS)) or baca_akun(akun_path(self.pkg))
+        return {} if akun.get("google") else akun
 
     @property
     def baca_saja(self):
@@ -519,8 +649,7 @@ class Sesi:
         """Izin runtime yang dicabut `deny-permissions` diberikan lagi (antar kategori dan saat reset)."""
         perms = self.data.get("izin_dicabut", [])
         if perms:
-            q = shlex.quote(self.pkg)
-            dev.shell("; ".join(f"pm grant {q} {shlex.quote(p)}" for p in perms) + "; true")  # adb putus = GAGAL, daftar tetap
+            dev.grant(self.pkg, perms)
             self.data["izin_dicabut"] = []
             self.save()
         return len(perms)
@@ -593,6 +722,13 @@ class Sesi:
             return []
         return [json.loads(l) for l in path.read_text("utf-8").splitlines() if l.strip()]
 
+    def crash_sejak_clear(self, dev):
+        """Baris crash sejak setup/`crash --clear` (iOS: laporan .ips 24 jam terakhir disaring penanda crash_clear;
+        Android tanpa penanda: logcat sudah dikosongkan saat setup/clear)."""
+        clear = self.data.get("crash_clear", "")
+        return [l for l in dev.crash_lines(self.pkg)
+                if not clear or RE_LOGCAT_WAKTU.match(l) and lebih_baru(l[LOGCAT_WAKTU], clear)]
+
     def crash_baru(self, dev):
         """Potongan logcat crash/ANR/Unhandled Exception sejak cek terakhir (penanda waktu + sidik baris pada waktu
         penanda di session.json), atau ''. kill/deny-permissions tidak menulis FATAL: crash setelah relaunch tetap
@@ -613,9 +749,19 @@ class Sesi:
         (self.dir / CRASH_FILE).write_text(teks, "utf-8")
         return teks
 
+    def berjalan_app(self, dev):
+        """App berjalan? Dicek ulang ALIVE_CEK kali: app yang baru dibuka (kill, deny-permissions) belum punya proses
+        sesaat setelah launch, jangan langsung divonis APP TIDAK BERJALAN."""
+        for i in range(ALIVE_CEK):
+            if dev.is_running(self.pkg):
+                return True
+            if i < ALIVE_CEK - 1:
+                time.sleep(ALIVE_JEDA)
+        return False
+
     def alive_note(self, dev):
         """Status app setelah aksi + peringatan crash baru di logcat (tanpa perintah `crash` terpisah)."""
-        note = "app hidup" if dev.is_running(self.pkg) else "APP TIDAK BERJALAN"
+        note = "app hidup" if self.berjalan_app(dev) else "APP TIDAK BERJALAN"
         crash = self.crash_baru(dev)
         if crash:
             note += f"\nCRASH TERDETEKSI (catat temuan high dengan --logcat):\n{crash}"
