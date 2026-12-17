@@ -3,7 +3,7 @@
   printf '%s' '<password>' | akun.py --email <email> [--paket <package>]
   akun.py --google <email> [--paket ..]     Android: login "Masuk dengan Google" (akun sudah ada di HP, tanpa password)
   akun.py --hapus [--paket ..]
-  (--paket tanpa sesi aktif: akun Android; akun iOS: APK_PLATFORM=ios di depan perintah)
+  (tanpa --paket: akun platform sesi aktif; --paket: akun Android, kecuali APK_PLATFORM=ios di depan perintah)
 
 Claude menanyakan akun ke user di terminal Claude, lalu menyimpannya dengan
 perintah ini. Password dibaca dari stdin (UTF-8, bukan argumen, agar tidak terlihat
@@ -17,7 +17,7 @@ import json
 import os
 import sys
 
-from common import ENV_PLATFORM, PLATFORM_ANDROID, PLATFORM_IOS, Gagal, Sesi, akun_path, main, untypeable
+from common import ENV_PLATFORM, PLATFORM_ANDROID, PLATFORM_IOS, Gagal, Sesi, akun_path, baca_akun, main, untypeable
 
 PRIVATE_FILE_MODE = 0o600  # hanya pemilik yang bisa baca/tulis
 
@@ -84,8 +84,9 @@ def cli_google(pkg, email, platform):
 def hapus_akun(pkg, platform):
     """Hapus akun uji platform ini. iOS tanpa akun iOS memakai akun Android: disebut, tidak diaku terhapus."""
     path = akun_path(pkg, platform)
-    if platform == PLATFORM_IOS and not path.exists() and akun_path(pkg).exists():
-        print(f"Sesi iOS {pkg} tidak punya akun sendiri; yang dipakai akun Android ({akun_path(pkg).name}). "
+    android = akun_path(pkg)
+    if platform == PLATFORM_IOS and not path.exists() and android.exists() and not baca_akun(android).get("google"):
+        print(f"Sesi iOS {pkg} tidak punya akun sendiri; yang dipakai akun Android ({android.name}). "
               f"Hapus akun itu: {ENV_PLATFORM}=android akun.py --paket {pkg} --hapus")
         return
     path.unlink(missing_ok=True)

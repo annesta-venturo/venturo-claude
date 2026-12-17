@@ -68,6 +68,7 @@ Ganti atau hapus akun:
 printf '%s' '<password-baru>' | python3 scripts/akun.py --paket to.njs.njs_qc --email qa@contoh.id
 python3 scripts/akun.py --paket to.njs.njs_qc --google qa.tim@gmail.com
 python3 scripts/akun.py --paket to.njs.njs_qc --hapus
+printf '%s' '<password-baru>' | APK_PLATFORM=ios python3 scripts/akun.py --paket to.njs.njs_qc --email qa@contoh.id   # akun iOS
 APK_PLATFORM=ios python3 scripts/akun.py --paket to.njs.njs_qc --hapus   # akun iOS (<package>-ios.json)
 ```
 

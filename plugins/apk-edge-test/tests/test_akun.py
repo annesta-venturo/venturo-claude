@@ -86,6 +86,10 @@ class Akun(unittest.TestCase):
             with mock.patch.dict(os.environ, {common.ENV_PLATFORM: "iOS"}), \
                     self.assertRaisesRegex(common.Gagal, "tidak dikenal"):
                 akun.cli(["--paket", "a.b", "--google", "q@gmail.com"])  # salah ketik tidak jadi akun Android
+            akun.simpan_google("a.b", "qa@gmail.com")  # akun Android jadi Google: tidak dipakai iOS
+            with mock.patch.object(akun.Sesi, "aktif", return_value=ios_sesi), redirect_stdout(io.StringIO()) as out:
+                akun.cli(["--hapus"])
+            self.assertNotIn("APK_PLATFORM=android", out.getvalue())  # tidak menyuruh menghapus akun Google Android
 
 
 if __name__ == "__main__":
