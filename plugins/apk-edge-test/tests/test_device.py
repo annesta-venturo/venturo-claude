@@ -106,6 +106,9 @@ class DeviceParsing(unittest.TestCase):
         sesi.device.return_value.shell.side_effect = shell_sdk_13
         out = jalankan_hapus(sesi, side_effect=[ui_field("hello worl")] + [ui_field("Masukkan email")] * 3)
         self.assertIn("PERINGATAN", out)  # Flutter: placeholder baru muncul setelah Ctrl+Backspace, bukan GAGAL
+        sesi.device.return_value.shell.side_effect = None  # Android < 13, 1200 karakter: DEL terakhir mengosongkan
+        out = jalankan_hapus(sesi, side_effect=[ui_field("a" * 700), ui_field("a" * 200), ui_field("Masukkan email")])
+        self.assertIn("PERINGATAN", out)
 
     def test_enter_dan_tap_beruntun(self):
         sesi = mock.Mock(data={})

@@ -623,8 +623,8 @@ def hapus_del_cmd(sisa):
 
 def hapus_berulang(dev, sisa):
     """Putaran Ctrl+Backspace (Android 13+) lalu DEL dua kali selama field masih berisi; (isi field sesudahnya,
-    putaran terakhir masih mengurangi isi?). DEL kedua membedakan teks yang benar-benar tersisa (masih berkurang) dari
-    placeholder yang muncul setelah field kosong (tidak berkurang lagi)."""
+    putaran terakhir masih memendekkan teks dari belakang?). Teks yang benar-benar tersisa tetap awalan teks
+    sebelumnya; placeholder yang muncul setelah field kosong bukan, jadi tidak dihitung berkurang."""
     kombinasi = dev.shell(f"{cek_sdk_kombinasi()} && echo YA", check=False) == "YA"
     berkurang = False
     for putaran in (hapus_kata_cmd, hapus_del_cmd, hapus_del_cmd)[not kombinasi:]:
@@ -632,7 +632,7 @@ def hapus_berulang(dev, sisa):
             break
         dev.shell(putaran(sisa), timeout=HAPUS_TIMEOUT)
         sebelum, sisa = sisa, teks_fokus(dev)
-        berkurang = sisa != sebelum
+        berkurang = bool(sisa) and len(sisa) < len(sebelum) and sebelum.startswith(sisa)
     return sisa, berkurang
 
 

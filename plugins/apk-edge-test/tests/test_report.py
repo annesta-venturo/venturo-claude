@@ -41,6 +41,17 @@ class Report(unittest.TestCase):
             (shots / report.THUMB_DIR / "luar.png").write_bytes(kecil)
             self.assertEqual(report.shot_case(Path(tmp) / "luar.png", shots), "")  # bukan screenshot sesi
 
+    def test_laporan_tidak_menghidupkan_sesi_lama(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "session.json").write_text(json.dumps({"package": "a.b", "mulai": "2026-12-17T09:00:00+07:00"}))
+            (Path(tmp) / "log.txt").write_text("09:00:00 tap\n")
+            os.utime(Path(tmp) / "log.txt", (1e9, 1e9))
+            sesi = common.Sesi(tmp)
+            with redirect_stdout(io.StringIO()):
+                report.log_tanpa_aktivitas(sesi, "laporan PDF dibuat")
+            self.assertEqual(common.aktivitas_sesi(tmp), 1e9)  # sesi.log biasa menggeser ke sekarang
+            self.assertIn("laporan PDF dibuat", (Path(tmp) / "log.txt").read_text())
+
     def test_thumbnail_tanpa_tool_dilewati(self):
         with tempfile.TemporaryDirectory() as tmp:
             png = Path(tmp) / "a.png"

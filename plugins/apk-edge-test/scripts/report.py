@@ -106,6 +106,19 @@ def angka(n):
     return ANGKA[n] if n < len(ANGKA) else str(n)
 
 
+def log_tanpa_aktivitas(sesi, line):
+    """Catat ke log.txt tanpa menggeser waktu aksi terakhir sesi (common.aktivitas_sesi): membuat laporan sesi lama
+    bukan tanda sesi itu sedang dipakai lagi."""
+    log = sesi.dir / "log.txt"
+    try:
+        st = log.stat()
+    except OSError:
+        st = None
+    sesi.log(line)
+    if st:
+        os.utime(log, (st.st_atime, st.st_mtime))
+
+
 def png_sesi(path, shots_dir):
     """Path PNG di folder shots/ sesi (hanya header yang dibaca), atau None."""
     p = Path(path or "").resolve()
@@ -569,7 +582,7 @@ def cli(argv):
         return
     pdf_path.unlink(missing_ok=True)
     print_pdf(exe, html, html_path, pdf_path)
-    sesi.log("laporan PDF dibuat")
+    log_tanpa_aktivitas(sesi, "laporan PDF dibuat")
     print(f"PDF: {pdf_path}")
 
 

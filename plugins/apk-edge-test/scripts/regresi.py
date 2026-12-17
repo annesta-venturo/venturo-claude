@@ -20,7 +20,7 @@ UJI_ULANG = "uji-ulang"  # mode sesi dan nama kategorinya
 AUDIT = "audit"  # kategori semu untuk temuan audit keamanan (S)
 MIN_SKOR = 0.4  # kemiripan minimum agar dua temuan dianggap masalah yang sama
 BONUS_LAYAR = 0.2  # tambahan skor bila layarnya sama
-BONUS_JUDUL_SAMA = 0.5  # kata judul persis sama (mis. hanya jumlah komponen beda): didahulukan dari yang sekadar mirip
+BONUS_JUDUL_SAMA = 0.5  # temuan audit: kata judul persis sama (hanya jumlah beda) didahulukan dari yang sekadar mirip
 MIN_KATA_SAMA = 2  # minimal kata judul yang sama
 MIN_KATA = 3  # kata lebih pendek (di, ke, qr) diabaikan saat membandingkan judul
 KATA_UMUM = {"yang", "dan", "dengan", "saat", "lalu", "atau", "untuk", "dari", "pada", "ini", "itu", "app", "layar"}
@@ -132,7 +132,7 @@ def skor(a, b):
     if sama < min(MIN_KATA_SAMA, len(ka), len(kb)):  # satu kata umum layar (mis. "login") belum berarti masalah sama
         return 0.0
     bonus = BONUS_LAYAR if layar_inti(a.get("layar")) == layar_inti(b.get("layar")) else 0.0
-    bonus += BONUS_JUDUL_SAMA if ka == kb else 0.0
+    bonus += BONUS_JUDUL_SAMA if ka == kb and a["kategori"] == AUDIT else 0.0  # temuan app: layar yang menentukan
     return sama / min(len(ka), len(kb)) + bonus
 
 

@@ -86,6 +86,12 @@ class Regresi(unittest.TestCase):
         beda = temuan("T-09", "edge-input", "Login", "Login lambat sekali")
         self.assertEqual(regresi.skor(f, beda), 0.0)  # hanya "login" yang sama
 
+    def test_judul_sama_layar_beda_tidak_mengalahkan_layar_sama(self):
+        lama = [temuan("T-01", "edge-input", "Checkout", "Crash saat tombol bayar ditekan")]
+        baru = [temuan("T-01", "edge-input", "Profil", "Crash saat tombol bayar ditekan"),
+                temuan("T-02", "edge-input", "Checkout", "Crash saat tombol bayar ditekan cepat")]
+        self.assertEqual(regresi.pasangkan(lama, baru), {0: 1})
+
     def test_komponen_library_cocok_dengan_judul_lama(self):
         lama = [temuan("S-01", regresi.AUDIT, "", "2 komponen app bisa dibuka app lain tanpa izin")]  # sebelum dipisah
         opened = [{"kind": "activity", "name": "com.google.firebase.auth.internal.GenericIdpActivity"}]
