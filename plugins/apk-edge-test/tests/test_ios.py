@@ -451,6 +451,15 @@ class AuditIos(unittest.TestCase):
                 issues = ios_audit.secret_app(app)  # key terbelah di batas potongan pertama
         self.assertTrue(any("AKIAAB" in json.dumps(i) for i in issues))
 
+    def test_engine_flutter_dikecualikan_di_semua_os(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = buat_app(tmp)
+            (app / "Frameworks" / "Flutter.framework").mkdir(parents=True)
+            (app / "Frameworks" / "Flutter.framework" / "Flutter").write_bytes(b"http://api.engine-test.com")
+            nama = [n for n, _, _ in ios_audit.isi_app(app)]
+            self.assertIn("Frameworks/Flutter.framework/Flutter", nama)  # bukan Frameworks\\Flutter.framework di Windows
+            self.assertFalse(any("engine-test" in json.dumps(i) for i in ios_audit.secret_app(app)))
+
     def test_file_tak_terbaca_dilewati(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = buat_app(tmp)

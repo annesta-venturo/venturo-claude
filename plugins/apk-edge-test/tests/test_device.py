@@ -637,9 +637,10 @@ class KetikNonAscii(unittest.TestCase):
             device.ketik_ime(sesi, "ketik", "é")
         dev.shell.reset_mock()
         dev.shell.side_effect = ["package:com.android.adbkeyboard", "com.x/.Ime", "IME_OK"]
-        with redirect_stdout(io.StringIO()):
-            device.ketik_ime(sesi, "ketik", "é")
+        with redirect_stdout(io.StringIO()) as out, mock.patch.object(device, "field_fokus", return_value={"text": "abc"}):
+            device.ketik_ime(sesi, "ketik", "😀abc")
         self.assertTrue(dev.shell.call_args_list[2][0][0].endswith("ime set com.x/.Ime >/dev/null"))
+        self.assertIn("PERINGATAN", out.getvalue())  # emoji dibuang app: tidak dicatat "emoji diterima"
         dev.shell.side_effect = ["package:com.android.adbkeyboard", "com.x/.Ime", ""]  # IME diblokir: tidak terketik
         with self.assertRaisesRegex(common.Gagal, "diblokir"):
             device.ketik_ime(sesi, "ketik", "é")

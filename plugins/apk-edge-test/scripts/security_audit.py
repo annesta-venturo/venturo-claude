@@ -260,9 +260,10 @@ def potongan(f):
 
 def apk_entries(z):
     """(nama, isi, terpotong) entri APK yang perlu dicek, file besar per potongan (potongan()); berhenti
-    (None, None, False) bila total melebihi MAX_TOTAL."""
+    (None, None, False) bila total melebihi MAX_TOTAL. File besar (> MAX_ENTRY, mis. model ML/aset game) dipindai
+    terakhir: batas total tidak habis sebelum classes.dex dan libapp.so (tempat key biasanya) terbaca."""
     total = 0
-    for info in z.infolist():
+    for info in sorted(z.infolist(), key=lambda i: i.file_size > MAX_ENTRY):
         if Path(info.filename).suffix.lower() in SKIP_EXT:
             continue
         total += info.file_size

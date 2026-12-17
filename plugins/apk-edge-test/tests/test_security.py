@@ -84,6 +84,15 @@ class SecurityAudit(unittest.TestCase):
             port = sa.find_secrets("lib/a.so", b"x" * 10 + b" http://api.contoh.id:", True)  # :8080 di potongan berikutnya
         self.assertEqual(port, [])
 
+    def test_file_besar_dipindai_terakhir(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("assets/model.bin", b"x" * 6000)
+            z.writestr("classes.dex", b"AKIAABCDEFGHIJKLMNOP")
+        with zipfile.ZipFile(buf) as z, mock.patch.object(sa, "MAX_ENTRY", 1000), mock.patch.object(sa, "MAX_TOTAL", 5000):
+            isi = [nama for nama, _, _ in sa.apk_entries(z)]
+        self.assertEqual(isi, ["classes.dex", None])  # dex terbaca sebelum batas total habis oleh file besar
+
     def test_host_berawalan_sama_tidak_hilang(self):
         apk = io.BytesIO()
         with zipfile.ZipFile(apk, "w") as z:

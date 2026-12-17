@@ -531,7 +531,7 @@ def ketik_ime(sesi, label, text):
     if IME_OK not in out.split():
         raise Gagal("ADB Keyboard tidak bisa diaktifkan (diblokir HP/kebijakan?); teks tidak terketik. Catat case ini blocked")
     sesi.log(f"{label} (ADB Keyboard)")
-    print(f"OK {sesi.mask(label)} (ADB Keyboard) | {sesi.alive_note(dev)}")
+    print(f"OK {sesi.mask(label)} (ADB Keyboard){cek_ketik(dev, text)} | {sesi.alive_note(dev)}")
 
 
 def cmd_pasang_keyboard(a):

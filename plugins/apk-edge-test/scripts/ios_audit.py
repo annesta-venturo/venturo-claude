@@ -89,25 +89,32 @@ def entitlement_issues(app):
                         ["unzip App.ipa", "security cms -D -i Payload/App.app/embedded.mobileprovision | grep -A1 get-task-allow"])]
 
 
-def isi_app(app):
-    """(nama relatif, isi, terpotong) file di .app yang perlu dicek secret, file besar (kernel_blob.bin) per potongan
-    (audit.potongan; symlink dilewati: bisa menunjuk ke luar app); (None, None, False) lalu berhenti bila total
-    melebihi batas yang sama seperti APK."""
-    total = 0
+def file_app(app):
+    """(path, ukuran) file di .app yang perlu dicek secret (symlink dilewati: bisa menunjuk ke luar app); file besar
+    (> MAX_ENTRY) terakhir, seperti apk_entries."""
+    out = []
     for p in sorted(Path(app).rglob("*")):
         try:
-            if p.is_symlink() or not p.is_file() or p.suffix.lower() in audit.SKIP_EXT:
-                continue
-            size = p.stat().st_size
+            if not p.is_symlink() and p.is_file() and p.suffix.lower() not in audit.SKIP_EXT:
+                out.append((p, p.stat().st_size))
         except OSError:  # terhapus saat dipindai: dilewati
             continue
+    return sorted(out, key=lambda ps: ps[1] > audit.MAX_ENTRY)
+
+
+def isi_app(app):
+    """(nama relatif, isi, terpotong) file di .app yang perlu dicek secret, file besar (kernel_blob.bin) per potongan
+    (audit.potongan); (None, None, False) lalu berhenti bila total melebihi batas yang sama seperti APK. Nama memakai
+    `/` di semua OS (pengecualian `Flutter.framework/` di find_secrets)."""
+    total = 0
+    for p, size in file_app(app):
         if total + size > audit.MAX_TOTAL:  # dicek sebelum dibaca: file yang melewati batas tidak dimuat
             yield None, None, False
             return
         total += size
         try:
             with p.open("rb") as f:
-                yield from ((str(p.relative_to(app)), data, terpotong) for data, terpotong in audit.potongan(f))
+                yield from ((p.relative_to(app).as_posix(), data, terpotong) for data, terpotong in audit.potongan(f))
         except OSError:  # izin ditolak: dilewati, audit tetap jalan
             continue
 
