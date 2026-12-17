@@ -70,7 +70,14 @@ class DeviceParsing(unittest.TestCase):
                 mock.patch.object(device, "dump_ui", side_effect=[ui("a" * 299), ui("")]), \
                 redirect_stdout(io.StringIO()) as out:
             device.cmd_hapus_teks(None)  # Ctrl+A di Flutter Android 15 hanya menghapus 1 karakter
-        self.assertEqual(dev.shell.call_args_list[1][0][0].split()[3:], ["67"] * 299)  # DEL sepanjang sisa teks
+        self.assertIn("keycombination 113 67", dev.shell.call_args_list[1][0][0])  # Ctrl+Backspace, bukan 299 DEL
+        self.assertIn("field kosong", out.getvalue())
+        dev.shell.reset_mock()
+        with mock.patch.object(device, "sesi_android", return_value=sesi), \
+                mock.patch.object(device, "dump_ui", side_effect=[ui("a b"), ui("a b"), ui("")]), \
+                redirect_stdout(io.StringIO()) as out:
+            device.cmd_hapus_teks(None)  # field tanpa dukungan Ctrl+Backspace: cadangan DEL sepanjang sisa teks
+        self.assertEqual(dev.shell.call_args_list[2][0][0].split()[3:], ["67"] * 3)
         self.assertIn("field kosong", out.getvalue())
         with mock.patch.object(device, "sesi_android", return_value=sesi), \
                 mock.patch.object(device, "dump_ui", return_value=ui("Cari", hint="Cari")), \
@@ -100,6 +107,11 @@ class DeviceParsing(unittest.TestCase):
             self.assertEqual(act.call_args[0][2], "input tap 10 20")
             with self.assertRaises(common.Gagal):
                 device.cli(["tap", "10", "20", "--ulang", "0"])
+
+    def test_jumlah_ctrl_backspace(self):
+        self.assertIn("-lt 2 ]", device.hapus_kata_cmd("a" * 300))  # satu kata + 1 cadangan
+        self.assertIn("-lt 4 ]", device.hapus_kata_cmd("kata, satu"))  # kata, koma, kata + 1 cadangan
+        self.assertIn(f"-lt {device.KATA_MAKS} ]", device.hapus_kata_cmd("a " * 1000))
 
     def test_ketik_teks_diawali_strip(self):
         self.assertEqual(device.build_parser().parse_args(["ketik", "--", "-x"]).teks, "-x")

@@ -40,7 +40,12 @@ from common import (ANIMATION_SETTINGS, CRASH_FILE, CRASH_MAKS_BARIS, HASIL_DIR,
 
 LAUNCH_WAIT = 5  # detik tunggu app selesai membuka layar pertama
 CLEAR_KEYS = 500  # jumlah DEL pengosong field di Android < 13 (tanpa `input keycombination`)
-HAPUS_ULANG = 2  # putaran DEL sepanjang sisa teks bila Ctrl+A tidak memilih semua (field Flutter di Android 15)
+# field Flutter (Android 15): Ctrl+A hanya menghapus 1 huruf, DEL ±160 ms per huruf (300 huruf = 49 detik), tetapi
+# Ctrl+Backspace menghapus satu kata (sampai ±1000 huruf) dalam ±0,3 detik
+KATA_PER_HURUF = 1000  # Ctrl+Backspace tambahan per 1000 huruf kata panjang
+KATA_MAKS = 200  # batas Ctrl+Backspace per putaran
+HAPUS_TIMEOUT = 300  # detik per putaran hapus (DEL 500 huruf Flutter ±80 detik)
+RE_KATA = re.compile(r"\w+|[^\w\s]")  # perkiraan batas kata (huruf/angka, atau tanda baca) untuk Ctrl+Backspace
 SDK_KEYCOMBINATION = 33  # Android 13: `input keycombination` (Ctrl+A) tersedia
 SWIPE_MS = 300
 SWIPE_FRACTION_Y, SWIPE_FRACTION_X = 0.3, 0.35  # jarak swipe relatif tinggi/lebar layar
@@ -292,8 +297,9 @@ def batas_dump():
 
 
 def tanpa_elemen():
-    return (f"(daftar elemen tidak tersedia: dump UI lewat {batas_dump()} detik karena layar terus bergerak, mis. "
-            "preview kamera/scan QR atau carousel/animasi, atau HP lambat. Pakai screenshot + koordinat `tap x y`. "
+    return (f"(daftar elemen tidak tersedia: dump UI lewat {batas_dump()} detik karena app terus menggerakkan layarnya "
+            "sendiri walau animasi HP sudah dimatikan, mis. carousel/banner auto-slide, preview kamera/scan QR, atau "
+            "HP lambat. Pakai screenshot + koordinat `tap x y`. "
             f"Layar diam yang selalu begini: set env {ENV_DUMP} lebih besar)")
 
 
@@ -590,18 +596,29 @@ def cek_ketik(dev, text):
             f"diketik {len(text)}): sebagian tidak terkirim atau dibatasi app. Cek `layar` sebelum mencatat hasil")
 
 
+def hapus_kata_cmd(sisa):
+    """Ctrl+Backspace dari akhir field sebanyak perkiraan jumlah kata `sisa` (berlebih aman: field kosong tidak berubah)."""
+    n = min(KATA_MAKS, len(RE_KATA.findall(sisa)) + len(sisa) // KATA_PER_HURUF + 1)
+    return (f"input keyevent {KEY_MOVE_END}; i=0; while [ $i -lt {n} ]; do "
+            f"input keycombination {KEY_CTRL_LEFT} {KEY_DEL}; i=$((i+1)); done")
+
+
+def hapus_del_cmd(sisa):
+    """DEL sepanjang sisa teks dari akhir field (cadangan bila Ctrl+Backspace tidak didukung field)."""
+    return f"input keyevent {KEY_MOVE_END} " + " ".join([str(KEY_DEL)] * min(len(sisa), CLEAR_KEYS))
+
+
 def cmd_hapus_teks(_):
-    """Ctrl+A + DEL (hapus_teks_cmd), lalu isi field fokus dicek lewat dump UI: masih berisi = DEL sepanjang sisa teks
-    dari akhir field, sampai HAPUS_ULANG kali. Tetap berisi = GAGAL, bukan OK."""
+    """Ctrl+A + DEL (hapus_teks_cmd), lalu isi field fokus dicek lewat dump UI: masih berisi = Ctrl+Backspace per kata,
+    lalu DEL sepanjang sisa teks. Tetap berisi = GAGAL, bukan OK."""
     sesi = sesi_android()
     dev = sesi.device()
     dev.shell(hapus_teks_cmd())
     sisa = teks_fokus(dev)
-    for _ in range(HAPUS_ULANG):
+    for putaran in (hapus_kata_cmd, hapus_del_cmd):
         if not sisa:
             break
-        dels = " ".join([str(KEY_DEL)] * min(len(sisa), CLEAR_KEYS))  # batas panjang perintah adb
-        dev.shell(f"input keyevent {KEY_MOVE_END} {dels}")
+        dev.shell(putaran(sisa), timeout=HAPUS_TIMEOUT)
         sisa = teks_fokus(dev)
     if sisa:  # panjang saja: isi field bisa password
         raise Gagal(f"hapus-teks: field masih berisi {len(sisa)} karakter setelah dihapus berulang; isi lama akan ikut "

@@ -73,7 +73,7 @@ Input `.app`/`.zip` berisi `.app` = app iOS. Hanya iOS Simulator di macOS + Xcod
 
 | Perintah | Fungsi |
 |---|---|
-| `device.py layar [nama]` | screenshot + daftar elemen `#n Class text=.. (x,y) clickable`. Animasi HP dimatikan selama sesi (dikembalikan saat `reset`), jadi carousel/transisi biasanya tetap terbaca. Di layar kamera/scan QR, atau carousel yang terus berganti sendiri, daftar elemen bisa tidak tersedia (dump dihentikan setelah 8 detik): baca screenshot, pakai `tap x y`. Layar diam juga begitu (HP lambat) → minta user set env `APK_EDGE_DUMP_DETIK=20` |
+| `device.py layar [nama]` | screenshot + daftar elemen `#n Class text=.. (x,y) clickable`. Animasi HP dimatikan selama sesi (dikembalikan saat `reset`), tapi animasi buatan app (carousel/banner auto-slide Flutter, preview kamera/scan QR) tetap jalan: di layar seperti itu daftar elemen tidak tersedia (dump dihentikan setelah 8 detik): baca screenshot, pakai `tap x y`. Layar diam juga begitu (HP lambat) → minta user set env `APK_EDGE_DUMP_DETIK=20` |
 | `device.py tap n` / `tap x y` | tap elemen nomor n dari `layar` terakhir (tulis `tap 3`, bukan `tap #3`: `#` tanpa kutip dibaca shell sebagai komentar) / koordinat |
 | `device.py tap n --ulang N` | N tap beruntun (maks 20) dalam satu perintah shell, jarak ±0,1 detik: uji tekan ganda/beruntun (Android saja) |
 | `device.py enter` | tombol Enter keyboard: submit field pencarian/form (Android saja), cek crash seperti aksi lain |
