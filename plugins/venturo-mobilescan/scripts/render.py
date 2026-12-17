@@ -326,7 +326,41 @@ def _ios_coverage_items(scan_meta):
     return "\n".join(items)
 
 
-def _notices(data, t, artifact, tool_list):
+def _ios_encryption_notice(encrypted, main_encrypted, dart_encrypted):
+    if not encrypted:
+        return ""
+    names = ", ".join(esc(name) for name in encrypted)
+    if main_encrypted or dart_encrypted:
+        notice = ('<div class="notice strong"><b>Analisis kode terbatas karena enkripsi FairPlay.</b> '
+                  f'Pemeriksaan simbol dan string dilewati pada {names}. '
+                  '<b>Temuan kode kosong BUKAN berarti aman.</b> Skor hanya mencakup bagian yang diperiksa. '
+                  'Pindai IPA tanpa enkripsi hasil ekspor Xcode (Ad Hoc / Development) '
+                  'atau artefak build tim sebelum diunggah ke TestFlight.</div>')
+    else:
+        notice = ('<div class="notice"><b>Framework terenkripsi.</b> '
+                  f'Pemeriksaan simbol dan string dilewati pada {names}.</div>')
+    return notice
+
+
+def _ios_code_notice(scan_meta):
+    encrypted = scan_meta.get("encrypted_binaries") or []
+    limited = scan_meta.get("code_limited", bool(encrypted))
+    main_encrypted = any("/" not in name for name in encrypted)
+    dart_encrypted = "Frameworks/App.framework/App" in encrypted
+    notice = _ios_encryption_notice(encrypted, main_encrypted, dart_encrypted)
+    if limited:
+        reasons = []
+        for key, skipped in (("macho", main_encrypted), ("dart", dart_encrypted)):
+            check = scan_meta.get(key) or {}
+            if not skipped and check.get("ran") is False and check.get("reason"):
+                reasons.append(esc(check["reason"]))
+        if reasons:
+            notice += ('<div class="notice strong"><b>Analisis kode iOS terbatas.</b> '
+                       + " ".join(reasons) + ' Skor hanya mencakup bagian yang diperiksa.</div>')
+    return notice
+
+
+def _platform_notice(t, tool_list):
     ios = t.get("platform") == "ios"
     if ios:
         notice = "" if t.get("flutter") else '<div class="notice"><b>IPA native.</b>Analisis terbatas pada paket dan konfigurasi.</div>'
@@ -346,15 +380,11 @@ def _notices(data, t, artifact, tool_list):
     else:
         notice = ""
 
-    scan_meta = data.get("scan_meta") or {}
-    encrypted_binaries = scan_meta.get("encrypted_binaries") if ios else None
-    if encrypted_binaries:
-        names = ", ".join(esc(name) for name in encrypted_binaries)
-        notice += ('<div class="notice strong"><b>Analisis kode terbatas karena enkripsi FairPlay.</b> '
-                   f'Pemeriksaan simbol dan string dilewati pada {names}. '
-                   '<b>Temuan kode kosong BUKAN berarti aman.</b> Skor hanya mencakup bagian yang diperiksa. '
-                   'Pindai IPA tanpa enkripsi hasil ekspor Xcode (Ad Hoc / Development) '
-                   'atau artefak build tim sebelum diunggah ke TestFlight.</div>')
+    return notice
+
+
+def _secret_notice(scan_meta, ios):
+    notice = ""
     gl = scan_meta.get("gitleaks") or {}
     if ios and "dart" not in scan_meta and gl.get("ran") is False:
         notice += ('<div class="notice strong"><b>Scan secret TIDAK dijalankan dengan Gitleaks.</b> '
@@ -364,11 +394,24 @@ def _notices(data, t, artifact, tool_list):
                    f'gitleaks diminta tapi tak jalan ({esc(gl.get("reason") or "alasan tak diketahui")}). '
                    'Temuan secret kosong karena scanner tak jalan, <b>BUKAN</b> berarti tak ada secret.</div>')
 
-    if gl.get("ran") and gl.get("not_scanned"):
-        notice += ('<div class="notice"><b>Tidak terbaca oleh scan secret.</b>"0 secret" hanya berlaku untuk '
-                   'file yang bisa dibaca gitleaks. Yang tidak terbaca: '
-                   + "; ".join(esc(x) for x in gl["not_scanned"]) + ".</div>")
+    return notice + _secret_exclusions(gl)
 
+
+def _secret_exclusions(gl):
+    if not gl.get("ran") or not gl.get("not_scanned"):
+        return ""
+    return ('<div class="notice"><b>Tidak terbaca oleh scan secret.</b>"0 secret" hanya berlaku untuk '
+            'file yang bisa dibaca gitleaks. Yang tidak terbaca: '
+            + "; ".join(esc(x) for x in gl["not_scanned"]) + ".</div>")
+
+
+def _notices(data, t, artifact, tool_list):
+    ios = t.get("platform") == "ios"
+    notice = _platform_notice(t, tool_list)
+    scan_meta = data.get("scan_meta") or {}
+    if ios:
+        notice += _ios_code_notice(scan_meta)
+    notice += _secret_notice(scan_meta, ios)
     mc = data.get("must_check") or []
     if mc:   # aturan akses backend: tak terlihat dari APK, dampaknya seluruh data -> tampil paling atas
         notice += ('<div class="notice strong"><b>Wajib dicek: aturan akses backend.</b>'

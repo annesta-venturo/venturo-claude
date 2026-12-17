@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import zipfile
+import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -32,6 +33,7 @@ import render as rnd         # noqa: E402  (renderer)
 from doctor import check_python, doctor, ios_ready  # noqa: E402  (cek tool di mesin)
 
 VERSION = "0.3"
+EXIT_IOS_LIMITED = 3
 # gitleaks: env eksplisit menang, selain itu cari di PATH (instalasi normal brew/distro)
 GITLEAKS = Path(os.environ.get("MOBILESCAN_GITLEAKS") or shutil.which("gitleaks") or "gitleaks")
 
@@ -536,16 +538,17 @@ def run_ios(ipa: Path, a: argparse.Namespace) -> int:
             reason = "Ruang disk tidak cukup. Kosongkan ruang untuk ekstraksi IPA."
         print(f"IPA tak bisa dipindai: {ipa}. {reason}", file=sys.stderr)
         return 2
-    except (zipfile.BadZipFile, ValueError) as e:
+    except (zipfile.BadZipFile, zlib.error, EOFError, ValueError) as e:
         print(f"IPA tak bisa dipindai: {ipa} ({e}). Pastikan file .ipa utuh dan hasil export Xcode.",
               file=sys.stderr)
         return 2
     deliver("ipa", report, ipa, a)
+    result = fail_under_gate(report["summary"]["score"], a.fail_under, ipa.name)
     if a.fail_under is not None and report["summary"]["in_scope"] and report["scan_meta"]["code_limited"]:
         print(f"GAGAL: cakupan analisis kode iOS terbatas untuk {ipa.name}. Periksa scan_meta di laporan.",
               file=sys.stderr)
-        return 2
-    return fail_under_gate(report["summary"]["score"], a.fail_under, ipa.name)
+        return result or EXIT_IOS_LIMITED
+    return result
 
 
 def deliver(kind: str, report: dict, artifact: Path, a: argparse.Namespace) -> None:
@@ -585,7 +588,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--stdout", action="store_true",
                     help="cetak hasil ke stdout (bukan file) untuk pipeline; --format json|html (default json)")
     ap.add_argument("--fail-under", type=int, metavar="N",
-                    help="exit 1 bila skor < N, exit 2 bila cakupan kode Flutter iOS terbatas (gate CI/CD)")
+                    help="exit 1 bila skor < N, exit 3 bila skor lolos tetapi cakupan kode Flutter iOS terbatas")
     ap.add_argument("-q", "--quiet", action="store_true", help="output minimal (ringkasan ke stderr)")
     ap.add_argument("--open", action="store_true", help="buka laporan HTML di browser setelah selesai")
     ap.add_argument("--source", metavar="REPO",

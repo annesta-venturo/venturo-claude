@@ -139,6 +139,12 @@ iOS = jalur tersendiri (bukan gabungan dengan `--source`). Perintahnya sama, tar
 "$PY" "${CLAUDE_PLUGIN_ROOT}/scripts/cli.py" "<path.ipa>" -o "$OUT" --format json
 ```
 
+Untuk IPA, exit `2` berarti input tidak valid atau scan gagal (misalnya memori atau disk habis).
+Dengan `--fail-under N`, exit `1` jika skor di bawah N, termasuk saat cakupan terbatas.
+Jika skor memenuhi ambang tetapi cakupan kode Flutter iOS terbatas, exit `3`.
+Laporan tetap tersedia untuk exit `1` dan `3`. Tanpa ambang, scan yang selesai menghasilkan
+exit `0` meskipun cakupan terbatas. Periksa `scan_meta.code_limited` dan alasan di laporan.
+
 Hasilnya laporan **format yang sama** (findings, severity, skor, HTML) dengan scan APK, jadi
 baca dan laporkan dengan cara yang sama (Langkah 3). Yang perlu kamu sampaikan jujur:
 - Temuan dengan dasar CVSS memakai v4.0. Catatan informasional seperti simbol native dan

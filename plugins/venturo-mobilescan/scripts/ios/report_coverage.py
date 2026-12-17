@@ -29,7 +29,7 @@ def report_coverage(summary: ScanSummary, *, gitleaks: dict) -> dict:
     entitlements_read = bool(meta.get("entitlements_read"))
     encrypted = meta.get("encrypted_binaries")
     return {
-        "code_limited": bool(encrypted or (summary.is_flutter and (dart_reason or macho_reason))),
+        "code_limited": bool(meta.get("macho_encrypted") or (summary.is_flutter and (dart_reason or macho_reason))),
         "dart": {"ran": dart_reason is None, "reason": dart_reason},
         "macho": {"ran": macho_reason is None, "source": parser, "reason": macho_reason},
         "entitlements": {"ran": entitlements_read, "source": meta.get("entitlements_source"),

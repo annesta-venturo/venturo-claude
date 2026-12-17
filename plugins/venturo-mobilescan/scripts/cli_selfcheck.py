@@ -11,12 +11,15 @@ import struct
 import sys
 import tempfile
 import zipfile
+import zlib
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
 import cli
 
+IOS_LIMITED_EXIT = 3
+MAX_SCORE = 100
 GATE_THRESHOLD = 70   # contoh ambang --fail-under di tes
 
 
@@ -307,6 +310,8 @@ def _check_ios_gitleaks(ipa: Path) -> None:
         assert coverage["gitleaks"] == {"requested": True, "ran": False, "reason": "gitleaks timeout"}
         html = cli.rnd.render(report)
         assert "gitleaks timeout" in html and "Skor cakupan terbatas" in html
+        notices = html.split('class="scope"')[0]
+        assert coverage["macho"]["reason"] in notices and coverage["dart"]["reason"] in notices
 
 
 def _ios_binaries() -> dict[str, bytes]:
@@ -333,8 +338,11 @@ def _check_ios_fairplay_case(ipa: Path, bins: dict[str, bytes], case: tuple) -> 
     with patch("ios.macho_analyzer._analyze_with_lief", return_value=None):
         code, out, err = _ios_invoke(ipa, "--no-gitleaks")
         gate_code, gate_out, gate_err = _ios_invoke(ipa, "--no-gitleaks", "--fail-under", "0")
+        low_code, low_out, low_err = _ios_invoke(ipa, "--no-gitleaks", "--fail-under", str(MAX_SCORE))
+    assert low_code == 1 and json.loads(low_out)["summary"]["score"] < MAX_SCORE, low_err
+    assert "skor" in low_err and "cakupan analisis kode iOS terbatas" in low_err
     assert code == 0, err
-    assert gate_code == 2 and "cakupan analisis kode iOS terbatas" in gate_err
+    assert gate_code == IOS_LIMITED_EXIT and "cakupan analisis kode iOS terbatas" in gate_err
     report = json.loads(out)
     coverage = report["scan_meta"]
     assert coverage["code_limited"] and json.loads(gate_out)["scan_meta"] == coverage
@@ -359,12 +367,38 @@ def _check_ios_fairplay(ipa: Path) -> None:
                  (enc, dart, ["Fixture"])):
         _check_ios_fairplay_case(ipa, bins, case)
 
-    for dart, expected_code in ((None, 2), (b"https://api.fixture.dev", 2), (bins["clear_dart"], 0)):
+    for dart, expected_code in ((None, IOS_LIMITED_EXIT), (b"https://api.fixture.dev", IOS_LIMITED_EXIT), (bins["clear_dart"], 0)):
         _write_ios_fixture(ipa, plistlib.dumps(IOS_INFO), main_bytes=main, dart_bytes=dart)
         with patch("ios.macho_analyzer._analyze_with_lief", return_value=None):
             code, out, err = _ios_invoke(ipa, "--no-gitleaks", "--fail-under", "0")
         assert code == expected_code, err
-        assert json.loads(out)["scan_meta"]["code_limited"] == (expected_code == 2)
+        assert json.loads(out)["scan_meta"]["code_limited"] == (expected_code == IOS_LIMITED_EXIT)
+
+
+def _check_ios_encrypted_sdk(ipa: Path) -> None:
+    bins = _ios_binaries()
+    sdk = "Frameworks/Vendor.framework/Vendor"
+    for main, expected in ((bins["clear_main"], 0), (b"unreadable", IOS_LIMITED_EXIT)):
+        _write_ios_fixture(ipa, plistlib.dumps(IOS_INFO), main_bytes=main, dart_bytes=bins["clear_dart"])
+        with zipfile.ZipFile(ipa, "a") as archive:
+            archive.writestr("Payload/Fixture.app/" + sdk, bins["encrypted"])
+        with patch("ios.macho_analyzer._analyze_with_lief", return_value=None):
+            code, out, err = _ios_invoke(ipa, "--no-gitleaks", "--fail-under", "0")
+        assert code == expected, err
+        report = json.loads(out)
+        meta = report["scan_meta"]
+        assert meta["encrypted_binaries"] == [sdk] and meta["code_limited"] == (expected == IOS_LIMITED_EXIT)
+        html = cli.rnd.render(report)
+        assert sdk in html and "Analisis kode terbatas karena enkripsi FairPlay" not in html
+        assert ("Analisis kode iOS terbatas." in html) == (expected == IOS_LIMITED_EXIT)
+
+
+def _check_ios_archive_errors(ipa: Path) -> None:
+    _write_ios_fixture(ipa, plistlib.dumps(IOS_INFO))
+    for error in (zlib.error("invalid compressed data"), EOFError()):
+        with patch("zipfile.ZipFile.extractall", side_effect=error):
+            code, out, err = _ios_invoke(ipa)
+        assert code == 2 and not out and "Pastikan file .ipa utuh" in err, err
 
 
 def _check_ios_bad_input(ipa: Path, tmp: str) -> None:
@@ -391,7 +425,9 @@ def _check_ios_bad_input(ipa: Path, tmp: str) -> None:
 def _check_ios_bundles(ipa: Path) -> None:
     _write_ios_fixture(ipa, plistlib.dumps(IOS_INFO))
     with zipfile.ZipFile(ipa, "a") as archive:
-        archive.writestr("Payload/Fixture.app/PlugIns/Extension.appex/Info.plist", plistlib.dumps(IOS_INFO))
+        extension = {**IOS_INFO, "CFBundleIdentifier": IOS_INFO["CFBundleIdentifier"] + ".extension",
+                     "CFBundleExecutable": "Extension"}
+        archive.writestr("Payload/Fixture.app/PlugIns/Extension.appex/Info.plist", plistlib.dumps(extension))
     code, out, err = _ios_invoke(ipa, "--no-gitleaks")
     assert code == 0 and json.loads(out)["target"]["package"] == IOS_INFO["CFBundleIdentifier"], (code, err)
 
@@ -421,6 +457,8 @@ def check_ios_cli() -> None:
         _check_ios_resource_errors(ipa)
         _check_ios_gitleaks(ipa)
         _check_ios_fairplay(ipa)
+        _check_ios_encrypted_sdk(ipa)
+        _check_ios_archive_errors(ipa)
         _check_ios_bad_input(ipa, tmp)
         _check_ios_bundles(ipa)
         _check_ios_web_ats(ipa)
