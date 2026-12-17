@@ -33,9 +33,10 @@ from pathlib import Path
 
 from akun import samar
 import regresi
-from common import (CRASH_FILE, CRASH_MAKS_BARIS, HASIL_DIR, PLATFORM_IOS, PNG_MAGIC, SESI_DIR, Device, Gagal, Sesi,
-                    TimeoutGagal, aapt_path, cek_env_platform, has_control, hp_asli_path, main, now_wib, parse_badging,
-                    pick_device, pointer_path, run, samarkan_rahasia, sesi_android, slug, to_int, untypeable)
+from common import (CRASH_FILE, CRASH_MAKS_BARIS, HASIL_DIR, PLATFORM_ANDROID, PLATFORM_IOS, PNG_MAGIC, SESI_DIR, Device,
+                    Gagal, Sesi, TimeoutGagal, aapt_path, has_control, hp_asli_path, jadi_platform, lepas_pointer, main,
+                    now_wib, parse_badging, pick_device, pointer_path, run, samarkan_rahasia, sesi_android, slug, to_int,
+                    untypeable)
 
 LAUNCH_WAIT = 5  # detik tunggu app selesai membuka layar pertama
 CLEAR_KEYS = 500  # jumlah DEL pengosong field di Android < 13 (tanpa `input keycombination`)
@@ -138,7 +139,6 @@ def tulis_sesi(a, apk, info, dev, folder=None):
     """Buat/lanjutkan folder sesi (Android dan iOS: dev cukup punya serial, info(), terpasang()). `folder` dari
     pemanggil yang sudah menghitungnya (ios.py menaruh .app di sana): tanggal tidak bergeser lewat tengah malam."""
     folder = folder or sesi_folder(info, a.lingkungan, a.uji_ulang)
-    cek_pointer(folder, info.get("platform"))  # sebelum apa pun ditulis
     session = folder / "session.json"
     baru = not session.exists()
     cek_terpasang(dev, info["package"], a, baru)
@@ -155,31 +155,8 @@ def tulis_sesi(a, apk, info, dev, folder=None):
         prev, temuan = regresi.temuan_uji_ulang(info, data["mulai"], folder, lingkungan=a.lingkungan)
         data.update(mode=regresi.UJI_ULANG, uji_ulang={"dari": prev.dir.name, "temuan": [f.get("kode") for f in temuan]})
     session.write_text(json.dumps(data, indent=2, ensure_ascii=False), "utf-8")
-    pointer_path().write_text(str(folder.resolve()), "utf-8")
+    pointer_path(info.get("platform")).write_text(str(folder.resolve()), "utf-8")
     return Sesi(folder)
-
-
-def cek_pointer(folder, platform):
-    """Tanpa ANDROID_SERIAL/IOS_UDID, Android dan iOS berbagi satu pointer sesi aktif. Sesi platform lain yang
-    kategorinya masih berjalan tidak boleh tergantikan diam-diam: record.py/report.py di terminal lain akan menulis
-    ke sesi yang salah. Sesi platform lain yang sudah tidak berjalan cukup disebut."""
-    cek_env_platform(ios=platform == PLATFORM_IOS)
-    try:
-        lama = Path(pointer_path().read_text("utf-8").strip())
-        lama_platform = json.loads((lama / "session.json").read_text("utf-8")).get("platform")
-    except (OSError, ValueError, AttributeError):
-        return
-    if lama.resolve() == folder.resolve() or lama_platform == platform:
-        return
-    nama = "iOS" if lama_platform == PLATFORM_IOS else "Android"
-    try:
-        berjalan = list(Sesi(lama).berjalan())
-    except (OSError, ValueError, AttributeError):  # progress.json sesi lain rusak/aneh: dianggap tidak berjalan
-        berjalan = []
-    if berjalan and not (os.environ.get("ANDROID_SERIAL") or os.environ.get("IOS_UDID")):
-        raise Gagal(f"sesi {nama} {lama.name} masih berjalan (kategori {', '.join(berjalan)}). Selesaikan dulu "
-                    "(record.py selesai), atau uji bersamaan dengan ANDROID_SERIAL dan IOS_UDID di terminal masing-masing.")
-    print(f"Catatan: sesi aktif {nama} ({lama.name}) diganti sesi ini.")
 
 
 def pasang_dan_buka(dev, sesi, apk, hapus_lama):
@@ -203,7 +180,6 @@ def cmd_setup(a):
     apk = Path(a.apk).resolve()
     if not apk.is_file():
         raise Gagal(f"file APK tidak ada: {apk}")
-    cek_env_platform(ios=False)  # sebelum folder sesi ditulis
     info = apk_info(apk)
     dev = Device(pick_device())
     sesi = tulis_sesi(a, apk, info, dev)
@@ -611,6 +587,7 @@ def cmd_reset(_):
     dev.shell(f"am force-stop {shlex.quote(sesi.pkg)}", check=False)  # kamera/flash app tidak menyala terus; tidak di-uninstall
     path.unlink(missing_ok=True)
     sesi.log("reset HP (setelan awal dikembalikan, app ditutup)")
+    lepas_pointer(sesi)  # sesi selesai: tidak lagi dianggap aktif (laporan: report.py --sesi)
     print(f"OK HP direset: setelan sebelum sesi dikembalikan, {perms} izin app diberikan lagi, app {sesi.pkg} ditutup")
 
 
@@ -676,6 +653,7 @@ def build_parser():
 
 def cli(argv):
     a = build_parser().parse_args(argv)
+    jadi_platform(PLATFORM_ANDROID)
     a.fn(a)
 
 

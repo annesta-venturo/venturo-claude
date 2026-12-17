@@ -127,7 +127,7 @@ def cmd_case(sesi, a):
         rec["ulang"] = cek_ulang(sesi, a.ulang)
     terputus = None
     try:
-        rec["screenshot"] = bukti_case(sesi, a.shot, kode)
+        rec["screenshot"] = "" if a.tanpa_shot else bukti_case(sesi, a.shot, kode)
     except Terputus as e:  # case tetap tersimpan (tanpa screenshot), lalu HP TERPUTUS menjeda kategori
         rec["screenshot"], terputus = "", e
     sesi.append_jsonl("cases.jsonl", rec)
@@ -273,7 +273,10 @@ def build_parser():
     s.add_argument("--catatan")
     s.add_argument("--temuan", action="append")
     s.add_argument("--ulang", action="append", help="kode temuan sesi sebelumnya yang diuji ulang (mode --uji-ulang)")
-    s.add_argument("--shot", help="screenshot bukti dari shots/ sesi (default: layar saat case dicatat)")
+    bukti = s.add_mutually_exclusive_group()
+    bukti.add_argument("--shot", help="screenshot bukti dari shots/ sesi (default: layar saat case dicatat)")
+    bukti.add_argument("--tanpa-shot", action="store_true",
+                       help="tanpa screenshot: layar sedang menampilkan password/token (screenshot tidak disamarkan)")
     s.set_defaults(fn=cmd_case)
     s = sub.add_parser("temuan")
     for name in ("kategori", "judul", "layar", "expected", "actual"):

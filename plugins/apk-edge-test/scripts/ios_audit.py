@@ -90,24 +90,25 @@ def entitlement_issues(app):
 
 
 def isi_app(app):
-    """(nama relatif, isi) file di .app yang perlu dicek secret (symlink dilewati: bisa menunjuk ke luar app);
-    (None, None) lalu berhenti bila total melebihi batas yang sama seperti APK."""
+    """(nama relatif, isi) file di .app yang perlu dicek secret, file besar (kernel_blob.bin) per potongan (symlink
+    dilewati: bisa menunjuk ke luar app); (None, None) lalu berhenti bila total melebihi batas yang sama seperti APK."""
     total = 0
     for p in sorted(Path(app).rglob("*")):
         try:
             if p.is_symlink() or not p.is_file() or p.suffix.lower() in audit.SKIP_EXT:
                 continue
             size = p.stat().st_size
-            if size > audit.MAX_ENTRY:
-                continue
-            if total + size > audit.MAX_TOTAL:  # dicek sebelum dibaca: file yang melewati batas tidak dimuat
-                yield None, None
-                return
-            data = p.read_bytes()
-        except OSError:  # izin/terhapus saat dipindai: dilewati (tidak dihitung ke batas), audit tetap jalan
+        except OSError:  # terhapus saat dipindai: dilewati
             continue
+        if total + size > audit.MAX_TOTAL:  # dicek sebelum dibaca: file yang melewati batas tidak dimuat
+            yield None, None
+            return
         total += size
-        yield str(p.relative_to(app)), data
+        try:
+            with p.open("rb") as f:
+                yield from ((str(p.relative_to(app)), data) for data in audit.potongan(f))
+        except OSError:  # izin ditolak: dilewati, audit tetap jalan
+            continue
 
 
 def secret_app(app):

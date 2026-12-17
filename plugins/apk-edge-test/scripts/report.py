@@ -45,6 +45,24 @@ RE_DATA_URI = re.compile(r"(data:image/png;base64,[A-Za-z0-9+/=]+)")
 PNG_HEAD_B64 = 44  # 44 karakter base64 = 33 byte: cukup untuk header IHDR (lebar, tinggi)
 PNG_SIZE = slice(16, 24)  # offset lebar+tinggi (big-endian uint32) di header PNG
 ISO_DATE_LEN = len("YYYY-MM-DD")
+THUMB_LEBAR = 144  # px: 2x lebar tampil .tshot (72px), tetap tajam di PDF; ±20 KB per case, bukan screenshot utuh
+THUMB_TIMEOUT = 300  # detik untuk semua thumbnail satu laporan
+THUMB_DIR = "thumb"  # di dalam shots/ sesi: lolos cek img_data
+# Windows: perkecil lewat .NET System.Drawing (tanpa dependensi); daftar file lewat env agar path berspasi aman
+PS_THUMB = r"""Add-Type -AssemblyName System.Drawing
+$w = [int]$env:APK_THUMB_LEBAR
+foreach ($f in ($env:APK_THUMB_FILES -split "`n")) {
+  try {
+    $img = [System.Drawing.Image]::FromFile($f)
+    $h = [int][Math]::Max(1, $img.Height * $w / $img.Width)
+    $bmp = New-Object System.Drawing.Bitmap $w, $h
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $g.DrawImage($img, 0, 0, $w, $h)
+    $bmp.Save((Join-Path $env:APK_THUMB_DIR ([IO.Path]::GetFileName($f))), [System.Drawing.Imaging.ImageFormat]::Png)
+    $g.Dispose(); $bmp.Dispose(); $img.Dispose()
+  } catch { }
+}"""
 BROWSERS = [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
             r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
             r"C:\Program Files\Google\Chrome\Application\chrome.exe",
@@ -96,6 +114,34 @@ def img_data(path, shots_dir):
     except OSError:
         return ""
     return DATA_URI_PREFIX + base64.b64encode(data).decode() if data.startswith(PNG_MAGIC) else ""
+
+
+def buat_thumbnail(paths, thumb_dir):
+    """Perkecil screenshot case ke thumb_dir (lebar THUMB_LEBAR): sips di macOS, System.Drawing di Windows. Tool tidak
+    ada/gagal: dilewati, case memakai screenshot utuh. Thumbnail yang sudah ada tidak dibuat ulang."""
+    todo = [str(p) for p in paths if not (thumb_dir / p.name).is_file()]
+    if not todo:
+        return
+    thumb_dir.mkdir(exist_ok=True)
+    try:
+        if shutil.which("sips"):
+            for p in todo:
+                subprocess.run(["sips", "--resampleWidth", str(THUMB_LEBAR), p, "--out", str(thumb_dir / Path(p).name)],
+                               capture_output=True, timeout=THUMB_TIMEOUT)
+        elif shutil.which("powershell"):
+            env = {**os.environ, "APK_THUMB_LEBAR": str(THUMB_LEBAR), "APK_THUMB_DIR": str(thumb_dir),
+                   "APK_THUMB_FILES": "\n".join(todo)}
+            subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", PS_THUMB], env=env,
+                           capture_output=True, timeout=THUMB_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
+        pass  # laporan tetap jadi dengan screenshot utuh
+
+
+def shot_case(path, shots_dir):
+    """Data URI bukti case: thumbnail bila ada (buat_thumbnail), selain itu screenshot utuh; kosong bila screenshot
+    bukan PNG di shots/ sesi."""
+    utuh = img_data(path, shots_dir)
+    return utuh and (img_data(Path(shots_dir) / THUMB_DIR / Path(path).name, shots_dir) or utuh)
 
 
 def png_size(uri):
@@ -415,7 +461,8 @@ def isi_utama(sesi, s, cases, progress):
     """Isi <main>. Mode uji ulang: hasil uji ulang (bagian regresi) tepat setelah kalimat pembuka."""
     audit = load_audit(sesi)
     shots = sesi.dir / "shots"
-    bukti = [{**c, "shot": img_data(c.get("screenshot"), shots)} for c in cases]  # hanya PNG di shots/ sesi
+    buat_thumbnail([Path(c["screenshot"]) for c in cases if img_data(c.get("screenshot"), shots)], shots / THUMB_DIR)
+    bukti = [{**c, "shot": shot_case(c.get("screenshot"), shots)} for c in cases]  # hanya PNG di shots/ sesi
     groups, items = group_cases(bukti, progress), build_items(sesi, cases, audit)
     reg = regresi.regresi(sesi, regresi.sesi_sebelumnya(sesi))
     ringkas = f"{matrix(groups, cases)}\n{meta(s, progress, items)}\n"

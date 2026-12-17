@@ -17,6 +17,7 @@ import device  # noqa: E402
 import ios  # noqa: E402
 import ios_audit  # noqa: E402
 import report  # noqa: E402
+import security_audit as audit  # noqa: E402
 
 BOOTED = json.dumps({"devices": {
     "com.apple.CoreSimulator.SimRuntime.iOS-17-2": [{"udid": "U1", "name": "iPhone 15", "state": "Booted"},
@@ -71,17 +72,12 @@ class Simulator(unittest.TestCase):
         pasang.assert_not_called()  # tanpa persetujuan user (--pasang-axe) tidak ada yang dipasang
         sim.assert_not_called()  # AXe yang belum ada disebut sebelum cek Simulator
 
-    def test_env_platform_lain_ditolak(self):
+    def test_pointer_ios_terpisah(self):
         with mock.patch.dict(common.os.environ, {"ANDROID_SERIAL": "R58"}, clear=True):
-            with self.assertRaisesRegex(common.Gagal, "ANDROID_SERIAL"):
-                common.cek_env_platform(ios=True)
-            common.cek_env_platform(ios=False)
-        with mock.patch.dict(common.os.environ, {"IOS_UDID": "U1"}, clear=True):
-            with self.assertRaisesRegex(common.Gagal, "IOS_UDID"):
-                common.cek_env_platform(ios=False)
-            common.cek_env_platform(ios=True)
-        with mock.patch.dict(common.os.environ, {"IOS_UDID": "U1", "ANDROID_SERIAL": "R58"}, clear=True):
-            common.cek_env_platform(ios=False)  # pointer Android memakai ANDROID_SERIAL: aman
+            self.assertEqual(common.pointer_path(common.PLATFORM_IOS).name, ".sesi-aktif-ios")
+        with mock.patch.dict(common.os.environ, {"IOS_UDID": "U1", common.ENV_PLATFORM: common.PLATFORM_IOS}, clear=True):
+            self.assertEqual(common.pointer_path().name, ".sesi-aktif-ios-u1")
+            self.assertEqual(common.pointer_path(common.PLATFORM_ANDROID).name, ".sesi-aktif")
 
     def test_skrip_android_menolak_sesi_ios(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -248,13 +244,25 @@ class AppIos(unittest.TestCase):
                 ios.ekstrak(zpath, dst)
             chmod.assert_not_called()  # entri '..' tidak mengubah izin file di luar folder ekstrak
 
-    def test_hapus_teks_per_kelompok_batas_axe(self):
+    def test_hapus_teks_sampai_field_kosong(self):
+        def layar(*isi):
+            return [{"text": t, "editable": True} for t in isi] + [{"text": "Simpan", "editable": False}], None
         sesi, dev = mock.Mock(), mock.Mock()
-        with mock.patch.object(ios, "aktif", return_value=(sesi, dev)), mock.patch.object(ios, "selesai_aksi"):
+        dev.elements.side_effect = [layar("", "a" * 300), layar("", "a" * 200), layar("", "a" * 100), layar("", ""),
+                                    layar("", "")]
+        with mock.patch.object(ios, "aktif", return_value=(sesi, dev)), mock.patch.object(ios, "selesai_aksi") as ok:
             ios.cmd_hapus_teks(None)
         jumlah = [len(c[0][1]) for c in dev.ui.call_args_list]
         self.assertTrue(all(n <= ios.KEYS_PER_PERINTAH for n in jumlah))  # AXe: "must not exceed 100 keys"
-        self.assertEqual(sum(jumlah), ios.HAPUS_MAKS)
+        self.assertEqual(sum(jumlah), 400)  # 300 karakter terhapus semua, bukan berhenti di 200
+        self.assertIn("field kosong", ok.call_args[0][2])
+        dev.elements.side_effect = [layar(""), layar("")]
+        with mock.patch.object(ios, "aktif", return_value=(sesi, dev)), mock.patch.object(ios, "selesai_aksi") as ok:
+            ios.cmd_hapus_teks(None)
+        self.assertIn("tidak berubah", ok.call_args[0][2])
+        dev.elements.side_effect = [layar(str(n)) for n in range(ios.HAPUS_PUTARAN_MAKS + 1)]
+        with mock.patch.object(ios, "aktif", return_value=(sesi, dev)), self.assertRaisesRegex(common.Gagal, "belum kosong"):
+            ios.cmd_hapus_teks(None)  # isi terus berubah: GAGAL, bukan OK
 
     def test_ui_timeout_dan_ukuran_nol(self):
         with mock.patch.object(ios.shutil, "which", return_value="axe"), \
@@ -419,12 +427,21 @@ class AuditIos(unittest.TestCase):
         self.assertEqual(issues[0]["severity"], "high")
         self.assertTrue(any("di dalam app iOS" in i["title"] for i in issues[1:]))
 
+    def test_file_besar_dipindai_per_potongan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = buat_app(tmp)
+            (app / "kernel_blob.bin").write_bytes(b"x" * 90 + b"AKIAABCDEFGHIJKLMNOP" + b"x" * 90)
+            with mock.patch.object(audit, "MAX_ENTRY", 100), mock.patch.object(audit, "CHUNK_OVERLAP", 40):
+                issues = ios_audit.secret_app(app)  # key terbelah di batas potongan pertama
+        self.assertTrue(any("AKIAAB" in json.dumps(i) for i in issues))
+
     def test_file_tak_terbaca_dilewati(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = buat_app(tmp)
             (app / "config.json").write_text('{"aws": "AKIAABCDEFGHIJKLMNOP"}')
-            with mock.patch.object(Path, "read_bytes", side_effect=PermissionError("ditolak")):
+            with mock.patch.object(Path, "open", side_effect=PermissionError("ditolak")):
                 self.assertEqual(list(ios_audit.isi_app(app)), [])  # bukan traceback
+            with mock.patch.object(Path, "read_bytes", side_effect=PermissionError("ditolak")):
                 (app / "embedded.mobileprovision").write_text("x")
                 self.assertEqual(ios_audit.entitlement_issues(app), [])
 
@@ -485,6 +502,26 @@ class SesiIos(unittest.TestCase):
                 mock.patch.object(dev, "launch") as launch:
             dev.grant("id.x", [])  # app memang tidak berjalan: tidak dibuka
         launch.assert_not_called()
+        with mock.patch.object(dev, "is_running", side_effect=[True, True, False]), mock.patch.object(dev, "simctl"), \
+                mock.patch.object(dev, "launch") as launch, mock.patch.object(ios.time, "sleep"):
+            dev.grant("id.x", [])  # PID lama masih terdaftar sesaat: ditunggu, lalu dibuka lagi
+        launch.assert_called_once_with("id.x")
+        with mock.patch.object(dev, "is_running", return_value=True), mock.patch.object(dev, "simctl"), \
+                mock.patch.object(dev, "launch") as launch, mock.patch.object(ios.time, "sleep"):
+            dev.grant("id.x", [])  # app tidak ditutup privacy reset: tidak di-launch ulang
+        launch.assert_not_called()
+
+    def test_app_lama_basi_tidak_dipasang_lagi(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            siap, dst, lama = (Path(tmp) / n for n in ("app-baru", "app", "app-lama"))
+            for d, isi in ((siap, "baru"), (dst, "kini"), (lama, "basi")):
+                d.mkdir()
+                (d / "v").write_text(isi)
+            tertukar = []
+            with mock.patch.object(ios.shutil, "rmtree"), self.assertRaises(OSError):
+                ios.tukar_app(siap, dst, lama, tertukar)  # app-lama basi tidak terhapus: replace gagal
+            self.assertEqual(tertukar, [])  # pemanggil tidak memasang app-lama basi
+            self.assertEqual((dst / "v").read_text(), "kini")
 
     def test_crash_clear_menggeser_penanda(self):
         with tempfile.TemporaryDirectory() as tmp:

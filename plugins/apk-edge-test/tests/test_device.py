@@ -483,26 +483,24 @@ class LayarDanReset(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=True):
             self.assertIsNone(device.dump_ui(dev))  # tetap screenshot saja, bukan GAGAL
 
-    def test_pointer_platform_lain(self):
+    def test_pointer_per_platform(self):
         with tempfile.TemporaryDirectory() as tmp:
             ios_dir, android_dir = Path(tmp) / "ios", Path(tmp) / "android"
             for d, data in ((ios_dir, {"platform": common.PLATFORM_IOS}), (android_dir, {})):
                 d.mkdir()
                 (d / "session.json").write_text(json.dumps(data))
-            pointer = Path(tmp) / ".sesi-aktif"
-            pointer.write_text(str(ios_dir))
-            out = io.StringIO()
-            with mock.patch.object(device, "pointer_path", return_value=pointer), \
-                    mock.patch.dict(os.environ, {}, clear=True), redirect_stdout(out):
-                device.cek_pointer(android_dir, None)  # sesi iOS tidak berjalan: cukup disebut
-                self.assertIn("sesi aktif iOS", out.getvalue())
-                device.cek_pointer(ios_dir, common.PLATFORM_IOS)  # sesi yang sama: diam
-                (ios_dir / "progress.json").write_text(json.dumps({"edge-input": {"mulai": 1}}))
-                with self.assertRaisesRegex(common.Gagal, "masih berjalan"):
-                    device.cek_pointer(android_dir, None)  # sesi iOS berjalan di terminal lain: ditolak
-            with mock.patch.object(device, "pointer_path", return_value=pointer), \
-                    mock.patch.dict(os.environ, {"ANDROID_SERIAL": "R58"}, clear=True), redirect_stdout(io.StringIO()):
-                device.cek_pointer(android_dir, None)  # pointer terpisah per device: boleh
+            with mock.patch.object(common, "SESI_DIR", Path(tmp)), mock.patch.dict(os.environ, {}, clear=True):
+                common.pointer_path(common.PLATFORM_ANDROID).write_text(str(android_dir))
+                common.pointer_path(common.PLATFORM_IOS).write_text(str(ios_dir))
+                with self.assertRaisesRegex(common.Gagal, "sama-sama aktif"):
+                    common.Sesi.aktif()  # record.py tanpa APK_PLATFORM: tidak menebak
+                common.jadi_platform(common.PLATFORM_ANDROID)  # cli device.py
+                self.assertEqual(common.sesi_android().dir, android_dir)  # bukan sesi iOS yang setup belakangan
+                common.lepas_pointer(common.Sesi(ios_dir))  # sesi lain: pointer Android tetap
+                self.assertEqual(common.Sesi.aktif().dir, android_dir)
+                common.lepas_pointer(common.Sesi(android_dir))  # reset Android
+                os.environ.pop(common.ENV_PLATFORM)
+                self.assertEqual(common.Sesi.aktif().dir, ios_dir)  # tinggal satu sesi aktif: dipakai
 
     def test_batas_dump_dari_env(self):
         with mock.patch.dict(os.environ, {}, clear=True):

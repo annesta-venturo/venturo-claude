@@ -30,6 +30,8 @@ RE_FLUTTER_ERROR = re.compile(r"Unhandled Exception|EXCEPTION CAUGHT BY|overflow
 # memicu CRASH TERDETEKSI; baris iOS = buatan ios.baris_crash_ips (bukan teks log app Android yang kebetulan mirip)
 RE_CRASH_BERAT = re.compile(r"FATAL EXCEPTION|ANR in |Fatal signal|Unhandled Exception|^\d\d-\d\d [\d:.]+ iOS crash \S+: ")
 PLATFORM_IOS = "ios"  # session.json "platform"; tanpa key = Android
+PLATFORM_ANDROID = "android"  # hanya untuk APK_PLATFORM / pointer, tidak ditulis ke session.json
+ENV_PLATFORM = "APK_PLATFORM"  # diisi device.py/destruct.py/security_audit.py/ios.py; skrip bersama: pilihan user
 LOGCAT_WAKTU = slice(0, len("12-15 08:04:01.123"))  # awal baris `logcat -v time`
 RE_LOGCAT_WAKTU = re.compile(r"\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}")
 RE_LOGCAT_PID = re.compile(r"^\S+ \S+ \w/[^(]*\(\s*(\d+)\)")  # PID di baris `logcat -v time`
@@ -496,30 +498,57 @@ def mask_password(text, pw):
 PESAN_SESI_IOS = "sesi aktif adalah iOS: pakai ios.py (bukan device.py/destruct.py/security_audit.py)"
 
 
-def cek_env_platform(ios):
-    """Pointer sesi memakai ANDROID_SERIAL lalu IOS_UDID: env milik platform lain membuat sesi iOS dan Android
-    menulis/membaca pointer yang sama (sesi yang satu tertimpa yang lain)."""
-    if ios and os.environ.get("ANDROID_SERIAL"):
-        raise Gagal("ANDROID_SERIAL terpasang di terminal ini, sesi iOS akan menimpa pointer sesi Android. "
-                    "Jalankan ios.py di terminal lain atau `unset ANDROID_SERIAL` dulu.")
-    if not ios and os.environ.get("IOS_UDID") and not os.environ.get("ANDROID_SERIAL"):
-        raise Gagal("IOS_UDID terpasang di terminal ini, sesi Android akan menimpa pointer sesi iOS. "
-                    "Jalankan device.py di terminal lain, `unset IOS_UDID`, atau set ANDROID_SERIAL.")
-
-
 def sesi_android():
     """Sesi aktif untuk skrip khusus Android; sesi iOS ditolak sebelum ada yang diubah (mis. ukuran layar)."""
-    cek_env_platform(ios=False)
-    sesi = Sesi.aktif()
-    if sesi.data.get("platform") == PLATFORM_IOS:
+    sesi = Sesi.aktif()  # APK_PLATFORM=android diisi cli skrip Android: pointer Android
+    if sesi.data.get("platform") == PLATFORM_IOS:  # APK_SESI menunjuk sesi iOS
         raise Gagal(PESAN_SESI_IOS)
     return sesi
 
 
-def pointer_path():
-    """Pointer sesi aktif per HP/Simulator (ANDROID_SERIAL / IOS_UDID) agar dua device bisa dipakai bersamaan."""
-    serial = os.environ.get("ANDROID_SERIAL") or os.environ.get("IOS_UDID")
-    return SESI_DIR / (f".sesi-aktif-{slug(serial)}" if serial else ".sesi-aktif")
+def jadi_platform(platform):
+    """Tandai platform skrip yang berjalan (cli device.py/destruct.py/security_audit.py/ios.py): sesi aktif, pointer,
+    dan jeda saat terputus memakai pointer platform ini, bukan pointer platform lain."""
+    os.environ[ENV_PLATFORM] = platform
+
+
+def pointer_path(platform=None):
+    """Pointer sesi aktif per platform (Android .sesi-aktif, iOS .sesi-aktif-ios) dan per device (ANDROID_SERIAL /
+    IOS_UDID): sesi Android dan iOS tidak saling menimpa walau env device tidak di-set."""
+    platform = platform or os.environ.get(ENV_PLATFORM) or PLATFORM_ANDROID
+    if platform == PLATFORM_IOS:
+        base, serial = ".sesi-aktif-ios", os.environ.get("IOS_UDID")
+    else:
+        base, serial = ".sesi-aktif", os.environ.get("ANDROID_SERIAL")
+    return SESI_DIR / (f"{base}-{slug(serial)}" if serial else base)
+
+
+def baca_pointer(path):
+    """Folder sesi yang ditunjuk pointer, atau None bila pointer/sesinya tidak ada."""
+    try:
+        folder = path.read_text("utf-8").strip()
+    except OSError:
+        return None
+    return folder if folder and (Path(folder) / "session.json").exists() else None
+
+
+def lepas_pointer(sesi):
+    """Saat reset: pointer platform ini dilepas hanya bila menunjuk sesi yang direset (bukan sesi APK_SESI lain)."""
+    path = pointer_path()
+    if baca_pointer(path) and Path(baca_pointer(path)).resolve() == sesi.dir.resolve():
+        path.unlink(missing_ok=True)
+
+
+def folder_aktif():
+    """Folder sesi aktif. APK_PLATFORM (skrip khusus platform, atau user) memilih pointernya; tanpa itu (record.py,
+    report.py, akun.py, qr.py) sesi Android dan iOS yang sama-sama aktif tidak ditebak."""
+    if os.environ.get(ENV_PLATFORM):
+        return baca_pointer(pointer_path())
+    aktif = [f for f in (baca_pointer(pointer_path(p)) for p in (PLATFORM_ANDROID, PLATFORM_IOS)) if f]
+    if len(aktif) > 1:
+        raise Gagal("sesi Android dan iOS sama-sama aktif. Tulis platformnya di depan perintah, mis. "
+                    "`APK_PLATFORM=ios python3 record.py ...` (atau `android`), atau `reset` sesi yang sudah selesai.")
+    return aktif[0] if aktif else None
 
 
 class Sesi:
@@ -531,10 +560,7 @@ class Sesi:
 
     @classmethod
     def aktif(cls, folder=None):
-        folder = folder or os.environ.get("APK_SESI")
-        pointer = pointer_path()
-        if not folder and pointer.exists():
-            folder = pointer.read_text("utf-8").strip()
+        folder = folder or os.environ.get("APK_SESI") or folder_aktif()
         if not folder or not (Path(folder) / "session.json").exists():
             raise Gagal("belum ada sesi. Jalankan dulu: device.py setup <file.apk> (iOS: ios.py setup <App.zip>)")
         return cls(folder)

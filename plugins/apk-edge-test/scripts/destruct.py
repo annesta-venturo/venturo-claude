@@ -11,7 +11,7 @@ import argparse
 import re
 import shlex
 
-from common import NETWORK_SETTINGS, Gagal, main, radios_off, sesi_android, to_int
+from common import NETWORK_SETTINGS, PLATFORM_ANDROID, Gagal, jadi_platform, main, radios_off, sesi_android, to_int
 
 MONKEY_THROTTLE_MS = 150
 MONKEY_TIMEOUT = 600  # detik
@@ -145,6 +145,7 @@ def cli(argv):
     p.add_argument("aksi", choices=ACTIONS)
     p.add_argument("arg", nargs="?")
     a = p.parse_args(argv)
+    jadi_platform(PLATFORM_ANDROID)
     sesi = sesi_android()
     dev = sesi.device()
     result = ACTIONS[a.aksi](sesi, dev, a)

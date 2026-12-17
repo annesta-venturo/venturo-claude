@@ -19,7 +19,8 @@ import zlib
 from html import escape
 from pathlib import Path
 
-from common import PNG_MAGIC, Gagal, aapt_path, main, mask_password, now_wib, run, sesi_android
+from common import (PLATFORM_ANDROID, PNG_MAGIC, Gagal, aapt_path, jadi_platform, main, mask_password, now_wib, run,
+                    sesi_android)
 
 WADAH_APK = "APK"  # sebutan file yang diaudit di judul temuan (ios.py: "app iOS")
 
@@ -171,7 +172,8 @@ RE_IPV4 = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")
 OCTET_MAX = 255
 SKIP_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".ttf", ".otf", ".mp3", ".ogg", ".wav", ".mp4"}
 BYTES_PER_MB = 1 << 20
-MAX_ENTRY = 64 * BYTES_PER_MB
+MAX_ENTRY = 64 * BYTES_PER_MB  # file lebih besar (mis. kernel_blob.bin) dipindai per potongan sebesar ini
+CHUNK_OVERLAP = 4096  # secret/URL yang terbelah di batas potongan tetap utuh di potongan berikutnya
 MAX_TOTAL_MB = 1024  # zip bomb: total isi yang dibaca dibatasi 1 GB
 MAX_TOTAL = MAX_TOTAL_MB * BYTES_PER_MB
 MAX_PER_KIND = 5
@@ -221,17 +223,28 @@ def find_secrets(name, data):
     return out
 
 
+def potongan(f):
+    """Isi file per potongan MAX_ENTRY (+ CHUNK_OVERLAP byte potongan sebelumnya): file besar tetap dipindai
+    tanpa dimuat utuh ke memori."""
+    sisa = b""
+    while data := f.read(MAX_ENTRY):
+        yield sisa + data
+        sisa = data[-CHUNK_OVERLAP:]
+
+
 def apk_entries(z):
-    """(nama, isi) entri APK yang perlu dicek; berhenti (None, None) bila total melebihi MAX_TOTAL."""
+    """(nama, isi) entri APK yang perlu dicek, file besar per potongan; berhenti (None, None) bila total melebihi
+    MAX_TOTAL."""
     total = 0
     for info in z.infolist():
-        if Path(info.filename).suffix.lower() in SKIP_EXT or info.file_size > MAX_ENTRY:
+        if Path(info.filename).suffix.lower() in SKIP_EXT:
             continue
         total += info.file_size
         if total > MAX_TOTAL:
             yield None, None
             return
-        yield info.filename, z.read(info)
+        with z.open(info) as f:
+            yield from ((info.filename, data) for data in potongan(f))
 
 
 def scan_apk(apk):
@@ -470,6 +483,7 @@ def cli(argv):
     if a.statis:
         print(json.dumps(static_issues(a.statis), indent=2, ensure_ascii=False))
         return
+    jadi_platform(PLATFORM_ANDROID)
     sesi = sesi_android()
     simpan_audit(sesi, static_issues(sesi.data["apk"]) + runtime_issues(sesi))
 

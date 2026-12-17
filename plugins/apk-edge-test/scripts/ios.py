@@ -31,7 +31,7 @@ import device
 import ios_audit
 import security_audit as audit
 from common import (CRASH_FILE, CRASH_MAKS_BARIS, PESAN_SESI_IOS, PLATFORM_IOS, PNG_MAGIC, RE_NAMA_APP, Gagal, Sesi,
-                    Terputus, TimeoutGagal, cek_env_platform, main, now_wib, run, slug)
+                    Terputus, TimeoutGagal, jadi_platform, lepas_pointer, main, now_wib, run, slug)
 
 SIMCTL = ("xcrun", "simctl")
 ENV_UDID = "IOS_UDID"
@@ -48,6 +48,7 @@ MODE_SHIFT, BIT_EXEC = 16, 0o111  # izin file Unix di ZipInfo.external_attr
 MIKRO_PER_MILI = 1000
 UDID = "<udid>"  # penanda posisi --udid di argumen tool UI
 KILL_CEK, KILL_JEDA = 10, 0.5  # cek app benar-benar mati setelah terminate: maks ±5 detik
+PRIVACY_CEK = 4  # simctl privacy bisa menutup app sesaat kemudian: tunggu maks ±2 detik sebelum memutuskan relaunch
 SIM_DEVICES = "CoreSimulator/Devices/"  # path proses di laporan .ips Simulator memuat .../Devices/<UDID>/...
 FRAME_KEYS = ("x", "y", "width", "height")
 ROOT = "Application"  # node seluruh layar di describe-ui/describe-all
@@ -55,7 +56,7 @@ EDITABLE = {"TextField", "SecureTextField", "TextView", "SearchField"}
 CLICKABLE = EDITABLE | {"Button", "Link", "Cell", "Switch", "Tab", "Slider", "MenuItem"}
 SECURE = "SecureTextField"
 KEY_HAPUS = 42  # HID usage Backspace
-HAPUS_MAKS = 200  # backspace pengosong field
+HAPUS_PUTARAN_MAKS = 20  # putaran backspace sampai isi field berhenti berubah (20 x 100 = 2000 karakter)
 KEYS_PER_PERINTAH = 100  # AXe key-sequence menolak > 100 tombol per perintah
 TEPI_BACK, BACK_JARAK = 2, 0.6  # back = swipe dari tepi kiri sampai 60% lebar layar
 SWIPE_DETIK = 0.3
@@ -199,7 +200,7 @@ class IosDevice:
         berikutnya tidak dibaca APP TIDAK BERJALAN."""
         berjalan = self.is_running(pkg)
         self.simctl("privacy", self.serial, "reset", "all", pkg)
-        if berjalan and not self.is_running(pkg):
+        if berjalan and tunggu_berhenti(self, pkg, PRIVACY_CEK):  # PID lama bisa masih terdaftar sesaat
             self.launch(pkg)
 
     def reset_state(self):
@@ -388,14 +389,15 @@ def pasang_ke_sesi(a, app, info, dev, hasil_ekstrak):
     folder = device.sesi_folder(info, a.lingkungan, a.uji_ulang)
     baru, siap, dst = not (folder / "session.json").exists(), folder / "app-baru", folder / "app"
     shutil.rmtree(siap, ignore_errors=True)
-    lama = folder / "app-lama"
+    lama, tertukar = folder / "app-lama", []
     try:
         siap.mkdir(parents=True)
         shutil.move(str(app), str(siap / app.name))  # dari tmp: harus pindah sebelum TemporaryDirectory dihapus
-        tukar_app(siap, dst, lama)
+        tukar_app(siap, dst, lama, tertukar)
         sesi = device.tulis_sesi(a, dst / app.name, info, dev, folder)
     except (Gagal, OSError) as e:
-        kembalikan_app(dst, lama)
+        if tertukar:  # app-lama hanya dipasang lagi bila memang salinan yang baru disingkirkan (bukan sisa basi)
+            kembalikan_app(dst, lama)
         shutil.rmtree(folder if baru else siap, ignore_errors=True)
         if isinstance(e, Gagal):
             raise
@@ -404,11 +406,13 @@ def pasang_ke_sesi(a, app, info, dev, hasil_ekstrak):
     return sesi
 
 
-def tukar_app(siap, dst, lama):
-    """Salinan lama disingkirkan utuh ke `lama` (bukan dihapus sebagian), lalu salinan baru dipasang."""
+def tukar_app(siap, dst, lama, tertukar):
+    """Salinan lama disingkirkan utuh ke `lama` (bukan dihapus sebagian), lalu salinan baru dipasang. `tertukar`
+    diisi True setelah `dst` pindah ke `lama`: app-lama basi (rmtree gagal diam-diam) tidak dipasang lagi."""
     shutil.rmtree(lama, ignore_errors=True)
     if dst.exists():
         os.replace(dst, lama)
+        tertukar.append(True)
     os.replace(siap, dst)
 
 
@@ -454,8 +458,7 @@ def app_info(app, simulator=True):
 # ---------- perintah ----------
 
 def aktif():
-    cek_env_platform(ios=True)
-    sesi = Sesi.aktif()
+    sesi = Sesi.aktif()  # APK_PLATFORM=ios diisi cli: pointer iOS
     if sesi.data.get("platform") != PLATFORM_IOS:
         raise Gagal("sesi aktif bukan iOS; untuk Android pakai device.py/destruct.py")
     return sesi, sesi.device()
@@ -467,7 +470,6 @@ def selesai_aksi(sesi, dev, label):
 
 
 def cmd_setup(a):
-    cek_env_platform(ios=True)  # sebelum apa pun diekstrak/ditulis
     dev = IosDevice(pilih_simulator()[0])
     with tempfile.TemporaryDirectory(prefix="apk-edge-ios-") as tmp:
         app = siapkan_app(a.app, tmp)
@@ -527,11 +529,34 @@ def cmd_ketik(a):
     selesai_aksi(sesi, dev, label)
 
 
+def isi_field(dev):
+    """Isi semua field yang bisa diketik di layar, urut tampil (AXe tidak menandai field yang fokus)."""
+    return [e["text"] for e in dev.elements()[0] if e["editable"]]
+
+
 def cmd_hapus_teks(_):
+    """Backspace per KEYS_PER_PERINTAH (batas AXe) sampai isi field berhenti berubah, jadi teks sepanjang apa pun
+    terhapus; masih berubah setelah HAPUS_PUTARAN_MAKS putaran = GAGAL, bukan OK."""
     sesi, dev = aktif()
-    for _ in range(0, HAPUS_MAKS, KEYS_PER_PERINTAH):  # dikirim per kelompok sesuai batas AXe
+    awal = sebelum = isi_field(dev)
+    for _ in range(HAPUS_PUTARAN_MAKS):
         dev.ui("keys", [KEY_HAPUS] * KEYS_PER_PERINTAH)
-    selesai_aksi(sesi, dev, "hapus-teks")
+        sesudah = isi_field(dev)
+        if sesudah == sebelum:
+            break
+        sebelum = sesudah
+    else:
+        raise Gagal(f"hapus-teks: isi field masih berkurang setelah {HAPUS_PUTARAN_MAKS * KEYS_PER_PERINTAH} backspace; "
+                    "field belum kosong, jalankan hapus-teks lagi")
+    selesai_aksi(sesi, dev, "hapus-teks" + catatan_hapus(awal, sebelum))
+
+
+def catatan_hapus(awal, akhir):
+    """Keterangan hasil hapus-teks dari isi field sebelum dan sesudah."""
+    if awal == akhir:
+        return " (isi field tidak berubah: sudah kosong, atau belum ada field yang fokus; tap field dulu)"
+    sisa = [b for a, b in zip(awal, akhir) if a != b and b]
+    return f" (field berubah tapi masih terbaca {sisa[0]!r}: placeholder, atau teks tidak terhapus)" if sisa else ": field kosong"
 
 
 def cmd_swipe(a):
@@ -557,9 +582,9 @@ def cmd_buka(_):
     selesai_aksi(sesi, dev, "buka app")
 
 
-def tunggu_berhenti(dev, pkg):
+def tunggu_berhenti(dev, pkg, cek=KILL_CEK):
     """True bila app sudah tidak berjalan; launchd bisa masih mendaftarkan PID sesaat setelah terminate."""
-    for _ in range(KILL_CEK):
+    for _ in range(cek):
         if not dev.is_running(pkg):
             return True
         time.sleep(KILL_JEDA)
@@ -590,6 +615,7 @@ def cmd_deny(_):
     sesi.data["izin_dicabut"] = ["all"]  # dicatat dulu: dikembalikan saat kategori berikutnya mulai/selesai dan reset
     sesi.save()
     dev.simctl("privacy", dev.serial, "revoke", "all", sesi.pkg)
+    tunggu_berhenti(dev, sesi.pkg, PRIVACY_CEK)  # revoke bisa menutup app sesaat kemudian: launch sesudahnya
     dev.launch(sesi.pkg)
     selesai_aksi(sesi, dev, "deny-permissions: semua izin privacy dicabut; app dibuka lagi (app mati di sini bukan crash)")
 
@@ -615,6 +641,7 @@ def cmd_reset(_):
     perms = sesi.grant_back(dev)
     dev.terminate(sesi.pkg)
     sesi.log("reset Simulator (izin dikembalikan, app ditutup)")
+    lepas_pointer(sesi)  # sesi selesai: tidak lagi dianggap aktif (laporan: report.py --sesi)
     print(f"OK Simulator direset: app ditutup, {'izin app dikembalikan' if perms else 'tidak ada izin yang dicabut'}")
 
 
@@ -685,6 +712,7 @@ def build_parser():
 
 def cli(argv):
     a = build_parser().parse_args(argv)
+    jadi_platform(PLATFORM_IOS)
     a.fn(a)
 
 

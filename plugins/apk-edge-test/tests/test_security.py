@@ -1,10 +1,13 @@
 """Cek security_audit.py (port security_test.go): python -m unittest discover tests"""
+import io
 import json
 import struct
 import sys
 import unittest
+import zipfile
 import zlib
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
@@ -59,6 +62,16 @@ class SecurityAudit(unittest.TestCase):
         titles = " | ".join(i["title"] for i in sa.manifest_issues(m))
         for want in ("di-debug", "Backup", "HTTP tanpa enkripsi", "1 komponen"):
             self.assertIn(want, titles)
+
+    def test_entri_apk_besar_per_potongan(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("assets/flutter_assets/kernel_blob.bin", b"x" * 90 + b"AKIAABCDEFGHIJKLMNOP" + b"x" * 90)
+        with zipfile.ZipFile(buf) as z, mock.patch.object(sa, "MAX_ENTRY", 100), \
+                mock.patch.object(sa, "CHUNK_OVERLAP", 40):
+            isi = list(sa.apk_entries(z))
+        self.assertGreater(len(isi), 1)
+        self.assertTrue(any(sa.find_secrets(nama, data) for nama, data in isi))
 
     def test_secrets_masked(self):
         found = sa.find_secrets("lib/libapp.so", b"key=AKIAABCDEFGHIJKLMNOP url=http://api.contoh.id/v1 ns=http://schemas.android.com/x")
