@@ -290,6 +290,31 @@ class DeviceParsing(unittest.TestCase):
                 record.cmd_temuan(sesi, a)
         self.assertIn("layar SAAT INI", out.getvalue())
 
+    def test_temuan_token_di_layar_tanpa_screenshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "session.json").write_text(json.dumps({"package": "a.b"}))
+            sesi = common.Sesi(tmp)
+            sesi.device = mock.Mock()
+            a = record.build_parser().parse_args(["temuan", "--kategori", "edge-keamanan", "--judul", "Token tampil",
+                                                  "--layar", "L", "--expected", "e", "--actual", "a", "--tingkat",
+                                                  "high", "--langkah", "s", "--tanpa-shot"])
+            with redirect_stdout(io.StringIO()):
+                record.cmd_temuan(sesi, a)
+            sesi.device.return_value.screenshot.assert_not_called()
+            self.assertEqual(sesi.read_jsonl("findings.jsonl")[0]["screenshot"], "")
+
+    def test_ketik_tanpa_field_fokus_diperingatkan(self):
+        with mock.patch.object(device, "field_fokus", return_value={}):
+            self.assertIn("tidak ada field teks yang fokus", device.cek_ketik(None, "abc"))
+        with mock.patch.object(device, "field_fokus", return_value=None):
+            self.assertEqual(device.cek_ketik(None, "abc"), "")  # dump tidak tersedia: tidak bisa dicek, bukan peringatan
+
+    def test_akun_google_ditolak_di_sesi_ios(self):
+        sesi = mock.Mock(pkg="a.b", data={"platform": common.PLATFORM_IOS})
+        with mock.patch.object(akun.Sesi, "aktif", return_value=sesi), \
+                self.assertRaisesRegex(common.Gagal, "hanya untuk Android"):
+            akun.cli(["--google", "qa.tim@gmail.com"])
+
     def test_crash_and_monkey(self):
         log = ("E/AndroidRuntime: FATAL EXCEPTION: main\nE/AndroidRuntime: Process: a.b, PID: 1\n"
                "E/ActivityManager: ANR in a.b\nI/flutter: [ERROR] Unhandled Exception: x\nI/Other: ok\n")

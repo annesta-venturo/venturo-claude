@@ -564,8 +564,8 @@ def hapus_teks_cmd():
 
 
 def field_fokus(dev):
-    """Atribut node field teks yang fokus menurut dump UI; None bila tidak bisa dicek (dump lewat batas waktu/gagal,
-    atau tidak ada field fokus)."""
+    """Atribut node field teks yang fokus menurut dump UI; {} bila dump terbaca tapi tidak ada field fokus; None bila
+    tidak bisa dicek (dump lewat batas waktu/gagal)."""
     xml_text = dump_ui(dev)
     if not xml_text:
         return None
@@ -574,13 +574,13 @@ def field_fokus(dev):
     except ET.ParseError:
         return None
     return next((n.attrib for n in root.iter("node")
-                 if n.get("focused") == "true" and "EditText" in n.get("class", "")), None)
+                 if n.get("focused") == "true" and "EditText" in n.get("class", "")), {})
 
 
 def teks_fokus(dev):
     """Isi field fokus ('' bila kosong atau hanya hint); None bila tidak bisa dicek."""
     node = field_fokus(dev)
-    if node is None:
+    if not node:  # tidak bisa dicek, atau tidak ada field fokus
         return None
     teks = node.get("text", "")
     return "" if teks == node.get("hint") else teks
@@ -602,6 +602,9 @@ def cek_ketik(dev, text):
         raise
     except Gagal:  # teks sudah terketik: dump gagal tidak boleh membuat `ketik` diulang (teks dobel)
         return ""
+    if node == {}:
+        return ("\nPERINGATAN: tidak ada field teks yang fokus setelah ketik: teks kemungkinan tidak masuk ke mana pun. "
+                "Tap field dulu, cek `layar` sebelum mencatat hasil")
     isi = node.get("text", "") if node is not None else ""
     if node is None or node.get("password") == "true" or urut_di(text, isi):
         return ""
@@ -622,9 +625,8 @@ def hapus_del_cmd(sisa):
 
 
 def hapus_berulang(dev, sisa):
-    """Putaran Ctrl+Backspace (Android 13+) lalu DEL dua kali selama field masih berisi; (isi field sesudahnya,
-    putaran terakhir masih memendekkan teks dari belakang?). Teks yang benar-benar tersisa tetap awalan teks
-    sebelumnya; placeholder yang muncul setelah field kosong bukan, jadi tidak dihitung berkurang."""
+    """Ctrl+Backspace (Android 13+) lalu DEL dua kali selama field berisi; (isi akhir, putaran terakhir masih
+    memendekkan teks dari belakang?). Placeholder yang muncul setelah field kosong bukan awalan teks lama."""
     kombinasi = dev.shell(f"{cek_sdk_kombinasi()} && echo YA", check=False) == "YA"
     berkurang = False
     for putaran in (hapus_kata_cmd, hapus_del_cmd, hapus_del_cmd)[not kombinasi:]:
@@ -637,8 +639,7 @@ def hapus_berulang(dev, sisa):
 
 
 def catatan_hapus(sisa):
-    """Keterangan hasil hapus-teks. Teks yang tidak berkurang sama sekali biasanya placeholder field kosong: dump UI
-    sebagian Android menaruhnya di `text` tanpa atribut hint (teks_fokus tidak bisa membedakannya)."""
+    """Keterangan hasil hapus-teks; sisa yang tidak memendek = placeholder di `text` tanpa atribut hint (sebagian HP)."""
     if sisa == "":
         return ": field kosong"
     if sisa is None:
@@ -648,10 +649,8 @@ def catatan_hapus(sisa):
 
 
 def cmd_hapus_teks(_):
-    """Ctrl+A + DEL (hapus_teks_cmd), lalu isi field fokus dicek lewat dump UI: masih berisi = Ctrl+Backspace per kata
-    (Android 13+; Android lama tanpa `input keycombination` langsung ke DEL), lalu DEL sepanjang sisa teks. Tetap
-    berisi dan putaran terakhir masih mengurangi isi = GAGAL, bukan OK; tidak berkurang lagi = peringatan
-    (placeholder)."""
+    """Ctrl+A + DEL (hapus_teks_cmd), lalu isi field fokus dicek lewat dump UI dan dihapus lagi (hapus_berulang).
+    Masih berisi dan masih memendek = GAGAL, bukan OK; tidak memendek lagi = peringatan (placeholder)."""
     sesi = sesi_android()
     dev = sesi.device()
     dev.shell(hapus_teks_cmd(), timeout=HAPUS_TIMEOUT)

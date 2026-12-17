@@ -15,7 +15,7 @@ import json
 import os
 import sys
 
-from common import Gagal, Sesi, akun_path, main, untypeable
+from common import PLATFORM_IOS, Gagal, Sesi, akun_path, main, untypeable
 
 PRIVATE_FILE_MODE = 0o600  # hanya pemilik yang bisa baca/tulis
 
@@ -69,15 +69,19 @@ def cli(argv):
     p = argparse.ArgumentParser(prog="akun.py")
     p.add_argument("--paket", help="package app (default: sesi aktif)")
     p.add_argument("--email")
-    p.add_argument("--google", metavar="EMAIL", help="akun login Google yang sudah ada di HP (tanpa password)")
+    p.add_argument("--google", metavar="EMAIL", help="Android: akun login Google yang sudah ada di HP (tanpa password)")
     p.add_argument("--hapus", action="store_true")
     a = p.parse_args(argv)
-    pkg = a.paket or Sesi.aktif().pkg
+    sesi = None if a.paket else Sesi.aktif()
+    pkg = a.paket or sesi.pkg
     if a.hapus:
         akun_path(pkg).unlink(missing_ok=True)
         print(f"Akun uji {pkg} dihapus.")
         return
     if a.google is not None:
+        if sesi and sesi.data.get("platform") == PLATFORM_IOS:
+            raise Gagal("--google hanya untuk Android: iOS Simulator tidak punya akun Google di perangkat, login Google "
+                        "meminta password. Simpan email + password akun itu: printf '%s' '<password>' | akun.py --email ..")
         simpan_google(pkg, a.google)
         print(f"Akun uji tersimpan untuk {pkg}: {petunjuk_login({'email': a.google.strip(), 'google': True})}")
         return

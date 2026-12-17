@@ -206,7 +206,9 @@ def potongan_logcat(sesi):
 def cmd_temuan(sesi, a):
     check_kategori(a.kategori)
     n = len(sesi.read_jsonl("findings.jsonl")) + 1
-    if a.shot:
+    if a.tanpa_shot:
+        shot = ""
+    elif a.shot:
         shot = str(cek_shot(sesi, a.shot))
     else:
         path = sesi.shot_path(f"temuan-{n:02d}")
@@ -216,7 +218,7 @@ def cmd_temuan(sesi, a):
               "--shot <frame tap-rekam>. Screenshot tidak disamarkan: jangan rekam layar berisi token/HTTP inspector.")
     rec = {"kode": f"T-{n:02d}", "kategori": a.kategori, "judul": a.judul, "tingkat": a.tingkat,
            "layar": a.layar, "langkah": a.langkah, "expected": a.expected, "actual": a.actual,
-           "screenshot": str(Path(shot).resolve()), "waktu": now_wib().isoformat(timespec="seconds")}
+           "screenshot": str(Path(shot).resolve()) if shot else "", "waktu": now_wib().isoformat(timespec="seconds")}
     if a.logcat:
         rec["logcat"] = potongan_logcat(sesi)
     rec["langkah"] = [sesi.mask(s) for s in rec["langkah"]]
@@ -224,7 +226,7 @@ def cmd_temuan(sesi, a):
     # sekali pakai, juga untuk temuan tanpa --logcat: potongan crash lama tidak menempel ke temuan lain
     (sesi.dir / CRASH_FILE).unlink(missing_ok=True)
     sesi.log(f"temuan {rec['kode']} [{a.tingkat}] {a.judul}")
-    print(f"OK temuan {rec['kode']} dicatat, screenshot {shot}")
+    print(f"OK temuan {rec['kode']} dicatat, screenshot {shot or '-'}")
 
 
 def cmd_selesai(sesi, a):
@@ -285,7 +287,10 @@ def build_parser():
         s.add_argument(f"--{name}", required=True)
     s.add_argument("--tingkat", required=True, choices=["high", "medium", "low", "info"])
     s.add_argument("--langkah", action="append", required=True)
-    s.add_argument("--shot")
+    bukti = s.add_mutually_exclusive_group()
+    bukti.add_argument("--shot")
+    bukti.add_argument("--tanpa-shot", action="store_true",
+                       help="tanpa screenshot: layar menampilkan token/password (screenshot tidak disamarkan)")
     s.add_argument("--logcat", action="store_true", help="lampirkan potongan logcat crash (maks 30 baris, tersamar)")
     s.set_defaults(fn=cmd_temuan)
     s = sub.add_parser("selesai")

@@ -57,7 +57,7 @@ claude --plugin-dir /path/ke/apk-edge-test
 Saat akun untuk app itu belum tersimpan, Claude bertanya di terminal:
 
 - **Pakai akun uji**: pilih "Other", ketik email dan password akun uji yang valid (staging atau production, sesuai APK) dengan format `email password`, mis. `qa.njs@contoh.id Rahasia123`.
-- **Login Google**: app yang masuk lewat tombol "Masuk dengan Google". Ketik email akun Google di "Other"; akun itu harus sudah ditambahkan di HP (Setelan > Akun). Claude memilihnya di dialog akun Google, tanpa password.
+- **Login Google**: app yang masuk lewat tombol "Masuk dengan Google". Ketik email akun Google di "Other"; akun itu harus sudah ditambahkan di HP (Setelan > Akun). Claude memilihnya di dialog akun Google, tanpa password. Android saja: di iOS Simulator login Google meminta password, jadi pilih "Pakai akun uji" dengan email + password akun Google itu.
 - **Tanpa login**: Claude hanya menguji layar login.
 
 Akun disimpan di `~/.apk-edge-test/akun/<package>.json` dan dipakai lagi di tes berikutnya tanpa ditanya. Password tidak ditulis di log, temuan, maupun laporan (diganti `***`). Pakai akun khusus testing, jangan akun pribadi.
