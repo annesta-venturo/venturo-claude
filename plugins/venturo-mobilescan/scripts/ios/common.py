@@ -12,6 +12,12 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 RULES_PATH = Path(__file__).resolve().parent / "patterns.json"
 
+IOS_PLATFORM_LABEL = "iOS (IPA)"
+
+# ID lama tetap dipakai pada IPA Flutter untuk kompatibilitas konsumen JSON.
+IOS_ENV_RULE = "IOS-ENV-FILE"
+FLUTTER_ENV_RULE = "FLUTTER-ENV-FILE"
+
 SEVERITY_ORDER = {
     "HIGH": 0,
     "MEDIUM": 1,
@@ -55,6 +61,7 @@ class ScanSummary:
     discovered_urls: List[str] = field(default_factory=list)
     flutter_signals: List[str] = field(default_factory=list)
     findings: List[Finding] = field(default_factory=list)
+    code_facts: dict = field(default_factory=dict)
 
     def sorted_findings(self) -> List[Finding]:
         return sorted(

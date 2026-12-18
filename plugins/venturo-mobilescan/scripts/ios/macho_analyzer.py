@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import plistlib
-import re
 import struct
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import List, Optional, Set, Tuple
 
 from .common import Finding, ScanSummary
 
@@ -35,7 +34,6 @@ LC_SEGMENT_64 = 0x19
 LC_CODE_SIGNATURE = 0x1D
 LC_ENCRYPTION_INFO = 0x21
 LC_ENCRYPTION_INFO_64 = 0x2C
-LC_NOTE = 0x31
 
 CSMAGIC_EMBEDDED_SIGNATURE = 0xFADE0CC0
 CSMAGIC_EMBEDDED_ENTITLEMENTS = 0xFADE7171
@@ -55,8 +53,6 @@ class MachOInfo:
     objc_methods: List[str] = field(default_factory=list)
     objc_classes: List[str] = field(default_factory=list)
     cstrings: List[str] = field(default_factory=list)
-    dart_note_owners: List[str] = field(default_factory=list)
-    dart_snapshot_info: Dict[str, object] = field(default_factory=dict)
 
 
 def _split_null_strings(raw: bytes, min_len: int = 3) -> List[str]:
@@ -119,43 +115,72 @@ def parse_entitlements_from_superblob(cs_bytes: bytes) -> Optional[dict]:
         return None
 
 
-def _extract_dart_snapshot_meta(raw_bytes: bytes, sym_offsets: Dict[str, int]) -> Dict[str, object]:
-    """Read snapshot_hash & flags around _kDartVmSnapshotData if present in the binary."""
-    info: Dict[str, object] = {}
-    off = sym_offsets.get("_kDartVmSnapshotData") or sym_offsets.get("kDartVmSnapshotData")
-    if off is not None and 0 <= off and off + 128 < len(raw_bytes):
-        blob = raw_bytes[off + 20 : off + 280]
-        m = re.search(rb"([a-f0-9]{32})\s*([^\x00]{0,200})\x00", blob)
-        if m:
-            info["snapshot_hash"] = m.group(1).decode("ascii", errors="ignore")
-            raw_flags = m.group(2).decode("ascii", errors="ignore").strip()
-            if raw_flags:
-                info["flags"] = raw_flags.split()
-    return info
+_CANARY_SYMBOLS = {"___stack_chk_fail", "___stack_chk_guard", "__stack_chk_fail", "__stack_chk_guard"}
+_MAX_ARCHITECTURES = 16
+_MAX_COMMANDS = 4096
+_MAX_SECTIONS = 256
+_MAX_SYMBOLS = 100_000
+
+# Layouts from mach-o/loader.h, fat.h and nlist.h.
+_FAT_HEADER_SIZE = struct.calcsize(">II")
+_HEADER = struct.Struct("<8I")
+_LOAD = struct.Struct("<II")
+_SEGMENT = struct.Struct("<II16s4Q4I")
+_SECTION = struct.Struct("<16s16s2Q8I")
+_SIGNATURE = struct.Struct("<4I")
+_ENCRYPTION = struct.Struct("<5I")
+_SYMTAB = struct.Struct("<6I")
+_NLIST = struct.Struct("<IBBHQ")
+_MIN_COMMAND_SIZE = {
+    LC_SEGMENT_64: _SEGMENT.size,
+    LC_CODE_SIGNATURE: _SIGNATURE.size,
+    LC_ENCRYPTION_INFO: _ENCRYPTION.size,
+    LC_ENCRYPTION_INFO_64: struct.calcsize("<6I"),  # includes the trailing pad
+    LC_SYMTAB: _SYMTAB.size,
+}
 
 
-def _analyze_with_lief(binary_path: Path, raw_bytes: bytes) -> Optional[MachOInfo]:
+def _section_targets(info: MachOInfo) -> dict:
+    return {
+        "__cstring": (info.cstrings, 4),
+        "__objc_methname": (info.objc_methods, 2),
+        "__objc_classname": (info.objc_classes, 2),
+    }
+
+
+def _lief_slice(fat):
+    """Prefer ARM64, otherwise keep the first slice."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        for idx in range(len(fat)):
+            candidate = fat.at(idx)
+            if str(getattr(candidate.header, "cpu_type", None)).endswith("ARM64"):
+                return candidate
+        return fat.at(0) if len(fat) else None
+
+
+def _read_lief_code(chosen, info: MachOInfo) -> None:
+    imports = {fn.name for fn in getattr(chosen, "imported_functions", []) if getattr(fn, "name", "")}
+    symbols = {sym.name for sym in getattr(chosen, "symbols", []) if getattr(sym, "name", "")}
+    info.imported_symbols = sorted(imports)
+    info.all_symbols = sorted(symbols)
+    info.has_stack_canary = not (_CANARY_SYMBOLS.isdisjoint(imports) and _CANARY_SYMBOLS.isdisjoint(symbols))
+    targets = _section_targets(info)
+    for section in getattr(chosen, "sections", []):
+        target = targets.get(getattr(section, "name", ""))
+        if target:
+            strings, min_len = target
+            strings.extend(_split_null_strings(bytes(section.content), min_len=min_len))
+
+
+def _analyze_with_lief(binary_path: Path) -> Optional[MachOInfo]:
     if not HAS_LIEF or lief is None:
         return None
     try:
         fat = lief.MachO.parse(str(binary_path))
     except Exception:
         return None
-    if not fat:
-        return None
-
-    # Prefer ARM64 slice if FatBinary contains multiple slices
-    chosen = None
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        for idx in range(len(fat)):
-            cand = fat.at(idx)
-            if chosen is None:
-                chosen = cand
-            cpu = getattr(cand.header, "cpu_type", None)
-            if str(cpu).endswith("ARM64"):
-                chosen = cand
-                break
+    chosen = _lief_slice(fat) if fat else None
     if chosen is None:
         return None
 
@@ -164,212 +189,145 @@ def _analyze_with_lief(binary_path: Path, raw_bytes: bytes) -> Optional[MachOInf
         is_pie=bool(getattr(chosen, "is_pie", False)),
         has_dyld_chained_fixups=bool(getattr(chosen, "has_dyld_chained_fixups", False)),
     )
-
     if getattr(chosen, "has_encryption_info", False) and chosen.encryption_info is not None:
         info.crypt_id = int(chosen.encryption_info.crypt_id)
-
     if getattr(chosen, "has_code_signature", False) and chosen.code_signature is not None:
-        cs_raw = bytes(chosen.code_signature.content)
-        info.entitlements = parse_entitlements_from_superblob(cs_raw)
-
-    if info.crypt_id:
-        return info
-
-    imp_set: Set[str] = set()
-    for fn in getattr(chosen, "imported_functions", []):
-        name = getattr(fn, "name", "")
-        if name:
-            imp_set.add(name)
-
-    sym_set: Set[str] = set()
-    sym_offsets: Dict[str, int] = {}
-    for sym in getattr(chosen, "symbols", []):
-        name = getattr(sym, "name", "")
-        if not name:
-            continue
-        sym_set.add(name)
-        if name in ("_kDartVmSnapshotData", "kDartVmSnapshotData"):
-            try:
-                off = chosen.virtual_address_to_offset(sym.value)
-                if isinstance(off, int) and off >= 0:
-                    sym_offsets[name] = off
-            except Exception:
-                pass
-
-    info.imported_symbols = sorted(imp_set)
-    info.all_symbols = sorted(sym_set)
-    combined_syms = imp_set | sym_set
-    info.has_stack_canary = any(
-        s in combined_syms for s in ("___stack_chk_fail", "___stack_chk_guard", "__stack_chk_fail", "__stack_chk_guard")
-    )
-
-    for cmd in getattr(chosen, "commands", []):
-        if isinstance(cmd, lief.MachO.NoteCommand):
-            owner = getattr(cmd, "owner_str", "")
-            if owner:
-                info.dart_note_owners.append(str(owner))
-
-    for sec in getattr(chosen, "sections", []):
-        sec_name = getattr(sec, "name", "")
-        if sec_name == "__cstring":
-            info.cstrings.extend(_split_null_strings(bytes(sec.content), min_len=4))
-        elif sec_name == "__objc_methname":
-            info.objc_methods.extend(_split_null_strings(bytes(sec.content), min_len=2))
-        elif sec_name == "__objc_classname":
-            info.objc_classes.extend(_split_null_strings(bytes(sec.content), min_len=2))
-
-    info.dart_snapshot_info = _extract_dart_snapshot_meta(raw_bytes, sym_offsets)
+        info.entitlements = parse_entitlements_from_superblob(bytes(chosen.code_signature.content))
+    if not info.crypt_id:
+        _read_lief_code(chosen, info)
     return info
+
+
+def _valid_slice(raw: bytes, table_end: int, offset: int, size: int) -> bool:
+    if offset < table_end or size < _HEADER.size or offset + size > len(raw):
+        return False
+    _, _, _, _, _, command_bytes, _, _ = _HEADER.unpack_from(raw, offset)
+    return _HEADER.size + command_bytes <= size
+
+
+def _slice_offset(raw: bytes) -> Optional[int]:
+    magic = struct.unpack_from(">I", raw)[0]
+    if magic not in (FAT_MAGIC, FAT_CIGAM):
+        return 0
+    endian = ">" if magic == FAT_MAGIC else "<"
+    arch = struct.Struct(endian + "5I")
+    count = struct.unpack_from(endian + "II", raw)[1]
+    table_end = _FAT_HEADER_SIZE + count * arch.size
+    if not 0 < count <= _MAX_ARCHITECTURES or table_end > len(raw):
+        return None
+    first = None
+    for idx in range(count):
+        cpu, _, offset, size, _ = arch.unpack_from(raw, _FAT_HEADER_SIZE + idx * arch.size)
+        if not _valid_slice(raw, table_end, offset, size):
+            continue
+        if first is None:
+            first = offset
+        if cpu == CPU_TYPE_ARM64:
+            return offset
+    return first
+
+
+def _commands(raw: bytes, pos: int, count: int, total_size: int) -> list[tuple[int, int, int]] | None:
+    """Validate the whole load-command table before using any of its metadata."""
+    end = pos + total_size
+    if end > len(raw) or count > _MAX_COMMANDS:
+        return None
+    commands = []
+    for _ in range(count):
+        if pos + _LOAD.size > end:
+            return None
+        cmd, size = _LOAD.unpack_from(raw, pos)
+        if size < _MIN_COMMAND_SIZE.get(cmd, _LOAD.size) or pos + size > end:
+            return None
+        commands.append((cmd, pos, size))
+        pos += size
+    return commands if pos == end else None
+
+
+def _section_ranges(raw: bytes, offset: int, pos: int, size: int, targets: dict):
+    count = _SEGMENT.unpack_from(raw, pos)[-2]
+    end = pos + size
+    pos += _SEGMENT.size
+    for _ in range(min(count, _MAX_SECTIONS)):
+        if pos + _SECTION.size > end:
+            break
+        name, _, _, length, start, *_ = _SECTION.unpack_from(raw, pos)
+        target = targets.get(name.split(b"\x00", 1)[0].decode("ascii", errors="ignore"))
+        if target and length and offset + start + length <= len(raw):
+            yield target, offset + start, length
+        pos += _SECTION.size
+
+
+def _read_symbols(raw: bytes, offset: int, symtab: tuple, info: MachOInfo) -> None:
+    symoff, count, stroff, strsize = symtab
+    if offset + stroff + strsize > len(raw) or offset + symoff + count * _NLIST.size > len(raw):
+        return
+    strtab = raw[offset + stroff : offset + stroff + strsize]
+    symbols = set()
+    for idx in range(min(count, _MAX_SYMBOLS)):
+        start = _NLIST.unpack_from(raw, offset + symoff + idx * _NLIST.size)[0]
+        if start >= len(strtab):
+            continue
+        end = strtab.find(b"\x00", start)
+        name = strtab[start : end if end != -1 else len(strtab)].decode("utf-8", errors="ignore")
+        if name:
+            symbols.add(name)
+    info.all_symbols = sorted(symbols)
+    info.imported_symbols = sorted(s for s in symbols if s.startswith("_"))
+    info.has_stack_canary = not _CANARY_SYMBOLS.isdisjoint(symbols)
+
+
+def _read_commands(raw: bytes, offset: int, commands: list[tuple[int, int, int]], info: MachOInfo) -> tuple:
+    targets = _section_targets(info)
+    sections = []
+    symtab = None
+    for cmd, pos, size in commands:
+        if cmd == LC_SEGMENT_64:
+            sections.extend(_section_ranges(raw, offset, pos, size, targets))
+        elif cmd == LC_CODE_SIGNATURE:
+            _, _, start, length = _SIGNATURE.unpack_from(raw, pos)
+            if offset + start + length <= len(raw):
+                info.entitlements = parse_entitlements_from_superblob(raw[offset + start : offset + start + length])
+        elif cmd in (LC_ENCRYPTION_INFO, LC_ENCRYPTION_INFO_64):
+            info.crypt_id = _ENCRYPTION.unpack_from(raw, pos)[-1]
+        elif cmd == LC_SYMTAB:
+            symtab = _SYMTAB.unpack_from(raw, pos)[2:]
+    return sections, symtab
 
 
 def _analyze_with_pure_python(raw_bytes: bytes) -> Optional[MachOInfo]:
     """Dependency-free 64-bit Mach-O parser fallback (Windows/Linux/macOS)."""
-    if len(raw_bytes) < 32:
+    if len(raw_bytes) < _HEADER.size:
         return None
-
-    offset = 0
-    be_magic = struct.unpack(">I", raw_bytes[:4])[0]
-    if be_magic in (FAT_MAGIC, FAT_CIGAM):
-        is_fat_be = be_magic == FAT_MAGIC
-        ep = ">" if is_fat_be else "<"
-        nfat = struct.unpack(f"{ep}I", raw_bytes[4:8])[0]
-        if nfat == 0 or nfat > 16 or 8 + nfat * 20 > len(raw_bytes):
-            return None
-        chosen_off: Optional[int] = None
-        for i in range(nfat):
-            base = 8 + i * 20
-            cputype, _, slice_off, slice_sz, _ = struct.unpack(f"{ep}IIIII", raw_bytes[base : base + 20])
-            if chosen_off is None:
-                chosen_off = slice_off
-            if cputype == CPU_TYPE_ARM64 and slice_off + slice_sz <= len(raw_bytes):
-                chosen_off = slice_off
-                break
-        if chosen_off is None:
-            return None
-        offset = chosen_off
-
-    if offset + 32 > len(raw_bytes):
+    offset = _slice_offset(raw_bytes)
+    if offset is None or offset + _HEADER.size > len(raw_bytes):
         return None
-    magic_le = struct.unpack("<I", raw_bytes[offset : offset + 4])[0]
-    if magic_le != MH_MAGIC_64:
+    magic, _, _, _, count, size, flags, _ = _HEADER.unpack_from(raw_bytes, offset)
+    if magic != MH_MAGIC_64:
         return None
-
-    _, _, _, _, ncmds, sizeofcmds, flags, _ = struct.unpack("<IIIIIIII", raw_bytes[offset : offset + 32])
-    if ncmds > 4096 or offset + 32 + sizeofcmds > len(raw_bytes):
+    commands = _commands(raw_bytes, offset + _HEADER.size, count, size)
+    if commands is None:
         return None
-
-    info = MachOInfo(
-        engine="macho-python (built-in)",
-        is_pie=bool(flags & MH_PIE),
-    )
-
-    lc_pos = offset + 32
-    text_vmaddr: Optional[int] = None
-    text_fileoff: Optional[int] = None
-    sym_offsets: Dict[str, int] = {}
-    symtab_params: Optional[Tuple[int, int, int, int]] = None
-    string_sections = []
-
-    for _ in range(ncmds):
-        if lc_pos + 8 > len(raw_bytes):
-            break
-        cmd, cmdsize = struct.unpack("<II", raw_bytes[lc_pos : lc_pos + 8])
-        if cmdsize < 8 or lc_pos + cmdsize > len(raw_bytes):
-            break
-
-        if cmd == LC_SEGMENT_64 and lc_pos + 72 <= len(raw_bytes):
-            segname = raw_bytes[lc_pos + 8 : lc_pos + 24].split(b"\x00", 1)[0].decode("ascii", errors="ignore")
-            vmaddr, _, fileoff, _, _, _, nsects, _ = struct.unpack(
-                "<QQQQIIII", raw_bytes[lc_pos + 24 : lc_pos + 72]
-            )
-            if segname == "__TEXT":
-                text_vmaddr = vmaddr
-                text_fileoff = fileoff
-            sec_pos = lc_pos + 72
-            for _ in range(min(nsects, 256)):
-                if sec_pos + 80 > lc_pos + cmdsize:
-                    break
-                sectname = raw_bytes[sec_pos : sec_pos + 16].split(b"\x00", 1)[0].decode("ascii", errors="ignore")
-                _, _, sec_size, sec_off, _ = struct.unpack("<16sQQII", raw_bytes[sec_pos + 16 : sec_pos + 56])
-                if (sectname in ("__cstring", "__objc_methname", "__objc_classname")
-                        and sec_size > 0 and offset + sec_off + sec_size <= len(raw_bytes)):
-                    string_sections.append((sectname, offset + sec_off, sec_size))
-                sec_pos += 80
-
-        elif cmd == LC_CODE_SIGNATURE and lc_pos + 16 <= len(raw_bytes):
-            dataoff, datasize = struct.unpack("<II", raw_bytes[lc_pos + 8 : lc_pos + 16])
-            if offset + dataoff + datasize <= len(raw_bytes):
-                info.entitlements = parse_entitlements_from_superblob(
-                    raw_bytes[offset + dataoff : offset + dataoff + datasize]
-                )
-
-        elif cmd in (LC_ENCRYPTION_INFO, LC_ENCRYPTION_INFO_64) and lc_pos + 20 <= len(raw_bytes):
-            _, _, crypt_id = struct.unpack("<III", raw_bytes[lc_pos + 8 : lc_pos + 20])
-            info.crypt_id = int(crypt_id)
-
-        elif cmd == LC_NOTE and lc_pos + 24 <= len(raw_bytes):
-            owner = raw_bytes[lc_pos + 8 : lc_pos + 24].split(b"\x00", 1)[0].decode("ascii", errors="ignore")
-            if owner:
-                info.dart_note_owners.append(owner)
-
-        elif cmd == LC_SYMTAB and lc_pos + 24 <= len(raw_bytes):
-            symoff, nsyms, stroff, strsize = struct.unpack("<IIII", raw_bytes[lc_pos + 8 : lc_pos + 24])
-            symtab_params = (symoff, nsyms, stroff, strsize)
-
-        lc_pos += cmdsize
-
+    info = MachOInfo(engine="macho-python (built-in)", is_pie=bool(flags & MH_PIE))
+    sections, symtab = _read_commands(raw_bytes, offset, commands, info)
     if info.crypt_id:
         return info
 
-    section_targets = {
-        "__cstring": (info.cstrings, 4),
-        "__objc_methname": (info.objc_methods, 2),
-        "__objc_classname": (info.objc_classes, 2),
-    }
-    for name, start, size in string_sections:
-        strings, min_len = section_targets[name]
-        strings.extend(_split_null_strings(raw_bytes[start : start + size], min_len=min_len))
-
-    if symtab_params is not None:
-        symoff, nsyms, stroff, strsize = symtab_params
-        if offset + stroff + strsize <= len(raw_bytes) and offset + symoff + nsyms * 16 <= len(raw_bytes):
-            strtab = raw_bytes[offset + stroff : offset + stroff + strsize]
-            sym_set: Set[str] = set()
-            for i in range(min(nsyms, 100000)):
-                ent = offset + symoff + i * 16
-                strx, n_type, _, _, n_value = struct.unpack("<IBBHQ", raw_bytes[ent : ent + 16])
-                if strx < len(strtab):
-                    end = strtab.find(b"\x00", strx)
-                    name = strtab[strx : end if end != -1 else len(strtab)].decode("utf-8", errors="ignore")
-                    if name:
-                        sym_set.add(name)
-                        if (
-                            name in ("_kDartVmSnapshotData", "kDartVmSnapshotData")
-                            and text_vmaddr is not None
-                            and text_fileoff is not None
-                            and n_value >= text_vmaddr
-                        ):
-                            sym_offsets[name] = offset + (n_value - text_vmaddr) + text_fileoff
-            info.all_symbols = sorted(sym_set)
-            info.imported_symbols = sorted(s for s in sym_set if s.startswith("_"))
-            info.has_stack_canary = any(
-                s in sym_set for s in ("___stack_chk_fail", "___stack_chk_guard", "__stack_chk_fail", "__stack_chk_guard")
-            )
-
-    info.dart_snapshot_info = _extract_dart_snapshot_meta(raw_bytes, sym_offsets)
+    for (strings, min_len), start, length in sections:
+        strings.extend(_split_null_strings(raw_bytes[start : start + length], min_len=min_len))
+    if symtab is not None:
+        _read_symbols(raw_bytes, offset, symtab, info)
     return info
 
 
 def analyze_macho_binary(binary_path: Path, *, raw_bytes: Optional[bytes] = None) -> Optional[MachOInfo]:
     """Parse a Mach-O executable or framework binary using LIEF when available, else pure Python."""
-    if raw_bytes is None:
-        if not binary_path.is_file():
-            return None
-        raw_bytes = binary_path.read_bytes()
-    info = _analyze_with_lief(binary_path, raw_bytes)
+    if raw_bytes is None and not binary_path.is_file():
+        return None
+    info = _analyze_with_lief(binary_path)
     if info is not None:
         return info
-    return _analyze_with_pure_python(raw_bytes)
+    return _analyze_with_pure_python(raw_bytes if raw_bytes is not None else binary_path.read_bytes())
 
 
 def audit_macho_binary(

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from facts import LOOPBACK_HOSTS, WEBVIEW_PLUGINS
 from findings import Findings, host_only
+from firebase_guidance import MUST_CHECK_FIREBASE_DB, MUST_CHECK_FIREBASE_STORAGE
 from gitleaks_run import values_content
 from rules_manifest import SRC_MANIFEST
 
@@ -35,12 +36,6 @@ ACCESS_RULES_WHY = (
     "server, yang tidak terlihat dari APK; menaikkan semua app ke high membuat high kehilangan arti. Bukan info: "
     "{rules} yang terbuka adalah salah satu sumber kebocoran data paling sering di app mobile dan dampaknya "
     "seluruh data, jadi wajib dicek. PERINGATAN: bila {rules} ternyata terbuka, skornya CVSS 9.1 (critical).")
-MUST_CHECK_FIREBASE_STORAGE = (
-    "Firebase console > Storage > Rules. Bahaya bila ada `allow read, write: if true;` atau `if request.auth != null` "
-    "tanpa cek pemilik file. Aturan aman membatasi path per user (mis. `request.auth.uid == userId`).")
-MUST_CHECK_FIREBASE_DB = (
-    "Firebase console > Realtime Database (dan Firestore bila dipakai) > Rules. Bahaya bila `\".read\": true` / "
-    "`\".write\": true` atau `allow read, write: if true;`. Aturan aman membatasi data per user.")
 MUST_CHECK_SUPABASE = (
     "Supabase dashboard > Authentication > Policies (atau Table Editor): pastikan RLS AKTIF di SEMUA tabel dan "
     "policy-nya membatasi per user (mis. `auth.uid() = user_id`). Tabel tanpa RLS bisa dibaca siapa pun yang "

@@ -17,6 +17,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import cli
+from findings import HIGH_FLOOR
 
 IOS_LIMITED_EXIT = 3
 MAX_SCORE = 100
@@ -140,7 +141,7 @@ def _check_cli_helpers(ap: argparse.ArgumentParser) -> None:
             cli.write_report({}, "<p>", Path(td) / "combined-app-1.2.0", "both", False)
         assert sorted(p.name for p in Path(td).iterdir()) == ["combined-app-1.2.0.html", "combined-app-1.2.0.json"]
     assert cli._slug({"apk": {"target": {"app_name": "待办"}}, "package": "com.x.todo"}) == "com-x-todo", "non-Latin -> paket"
-    gate = GATE_THRESHOLD   # di bawah ambang gagal, di atas lolos, IPA bukan Flutter (tanpa skor) & tanpa ambang dilewati
+    gate = GATE_THRESHOLD   # Tanpa skor atau tanpa ambang, pemeriksaan skor dilewati.
     assert [cli.fail_under_gate(gate - 1, gate, "a"), cli.fail_under_gate(gate + 1, gate, "a"),
             cli.fail_under_gate(None, gate, "a"), cli.fail_under_gate(gate, None, "a")] == [1, 0, 0, 0], "gate --fail-under"
     assert [cli.scan_mode("a.apk", "repo"), cli.scan_mode(None, "repo"), cli.scan_mode("a.apk", None)] == [
@@ -223,11 +224,12 @@ def _check_no_gitleaks_history() -> None:
 # ---------- CLI untuk IPA (dulu cli._selfcheck_ios_cli) ----------
 IOS_INFO = {"CFBundleIdentifier": "com.example.fixture", "CFBundleExecutable": "Fixture"}
 IOS_ATS = {"NSAllowsArbitraryLoads": True}
-# tata letak Mach-O palsu (nilai dari mach-o/loader.h dan codesign): header 32 byte + 2 load command
-# (40 byte) = data mulai byte 72
+# Tata letak Mach-O fixture mengikuti mach-o/loader.h dan codesign.
 MH_MAGIC_64, CPU_ARM64, MH_EXECUTE, MH_PIE = 0xFEEDFACF, 0x0100000C, 2, 0x200000
 LC_ENCRYPTION_INFO_64, LC_CODE_SIGNATURE, ENC_CMD_SIZE, SIG_CMD_SIZE = 0x2C, 0x1D, 24, 16
-MACHO_CMDS_SIZE, MACHO_DATA_OFF = 40, 72
+LC_SEGMENT_64, SEGMENT_CMD_SIZE = 0x19, struct.calcsize("<II16s4Q4I")
+MACHO_CMDS_SIZE = ENC_CMD_SIZE + SIG_CMD_SIZE + SEGMENT_CMD_SIZE
+MACHO_DATA_OFF = struct.calcsize("<8I") + MACHO_CMDS_SIZE
 CSMAGIC_SUPERBLOB, CSMAGIC_ENTITLEMENTS, CSSLOT_ENTITLEMENTS = 0xFADE0CC0, 0xFADE7171, 5
 BLOB_HDR, SUPERBLOB_HDR = 8, 20   # header blob entitlements; header superblob + satu indeks
 
@@ -245,12 +247,13 @@ def _ios_invoke(ipa: Path, *args: str, quiet: bool = True) -> tuple[int, str, st
     return code, stdout.getvalue(), stderr.getvalue()
 
 
-def _write_ios_fixture(ipa: Path, plist: bytes | None, *, has_executable: bool = True,
-                       dart_bytes: bytes | None = None, main_bytes: bytes = b"fixture") -> None:
+def _write_ios_fixture(ipa: Path, plist: bytes | None, *, main_bytes: bytes | None = b"fixture",
+                       dart_bytes: bytes | None = None, flutter: bool = True) -> None:
     with zipfile.ZipFile(ipa, "w") as archive:
         bundle = "Payload/Fixture.app"
-        archive.writestr(f"{bundle}/Frameworks/Flutter.framework/Flutter", "fixture")
-        if has_executable:
+        if flutter:
+            archive.writestr(f"{bundle}/Frameworks/Flutter.framework/Flutter", "fixture")
+        if main_bytes is not None:
             archive.writestr(f"{bundle}/Fixture", main_bytes)
         if plist is not None:
             archive.writestr(f"{bundle}/Info.plist", plist)
@@ -275,7 +278,7 @@ def _check_ios_gitleaks_stages(ipa: Path, gitleaks) -> None:
     code, out, err = _ios_invoke(ipa, quiet=False)
     assert code == 0, err
     gl_meta = json.loads(out)["scan_meta"]["gitleaks"]
-    assert gl_meta == {**cli.gitleaks_status(True, True), "not_scanned": list(cli.gitleaks_run.NOT_SCANNED)}, gl_meta
+    assert gl_meta == {**cli.gitleaks_status(True, True), "not_scanned": list(cli.gitleaks_run.NOT_SCANNED_IPA)}, gl_meta
     for stage in ("Ekstraksi IPA", "Info.plist, Mach-O, dan entitlements",
                   "Analisis aset dan string Dart", "Gitleaks pada aset IPA"):
         assert re.search(rf"{re.escape(stage)} \([\d.]+ dtk\)", err), err
@@ -323,10 +326,16 @@ def _ios_binaries() -> dict[str, bytes]:
                             CSSLOT_ENTITLEMENTS, SUPERBLOB_HDR,
                             CSMAGIC_ENTITLEMENTS, BLOB_HDR + len(entitlements)) + entitlements
     payload = b"http://encrypted.fixture.dev"
-    encrypted = (struct.pack("<18I", MH_MAGIC_64, CPU_ARM64, 0, MH_EXECUTE, 2, MACHO_CMDS_SIZE, 0, 0,
-                             LC_ENCRYPTION_INFO_64, ENC_CMD_SIZE, MACHO_DATA_OFF, len(payload), 1, 0,
-                             LC_CODE_SIGNATURE, SIG_CMD_SIZE, MACHO_DATA_OFF + len(payload), len(signature))
-                 + payload + signature)
+    # LIEF membaca isi signature melalui segmen __LINKEDIT.
+    sig_off = MACHO_DATA_OFF + len(payload)
+    commands = (
+        struct.pack("<6I", LC_ENCRYPTION_INFO_64, ENC_CMD_SIZE, MACHO_DATA_OFF, len(payload), 1, 0),
+        struct.pack("<4I", LC_CODE_SIGNATURE, SIG_CMD_SIZE, sig_off, len(signature)),
+        struct.pack("<II16s4Q4I", LC_SEGMENT_64, SEGMENT_CMD_SIZE, b"__LINKEDIT",
+                    sig_off, len(signature), sig_off, len(signature), 1, 1, 0, 0),
+    )
+    header = struct.pack("<8I", MH_MAGIC_64, CPU_ARM64, 0, MH_EXECUTE, len(commands), MACHO_CMDS_SIZE, 0, 0)
+    encrypted = header + b"".join(commands) + payload + signature
     clear_main = struct.pack("<8I", MH_MAGIC_64, CPU_ARM64, 0, MH_EXECUTE, 0, 0, MH_PIE, 0)
     return {"encrypted": encrypted, "clear_main": clear_main,
             "clear_dart": clear_main + b"\0https://api.fixture.dev"}
@@ -414,7 +423,7 @@ def _check_ios_bad_input(ipa: Path, tmp: str) -> None:
         _write_ios_fixture(ipa, plist)
         code, out, err = _ios_invoke(ipa, "--fail-under", "90")
         assert code == 2 and not out and message in err, (code, err)
-    _write_ios_fixture(ipa, plistlib.dumps(IOS_INFO), has_executable=False)
+    _write_ios_fixture(ipa, plistlib.dumps(IOS_INFO), main_bytes=None)
     code, out, err = _ios_invoke(ipa)
     assert code == 2 and not out and "CFBundleExecutable" in err, (code, err)
     invalid = Path(tmp) / "invalid.ipa"
@@ -453,9 +462,140 @@ def _check_ios_web_ats(ipa: Path) -> None:
         assert report["controls"][0]["state"] == expected
 
 
+def _check_ios_without_flutter(ipa: Path) -> None:
+    bins = _ios_binaries()
+    plist = plistlib.dumps({**IOS_INFO, "NSAppTransportSecurity": IOS_ATS})
+    for main, limited in ((bins["clear_main"], False), (b"unreadable", True), (bins["encrypted"], True)):
+        _write_ios_fixture(ipa, plist, main_bytes=main, flutter=False)
+        with patch("ios.macho_analyzer._analyze_with_lief", return_value=None):
+            code, out, err = _ios_invoke(ipa, "--no-gitleaks", quiet=False)
+            gate, gated, message = _ios_invoke(ipa, "--no-gitleaks", "--fail-under", "0")
+            low, _, low_err = _ios_invoke(ipa, "--no-gitleaks", "--fail-under", str(MAX_SCORE))
+        assert code == 0 and "Analisis aset dan string iOS" in err, err
+        assert gate == (IOS_LIMITED_EXIT if limited else 0), message
+        assert low == 1 and "skor" in low_err, low_err
+        report = json.loads(out)
+        assert report["target"]["flutter"] is False and report["summary"]["in_scope"] is True
+        assert report["summary"]["score"] <= HIGH_FLOOR and report["summary"]["counts"]["high"] >= 1
+        coverage = report["scan_meta"]
+        assert json.loads(gated)["scan_meta"] == coverage
+        assert coverage["dart"] == {"applicable": False, "ran": False, "reason": None}
+        assert coverage["code_limited"] == limited and coverage["macho"]["ran"] != limited
+        html = cli.rnd.render(report)
+        assert report["target"]["platform_label"] == "iOS (IPA)"
+        assert "<dt>Platform</dt><dd>iOS (IPA)</dd>" in html
+        assert "Flutter" not in html and "Dart" not in html
+        assert "App.framework/App tidak ditemukan" not in html and "Di luar cakupan" not in html
+        assert ("Skor cakupan terbatas" in html) == limited
+        assert ("Analisis kode terbatas karena enkripsi FairPlay" in html) == (main == bins["encrypted"])
+        if main == b"unreadable":
+            assert coverage["macho"]["reason"] in html
+
+
+def _check_ios_env_history(ipa: Path) -> None:
+    """Perubahan nama aturan tidak boleh memutus riwayat temuan yang sama."""
+    import history
+
+    bins = _ios_binaries()
+    entries = []
+    for flutter, rule in ((True, "FLUTTER-ENV-FILE"), (False, "IOS-ENV-FILE")):
+        _write_ios_fixture(ipa, plistlib.dumps(IOS_INFO), main_bytes=bins["clear_main"], flutter=flutter,
+                           dart_bytes=bins["clear_dart"] if flutter else None)
+        with zipfile.ZipFile(ipa, "a") as archive:
+            archive.writestr("Payload/Fixture.app/.env", "BUILD=fixture")
+        code, out, err = _ios_invoke(ipa, "--no-gitleaks")
+        assert code == 0, err
+        report = json.loads(out)
+        env, = [item for item in report["findings"] if item["rule_id"] == rule]
+        assert env["severity"] == "medium" and env["confidence"] == "confirmed"
+        assert env["cvss"]["id"] == "IOS_PACKAGED_ENV"
+        entries.append({"time": "fixture", "findings": [env]})
+    diff = history.compare(*entries)
+    assert len(diff["still"]) == 1 and not diff["new"] and not diff["fixed"]
+
+
+def _check_ios_native_signature(ipa: Path) -> None:
+    """Jalur default (LIEF bila tersedia) dan parser bawaan membaca signature yang sama."""
+    _write_ios_fixture(ipa, plistlib.dumps(IOS_INFO), main_bytes=_ios_binaries()["encrypted"], flutter=False)
+    args = ("--no-gitleaks", "--fail-under", "0")
+    code, out, err = _ios_invoke(ipa, *args)
+    with patch("ios.macho_analyzer._analyze_with_lief", return_value=None):
+        builtin_code, builtin_out, builtin_err = _ios_invoke(ipa, *args)
+    assert code == builtin_code == IOS_LIMITED_EXIT, (err, builtin_err)
+    report, builtin = json.loads(out), json.loads(builtin_out)
+    assert report["scan_meta"]["entitlements"]["ran"] and builtin["scan_meta"]["entitlements"]["ran"]
+    assert report["summary"] == builtin["summary"] and report["findings"] == builtin["findings"]
+    assert [f["rule_id"] for f in report["findings"]] == ["IOS-GET-TASK-ALLOW"]
+
+
+def _check_ios_invalid_commands(ipa: Path) -> None:
+    """Perintah Mach-O rusak tidak boleh lolos sebagai pemeriksaan kode lengkap."""
+    bins = _ios_binaries()
+    header_size = struct.calcsize("<8I")
+    size_field = header_size + struct.calcsize("<I")
+    missing_pad = struct.calcsize("<5I")
+    for size in (0, struct.calcsize("<II"), missing_pad, MACHO_CMDS_SIZE + 1):
+        invalid = bytearray(bins["encrypted"])
+        struct.pack_into("<I", invalid, size_field, size)
+        for flutter in (False, True):
+            _write_ios_fixture(ipa, plistlib.dumps(IOS_INFO), flutter=flutter,
+                               main_bytes=bins["clear_main"] if flutter else invalid,
+                               dart_bytes=invalid if flutter else None)
+            with patch("ios.macho_analyzer._analyze_with_lief", return_value=None), \
+                    patch("ios.ios_scanner.find_executable", return_value=None):
+                code, out, err = _ios_invoke(ipa, "--no-gitleaks", "--fail-under", "0")
+            assert code == IOS_LIMITED_EXIT, (size, flutter, code, err)
+            report = json.loads(out)
+            coverage = report["scan_meta"]
+            check = coverage["dart" if flutter else "macho"]
+            assert coverage["code_limited"] and not check["ran"]
+            assert check["reason"] and check["reason"] in cli.rnd.render(report)
+
+
+def _check_ios_empty_limited(ipa: Path) -> None:
+    """Skor penuh saat parser gagal tidak boleh disajikan sebagai hasil bersih."""
+    _write_ios_fixture(ipa, plistlib.dumps(IOS_INFO), flutter=False)
+    with patch("ios.macho_analyzer._analyze_with_lief", return_value=None), \
+            patch("ios.ios_scanner.find_executable", side_effect=lambda name: name if name == "otool" else None), \
+            patch("ios.ios_scanner.run_cmd", return_value=(0, "Fixture: is not an object file", "")) as otool:
+        code, out, err = _ios_invoke(ipa, "--no-gitleaks", "--fail-under", str(MAX_SCORE))
+    otool.assert_called_once()
+    assert code == IOS_LIMITED_EXIT, err
+    report = json.loads(out)
+    assert report["summary"]["score"] == MAX_SCORE and not report["findings"]
+    html = cli.rnd.render(report)
+    assert "Analisis kode terbatas." in html and "Tidak ada temuan berisiko tinggi/sedang" not in html
+    assert "Tidak ada temuan pada bagian yang diperiksa." in html
+
+
+def _check_ios_app_framework(ipa: Path) -> None:
+    """Nama App.framework sendiri belum cukup untuk menyimpulkan adanya Flutter."""
+    bins = _ios_binaries()
+    _write_ios_fixture(ipa, plistlib.dumps(IOS_INFO), main_bytes=bins["clear_main"],
+                       dart_bytes=bins["encrypted"], flutter=False)
+    for flutter in (False, True):
+        if flutter:
+            with zipfile.ZipFile(ipa, "a") as archive:
+                archive.writestr("Payload/Fixture.app/Frameworks/App.framework/flutter_assets/AssetManifest.bin", b"")
+        with patch("ios.macho_analyzer._analyze_with_lief", return_value=None):
+            code, out, err = _ios_invoke(ipa, "--no-gitleaks", "--fail-under", "0")
+        assert code == (IOS_LIMITED_EXIT if flutter else 0), err
+        report = json.loads(out)
+        assert report["target"]["flutter"] == flutter
+        assert report["scan_meta"]["code_limited"] == flutter
+        assert report["scan_meta"]["encrypted_binaries"] == ["Frameworks/App.framework/App"]
+        assert ("Analisis kode terbatas karena enkripsi FairPlay" in cli.rnd.render(report)) == flutter
+
+
 def check_ios_cli() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         ipa = Path(tmp) / "fixture.ipa"
+        _check_ios_without_flutter(ipa)
+        _check_ios_invalid_commands(ipa)
+        _check_ios_empty_limited(ipa)
+        _check_ios_native_signature(ipa)
+        _check_ios_env_history(ipa)
+        _check_ios_app_framework(ipa)
         _check_ios_resource_errors(ipa)
         _check_ios_gitleaks(ipa)
         _check_ios_fairplay(ipa)

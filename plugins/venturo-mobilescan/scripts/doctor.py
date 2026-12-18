@@ -69,7 +69,7 @@ def doctor(gitleaks: Path) -> int:
     checks = [
         ("wajib", "scan APK statik", check_python()),
         ("opsional", "secret di APK + scan kebocoran source/riwayat git", gitleaks_check(gitleaks)),
-        ("opsional", "scan IPA iOS statik (Info.plist, entitlements, Mach-O, string Dart)", ios_ready()),
+        ("opsional", "scan statis iOS (IPA) — Info.plist, entitlements, Mach-O dan aset", ios_ready()),
     ]
     print("\nmobilescan doctor")
     for level, unlocks, (ok, detail, hint) in checks:

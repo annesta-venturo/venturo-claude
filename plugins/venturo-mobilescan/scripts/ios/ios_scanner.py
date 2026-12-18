@@ -1,4 +1,4 @@
-"""Deterministic cross-platform static security scanner for iOS Flutter IPAs."""
+"""Deterministic cross-platform static security scanner for iOS IPAs."""
 
 from __future__ import annotations
 
@@ -12,21 +12,23 @@ from pathlib import Path
 from typing import List, Optional, Set, Tuple
 from xml.parsers.expat import ExpatError
 
+from . import flutter
+from .binary_text import binary_strings, scan_binary_text
 from .common import (
     safe_scheme,
     safe_version,
     Finding,
+    FLUTTER_ENV_RULE,
+    IOS_ENV_RULE,
     ScanSummary,
     ats_global_loads_ignored,
-    detect_pii_logging_signals,
-    extract_ascii_strings,
     format_app_version,
     load_patterns,
     redact_env_preview,
     scan_firebase_endpoints,
     scan_text_with_rules,
 )
-from .macho_analyzer import MachOInfo, analyze_macho_binary, audit_macho_binary
+from .macho_analyzer import MachOInfo, audit_macho_binary
 from ._tools import (
     StepProgress,
     find_executable,
@@ -34,11 +36,9 @@ from ._tools import (
     run_gitleaks,
 )
 
-_MIN_BINARY_STRING_LENGTH = 7
+_OTOOL_HEADER_LINES = 6
 _MAX_ARCHIVE_ENTRIES = 100_000
 _MAX_ARCHIVE_BYTES = 4 * 1024**3
-_MAX_SIGNAL_LENGTH = 120
-_MAX_FLUTTER_SIGNALS = 40
 _TEXT_ASSET_EXTENSIONS = frozenset({".json", ".env", ".yaml", ".yml", ".plist", ".txt", ".js", ".config", ".properties"})
 
 _VENDOR_SDK_PREFIXES = (
@@ -84,8 +84,13 @@ def _check_macho_otool_fallback(binary_path: Path, display_name: str, summary: S
     summary.tools_used.append("otool")
 
     rc_h, out_h, _ = run_cmd([otool_bin, "-hv", str(binary_path)], timeout=30)
-    if rc_h == 0 and "PIE" not in out_h:
-        snippet_lines = [ln for ln in out_h.strip().splitlines() if ln.strip()][:6]
+    # otool juga dapat keluar dengan status 0 untuk berkas yang bukan Mach-O.
+    if rc_h != 0 or "Mach header" not in out_h.splitlines():
+        return
+    out_h = out_h.replace(str(binary_path), display_name)
+    header_lines = out_h.strip().splitlines()
+    if "PIE" not in out_h:
+        snippet_lines = header_lines[:_OTOOL_HEADER_LINES]
         summary.findings.append(
             Finding(
                 rule_id="IOS-NO-PIE",
@@ -94,14 +99,14 @@ def _check_macho_otool_fallback(binary_path: Path, display_name: str, summary: S
                 masvs="MASVS-RESILIENCE",
                 location=display_name,
                 description="Position Independent Executable (PIE) tidak aktif, melemahkan proteksi ASLR.",
-                evidence=out_h.strip().splitlines()[-1][:120] if out_h.strip() else "PIE flag absent",
+                evidence=header_lines[-1][:120],
                 recommendation="Aktifkan Generate Position-Dependent Code = NO di build settings Xcode.",
                 code_snippet="\n".join(snippet_lines),
             )
         )
 
     rc_i, out_i, _ = run_cmd([otool_bin, "-Iv", str(binary_path)], timeout=30)
-    if rc_i == 0 and "___stack_chk_fail" not in out_i and "___stack_chk_guard" not in out_i:
+    if rc_i == 0 and out_i.strip() and "___stack_chk_fail" not in out_i and "___stack_chk_guard" not in out_i:
         summary.findings.append(
             Finding(
                 rule_id="IOS-NO-STACK-CANARY",
@@ -348,17 +353,6 @@ def _analyze_info_plist(info: dict, summary: ScanSummary) -> None:
     summary.metadata["privacy_usage_keys"] = sorted(usage_keys)
 
 
-def _binary_strings(raw: bytes, macho: Optional[MachOInfo]) -> List[str]:
-    strings = extract_ascii_strings(raw, min_len=_MIN_BINARY_STRING_LENGTH)
-    if macho and macho.cstrings:
-        seen = set(strings)
-        for value in macho.cstrings:
-            if len(value) >= _MIN_BINARY_STRING_LENGTH and value not in seen:
-                strings.append(value)
-                seen.add(value)
-    return strings
-
-
 class _IPAScan:
     """State shared by the ordered stages of a single IPA scan."""
 
@@ -386,20 +380,14 @@ class _IPAScan:
         self.inspect_frameworks()
 
     def inspect_frameworks(self) -> None:
-        self.app_framework_bin = self.app_dir / "Frameworks" / "App.framework" / "App"
-        flutter_framework_bin = self.app_dir / "Frameworks" / "Flutter.framework" / "Flutter"
-        has_app_framework = self.app_framework_bin.is_file()
-        has_flutter_framework = flutter_framework_bin.is_file()
-        self.summary.is_flutter = has_app_framework or has_flutter_framework
-        self.summary.metadata["has_App_framework"] = has_app_framework
-        self.summary.metadata["has_Flutter_framework"] = has_flutter_framework
-
         fw_dir = self.app_dir / "Frameworks"
+        flutter.inspect_bundle(self.app_dir, self.summary)
+        excluded = flutter.FRAMEWORKS if self.summary.is_flutter else set()
         self.embedded_fw_dirs = (
             sorted(
                 p
                 for p in fw_dir.iterdir()
-                if p.is_dir() and p.suffix == ".framework" and p.name not in ("App.framework", "Flutter.framework")
+                if p.is_dir() and p.suffix == ".framework" and p.name not in excluded
             )
             if fw_dir.exists()
             else []
@@ -485,12 +473,13 @@ class _IPAScan:
             scan_firebase_endpoints(text, rel, self.summary.findings, self.seen_keys)
 
     def record_env(self, fpath: Path, rel: str) -> None:
-        env_key = ("FLUTTER-ENV-FILE", rel, rel)
+        rule_id = FLUTTER_ENV_RULE if self.summary.is_flutter else IOS_ENV_RULE
+        env_key = (rule_id, rel, rel)
         if env_key not in self.seen_keys:
             self.seen_keys.add(env_key)
             self.summary.findings.append(
                 Finding(
-                    rule_id="FLUTTER-ENV-FILE",
+                    rule_id=rule_id,
                     title=f"Berkas Environment Terkemas di IPA ({rel})",
                     severity="MEDIUM",
                     masvs="MASVS-STORAGE",
@@ -507,60 +496,16 @@ class _IPAScan:
             if fpath.is_file():
                 self.scan_asset(fpath)
 
-    def read_dart(self) -> Tuple[Optional[bytes], Optional[MachOInfo]]:
-        app_bytes = None
-        app_macho = None
-        if self.summary.metadata["has_App_framework"]:
-            app_bytes = self.app_framework_bin.read_bytes()
-            app_macho = analyze_macho_binary(self.app_framework_bin, raw_bytes=app_bytes)
-            self.summary.metadata["dart_macho_parsed"] = app_macho is not None
-            if app_macho and app_macho.crypt_id:
-                self.summary.metadata["dart_encrypted"] = True
-                self.summary.metadata.setdefault("encrypted_binaries", []).append("Frameworks/App.framework/App")
-                app_bytes = None
-        return app_bytes, app_macho
-
-    def scan_dart(self) -> List[str]:
-        app_bytes, app_macho = self.read_dart()
-        if app_bytes is None:
-            return []
-        self.summary.tools_used.append("macho-dart-string-scanner (built-in)")
-        ascii_lines = _binary_strings(app_bytes, app_macho)
-        del app_bytes
-        self.summary.metadata["dart_strings_read"] = bool(ascii_lines)
-        joined_ios_strings = "\n".join(ascii_lines)
-        from facts import _facts_from_text
-        self.summary.metadata["dart_facts"] = _facts_from_text(joined_ios_strings)
-        self.scan_binary_text(joined_ios_strings, "Frameworks/App.framework/App")
-        detect_pii_logging_signals(
-            ascii_lines,
-            "Frameworks/App.framework/App",
-            self.summary.findings,
-            self.seen_keys,
-        )
-        return ascii_lines
-
-    def scan_native_strings(self) -> List[str]:
-        if self.summary.metadata.get("macho_encrypted"):
-            return []
-        exec_ascii = _binary_strings(self.main_exec_bin.read_bytes(), self.main_macho)
-        joined_exec_strings = "\n".join(exec_ascii)
-        self.scan_binary_text(joined_exec_strings, self.exec_name)
-        return exec_ascii
-
-    def scan_binary_text(self, text: str, location: str) -> None:
-        scan_text_with_rules(text, location, self.rules, self.summary.findings, self.seen_keys, is_binary_strings=True)
-        scan_firebase_endpoints(text, location, self.summary.findings, self.seen_keys, is_binary_strings=True)
-
-    def record_signals(self, combined_ascii: List[str]) -> None:
-        signal_re = re.compile(r"|".join(self.rules.get("flutter_signal_patterns", [])), re.I)
-        for line in combined_ascii:
-            if signal_re.search(line):
-                trimmed = line.strip()[:_MAX_SIGNAL_LENGTH]
-                if trimmed not in self.summary.flutter_signals:
-                    self.summary.flutter_signals.append(trimmed)
-                    if len(self.summary.flutter_signals) >= _MAX_FLUTTER_SIGNALS:
-                        break
+    def scan_code(self) -> None:
+        dart = []
+        if self.summary.is_flutter:
+            dart = flutter.scan_dart(self.app_dir, self.summary, self.rules, self.seen_keys)
+        native = []
+        if not self.summary.metadata.get("macho_encrypted"):
+            native = binary_strings(self.main_exec_bin.read_bytes(), self.main_macho)
+            scan_binary_text("\n".join(native), self.exec_name, self.rules, self.summary, self.seen_keys)
+        if self.summary.is_flutter:
+            flutter.record_signals(self.summary, self.rules, dart, native)
 
     def scan_secrets(self) -> None:
         gl_ok, gl_findings, reason = run_gitleaks(self.assets_stage_dir)
@@ -579,23 +524,22 @@ def scan_ipa(
     *,
     use_gitleaks: bool = True,
 ) -> ScanSummary:
-    """Run deterministic static scan on an iOS Flutter IPA (static only, no MobSF/dynamic)."""
+    """Run deterministic static scan on an iOS IPA (static only, no MobSF/dynamic)."""
     prog = progress or StepProgress()
     rules = load_patterns()
     summary = ScanSummary(platform="ios", target_path=str(ipa_path))
     scan = _IPAScan(summary, rules, use_gitleaks)
-    with tempfile.TemporaryDirectory(prefix="flutter_scan_ipa_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="mobilescan_ipa_") as tmp:
         unpack_dir = Path(work_dir) if work_dir else Path(tmp)
         unpack_dir.mkdir(parents=True, exist_ok=True)
         with prog.step("Ekstraksi IPA"):
             scan.extract(ipa_path, unpack_dir)
         with prog.step("Info.plist, Mach-O, dan entitlements"):
             scan.audit_native()
-        with prog.step("Analisis aset dan string Dart"):
+        stage = "Analisis aset dan string Dart" if summary.is_flutter else "Analisis aset dan string iOS"
+        with prog.step(stage):
             scan.scan_assets()
-            strings = scan.scan_dart()
-            strings.extend(scan.scan_native_strings())
-            scan.record_signals(strings)
+            scan.scan_code()
         if use_gitleaks and scan.assets_stage_dir.exists():
             with prog.step("Gitleaks pada aset IPA"):
                 scan.scan_secrets()
