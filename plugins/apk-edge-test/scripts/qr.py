@@ -14,7 +14,8 @@ import subprocess
 import sys
 import zlib
 
-from common import PNG_MAGIC, Gagal, Sesi, main, slug
+from common import PNG_MAGIC, Gagal, main, slug
+from sesi_hasil import Sesi
 
 TOTAL_CODEWORDS = [26, 44, 70, 100, 134, 172, 196, 242, 292, 346]  # versi 1-10
 ECC_PER_BLOK = [10, 16, 26, 18, 24, 16, 18, 22, 22, 26]  # level M

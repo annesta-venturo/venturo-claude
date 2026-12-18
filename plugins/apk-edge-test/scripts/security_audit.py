@@ -19,8 +19,8 @@ import zlib
 from html import escape
 from pathlib import Path
 
-from common import (PLATFORM_ANDROID, PNG_MAGIC, Gagal, aapt_path, jadi_platform, main, mask_password, now_wib, run,
-                    sesi_android)
+from common import PLATFORM_ANDROID, PNG_MAGIC, Gagal, aapt_path, jadi_platform, main, mask_password, now_wib, run
+from sesi_hasil import sesi_android
 
 WADAH_APK = "APK"  # sebutan file yang diaudit di judul temuan (ios.py: "app iOS")
 

@@ -13,7 +13,8 @@ import shlex
 import struct
 
 from common import (NETWORK_SETTINGS, PLATFORM_ANDROID, PNG_MAGIC, PNG_SIZE, ROTATION, Gagal, jadi_platform, main,
-                    radios_off, sesi_android, to_int, user_rotation)
+                    radios_off, to_int, user_rotation)
+from sesi_hasil import sesi_android
 
 MONKEY_THROTTLE_MS = 150
 MONKEY_TIMEOUT = 600  # detik

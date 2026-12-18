@@ -13,6 +13,7 @@ import record  # noqa: E402
 import regresi  # noqa: E402
 import report  # noqa: E402
 import security_audit as sa  # noqa: E402
+import sesi_hasil  # noqa: E402
 
 
 def temuan(kode, kategori, layar, judul):
@@ -23,7 +24,7 @@ def buat_sesi(root, nama, pkg, mulai):
     d = Path(root) / nama
     d.mkdir()
     (d / "session.json").write_text(json.dumps({"package": pkg, "mulai": mulai, "app": "NJS", "apk": "a.apk"}))
-    return common.Sesi(d)
+    return sesi_hasil.Sesi(d)
 
 
 class Regresi(unittest.TestCase):
@@ -156,7 +157,7 @@ class UjiUlang(unittest.TestCase):
             batal.append_jsonl("findings.jsonl", temuan("T-01", "edge-input", "Login", "Prod"))
             prev, _ = regresi.temuan_uji_ulang({"package": "a.b"}, "2026-12-15T10:00:00+07:00", Path(tmp) / "kini", Path(tmp))
             self.assertEqual(prev.dir.name, "batal")  # terbaru yang punya temuan
-            lama = common.Sesi(Path(tmp) / "penuh")
+            lama = sesi_hasil.Sesi(Path(tmp) / "penuh")
             lama.data["lingkungan"] = "staging"
             lama.save()
             prev, _ = regresi.temuan_uji_ulang({"package": "a.b"}, "2026-12-15T10:00:00+07:00", Path(tmp) / "kini", Path(tmp),

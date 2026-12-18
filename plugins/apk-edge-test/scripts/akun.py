@@ -17,7 +17,8 @@ import json
 import os
 import sys
 
-from common import ENV_PLATFORM, PLATFORM_ANDROID, PLATFORM_IOS, Gagal, Sesi, akun_path, baca_akun, main, untypeable
+from common import ENV_PLATFORM, PLATFORM_ANDROID, PLATFORM_IOS, Gagal, akun_path, baca_akun, main, untypeable
+from sesi_hasil import Sesi
 
 PRIVATE_FILE_MODE = 0o600  # hanya pemilik yang bisa baca/tulis
 

@@ -10,7 +10,8 @@ import json
 import re
 from pathlib import Path
 
-from common import SESI_DIR, WIB, Gagal, Sesi
+from common import SESI_DIR, WIB, Gagal
+from sesi_hasil import Sesi
 
 MASIH, BARU, DIPERBAIKI, TIDAK_DIUJI = "Masih ada", "Baru", "Sudah diperbaiki", "Tidak diuji ulang"
 TIDAK_BISA = "Tidak bisa diuji ulang"  # mode uji ulang: case blocked atau temuan lama belum dicoba
