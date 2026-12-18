@@ -7,7 +7,9 @@ from __future__ import annotations
 from typing import NamedTuple
 
 import rules_dart as dart
+import rules_dex as dex
 import rules_manifest as manifest
+from dex_strings import DEX_LOCATION, SRC_DEX
 from findings import Findings
 from rules_manifest import LEGACY_NSC_API, SRC_MANIFEST, cleartext_policy
 
@@ -41,12 +43,17 @@ def rasp_view(facts: dict, re_facts: dict) -> dict:
 
 
 def apply_rules(facts: dict, re_facts: dict, secrets: list[dict], F: Findings) -> None:
-    """Semua aturan APK: manifest & sertifikat, resources, secret gitleaks, kode Dart, lalu postur baik."""
+    """Semua aturan APK: manifest & sertifikat, resources, secret gitleaks, kode (Dart, atau Kotlin/Java
+    dari DEX untuk APK native), lalu postur baik."""
     for manifest_rule in (manifest.cleartext_config_findings, manifest.debuggable_finding, manifest.backup_findings,
                           manifest.signing_findings, manifest.nsc_findings, manifest.deeplink_findings,
                           manifest.min_sdk_finding, manifest.exported_findings, manifest.provider_findings,
                           manifest.permission_findings):
         manifest_rule(facts, F)
+    if re_facts.get("re_source") == SRC_DEX:   # APK Android native: kode dari DEX
+        dex.dex_findings(facts, re_facts, secrets, F)
+        _native_posture(facts, re_facts, F)
+        return
     dart.firebase_db_finding(facts, re_facts, F)
     dart.google_key_finding(facts, F)
     dart.gitleaks_findings(secrets, F)
@@ -79,6 +86,16 @@ def _posture_findings(facts: dict, re_facts: dict, F: Findings) -> None:
     _good_dart_crypto(re_facts, F)
     _pinning_unknown_finding(facts, re_facts, F)
     _good_storage(facts, re_facts, F)
+
+
+def _native_posture(facts: dict, re_facts: dict, F: Findings) -> None:
+    _good_cleartext(facts, F)
+    _good_manifest(facts, F)
+    _rasp_finding(facts, re_facts, F, code_loc=DEX_LOCATION)
+    dex.dex_posture(re_facts, F)
+    _pinning_unknown_finding(facts, re_facts, F, code="kode Kotlin/Java", code_loc="DEX")
+    dex.good_secure_storage(re_facts, F)
+    _good_sqlcipher(facts, F)
 
 
 def _https_basis(facts: dict, nsc: dict) -> str:
@@ -119,12 +136,12 @@ def _good_manifest(facts: dict, F: Findings) -> None:
              "Koneksi hanya dipercaya ke sertifikat yang dipin → MITM lebih sulit meski ada CA jahat terpasang.", ["network"]))
 
 
-def _rasp_finding(facts: dict, re_facts: dict, F: Findings) -> None:
+def _rasp_finding(facts: dict, re_facts: dict, F: Findings, code_loc: str = "libapp.so (Dart)") -> None:
     rv = rasp_view(facts, re_facts)
     nat_res = rv["native"]
     if rv["rasp"]:
         sigs = ", ".join(rv["rasp_signals"]) or "pola RASP"
-        parts = (["libapp.so (Dart)"] if re_facts.get("rasp") else []) \
+        parts = ([code_loc] if re_facts.get("rasp") else []) \
             + ([", ".join(l["so"] for l in nat_res)] if nat_res else [])
         loc = " + ".join(parts)
         F.add(SRC_MANIFEST, "info", "confirmed", "MSTG-RESILIENCE-4",
@@ -151,7 +168,8 @@ def _good_dart_crypto(re_facts: dict, F: Findings) -> None:
              ["network"]))
 
 
-def _pinning_unknown_finding(facts: dict, re_facts: dict, F: Findings) -> None:
+def _pinning_unknown_finding(facts: dict, re_facts: dict, F: Findings, code: str = "Dart",
+                             code_loc: str = "libapp.so") -> None:
     nsc = facts.get("nsc") or {}
     # Pinning TAK terdeteksi & app berkomunikasi ke jaringan → jangan DIAM; sampaikan sbg
     # "perlu konfirmasi dinamis" (absennya deteksi BUKAN bukti tak ada pinning).
@@ -161,7 +179,7 @@ def _pinning_unknown_finding(facts: dict, re_facts: dict, F: Findings) -> None:
                       "pastikan dinamis)") if re_facts.get("custom_trust") else ""
         F.add(SRC_MANIFEST, "info", "needs-dynamic", "MSTG-NETWORK-4",
               "Certificate pinning TIDAK terdeteksi secara statis — konfirmasi dinamis",
-              "manifest/NSC + libapp.so", "tak ada <pin-set> NSC maupun pola pinning Dart" + re_note + trust_note,
+              f"manifest/NSC + {code_loc}", f"tak ada <pin-set> NSC maupun pola pinning {code}" + re_note + trust_note,
               "Bila data sensitif, terapkan certificate pinning; pastikan status sebenarnya dengan uji MITM dinamis.",
               cwe="CWE-295", tags=["network"],
               why="App berkomunikasi ke jaringan tapi tak ada tanda pinning statis. Absennya deteksi BUKAN bukti tak ada pinning (pinning yang ditulis manual bisa terlewat) → perlu konfirmasi dinamis.",
@@ -173,6 +191,10 @@ def _good_storage(facts: dict, re_facts: dict, F: Findings) -> None:
         _add_good(F, Good("MSTG-STORAGE-1", "Penyimpanan aman tersedia (flutter_secure_storage)", "libapp.so (Dart)",
              "FlutterSecureStorage terdeteksi (indikasi dependensi — verifikasi dipakai utk data sensitif)",
              "flutter_secure_storage memakai Keystore/Keychain. Keberadaan ≠ jaminan semua data sensitif disimpan di sana; verifikasi penerapan.", ["storage"]))
+    _good_sqlcipher(facts, F)
+
+
+def _good_sqlcipher(facts: dict, F: Findings) -> None:
     # gap#1: SQLCipher (DB terenkripsi) = .so native terpisah; postur baik bila ter-link.
     for l in (facts.get("security_libs") or []):
         if l["cls"] == "storage":

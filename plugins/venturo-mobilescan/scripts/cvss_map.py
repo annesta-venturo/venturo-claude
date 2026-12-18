@@ -106,6 +106,9 @@ RULES: dict[str, tuple[str, str]] = {
     "RSA_PKCS1": ("AV:N/AC:H/AT:P/PR:N/UI:N/VC:H/VI:N/VA:N",
                   "Serangan padding-oracle lewat jaringan butuh server yang membocorkan beda respons (AT:P) dan "
                   "ribuan percobaan (AC:H); bila berhasil, plaintext seperti kunci sesi terbuka (VC:H)."),
+    "WEAK_CIPHER": ("AV:L/AC:L/AT:P/PR:N/UI:N/VC:H/VI:N/VA:N",
+                    "Penyerang perlu memegang ciphertext lebih dulu, mis. dari file app atau backup (AV:L, AT:P); "
+                    "DES bisa dibongkar dengan brute force dan ECB membocorkan pola isi, jadi isinya terbuka (VC:H)."),
     "LOCATION_STREAM": ("AV:L/AC:L/AT:P/PR:N/UI:N/VC:L/VI:N/VA:N",
                         "Ini perilaku privasi, bukan celah: lokasi hanya terkumpul bila user memberi izin lokasi "
                         "(AT:P), dan tidak otomatis terbaca pihak lain (VC:L)."),

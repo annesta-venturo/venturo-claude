@@ -84,6 +84,8 @@ def run_selfcheck(ap: argparse.ArgumentParser) -> int:
     if not cli.check_python()[0]:   # tes aturan butuh lib wajib (cvss); tanpa itu tampilkan `cara:` saja
         return cli.doctor(cli.GITLEAKS)
     cli.fscan._selfcheck()
+    import rules_dex
+    rules_dex._selfcheck()
     cli.rnd._selfcheck()
     # gitleaks_status JUJUR: diminta tapi biner absen → ran=False (bukan "0 secret = aman")
     assert cli.gitleaks_status(True, False)["ran"] is False, "gitleaks absen harus ran=False"
@@ -138,7 +140,7 @@ def _check_cli_helpers(ap: argparse.ArgumentParser) -> None:
             cli.write_report({}, "<p>", Path(td) / "combined-app-1.2.0", "both", False)
         assert sorted(p.name for p in Path(td).iterdir()) == ["combined-app-1.2.0.html", "combined-app-1.2.0.json"]
     assert cli._slug({"apk": {"target": {"app_name": "待办"}}, "package": "com.x.todo"}) == "com-x-todo", "non-Latin -> paket"
-    gate = GATE_THRESHOLD   # di bawah ambang gagal, di atas lolos, native (tanpa skor) & tanpa ambang dilewati
+    gate = GATE_THRESHOLD   # di bawah ambang gagal, di atas lolos, IPA bukan Flutter (tanpa skor) & tanpa ambang dilewati
     assert [cli.fail_under_gate(gate - 1, gate, "a"), cli.fail_under_gate(gate + 1, gate, "a"),
             cli.fail_under_gate(None, gate, "a"), cli.fail_under_gate(gate, None, "a")] == [1, 0, 0, 0], "gate --fail-under"
     assert [cli.scan_mode("a.apk", "repo"), cli.scan_mode(None, "repo"), cli.scan_mode("a.apk", None)] == [

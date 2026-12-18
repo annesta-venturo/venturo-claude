@@ -1,11 +1,11 @@
 ---
 name: mobilescan
-description: Use when the user wants a security check of a Flutter app (Android APK or iOS IPA, static only), asks for /mobilescan, has an APK or IPA to audit, wants a security review of a Flutter repo before building, wants to know if secrets leaked from a Flutter repo or its git history, or asks what to fix before a mobile release.
+description: Use when the user wants a security check of a Flutter or native Android app (Android APK, or iOS IPA of a Flutter app, static only), asks for /mobilescan, has an APK or IPA to audit, wants a security review of a Flutter repo before building, wants to know if secrets leaked from a Flutter repo or its git history, or asks what to fix before a mobile release.
 ---
 
 # mobilescan: fakta dari mesin, perbaikan di source
 
-mobilescan membongkar APK Flutter dan mengeluarkan temuan keamanan (OWASP MASVS/MSTG)
+mobilescan membongkar APK (Flutter atau Android native Kotlin/Java) dan mengeluarkan temuan keamanan (OWASP MASVS/MSTG)
 plus skor 0-100. Mesinnya **deterministik, tanpa AI**: apa yang ditemukan, severity, dan
 skornya berasal dari aturan, bukan tebakan. Tugasmu: menjalankan mesinnya, membaca
 JSON-nya, lalu mengarahkan user ke perbaikan nyata di source code mereka.
@@ -65,6 +65,7 @@ untuk memasangnya. Exit 1 = yang wajib kurang, berhenti di sini.
 | Scan APK statik | python + androguard + cvss (wajib) | berhenti, beri baris `cara:` dari doctor |
 | Secret di APK | gitleaks | dilewati; `scan_meta.gitleaks.ran=false` + alasannya. **Bukan berarti bersih** |
 | Kode Dart | `libapp.so` di APK (build rilis) | build debug: temuan kode Dart (kripto, pinning, host, obfuscation) dilewati, laporan memberi tahu |
+| Kode Kotlin/Java (APK native) | `classes.dex` di APK, total maks 128 MB | DEX tak ada/terlalu besar/rusak: temuan kode native dilewati, laporan memberi tahu |
 | Scan source | gitleaks + git + repo | lewati bagian source |
 | Scan IPA iOS | file `.ipa` + lib `cvss` (venv yang sama) | tanpa `cvss`: berhenti dengan baris `cara:`; `lief` opsional (lebih teliti) |
 
@@ -78,6 +79,10 @@ Repo hampir selalu ada; APK rilis belum tentu sudah di-build. Aturannya:
   `"$PY" "${CLAUDE_PLUGIN_ROOT}/scripts/cli.py" "<path.apk>" --source "<folder app>" -o "$OUT"`
 - **Hanya repo** -> Langkah 2 saja (tanpa skor).
 - **Hanya APK** -> Langkah 1, lalu Langkah 1b mencari repo-nya.
+- **APK Android native** (`target.flutter=false`) -> Langkah 1 saja. `--source` masih khusus repo Flutter
+  (butuh `pubspec.yaml`); jangan mencari atau men-scan repo Gradle-nya. Temuan kode bersumber
+  `dex-strings`, lokasinya "DEX (kode Kotlin/Java)": petakan ke kelas Kotlin/Java dengan mencari string
+  atau API yang disebut di bukti, karena nama kelas di APK rilis sudah diacak R8.
 - **Cek repo dulu sebelum scan apa pun**: kalau folder kerja (atau induknya sampai root git) berisi
   `pubspec.yaml` dan user memberi APK, langsung jalankan perintah gabungan, jangan scan APK dulu
   lalu mengulang (APK jadi di-scan dua kali). Repo yang salah tertangkap `package_match=false` di hasil.

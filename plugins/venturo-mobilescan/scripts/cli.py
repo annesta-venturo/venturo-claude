@@ -102,7 +102,8 @@ def run_scan(apk: Path, use_gitleaks: bool, quiet: bool) -> dict:
         facts = fscan.apk_facts(str(apk))
     except Exception as e:   # pesan androguard bisa memuat potongan isi manifest: cukup jenis errornya
         raise RuntimeError(f"APK tak bisa dibaca androguard ({type(e).__name__})") from None
-    re_facts = fscan.mine_strings(str(apk))   # {} bila tak ada libapp.so (build debug / native)
+    # Flutter: string libapp.so ({} bila build debug). Android native: kode Kotlin/Java dari DEX.
+    re_facts = fscan.mine_strings(str(apk)) if facts.get("is_flutter") else fscan.mine_dex(str(apk))
     secrets = []
     gl_status = gitleaks_status(bool(use_gitleaks), GITLEAKS.is_file())
     if gl_status["ran"]:
@@ -201,7 +202,7 @@ def write_outputs(report: dict, apk: Path, out_dir: Path, fmt: str) -> dict:
 def print_summary(report: dict, paths: dict) -> None:
     s = report["summary"]
     c = s["counts"]
-    score_str = f"skor {s['score']}/100" if s.get("score") is not None else "skor — (di luar cakupan: native)"
+    score_str = f"skor {s['score']}/100" if s.get("score") is not None else "skor — (di luar cakupan: IPA bukan Flutter)"
     print(f"\n  {report['target'].get('package', '?')}  |  {score_str}")
     print(f"  critical {c.get('critical', 0)}  high {c['high']}  medium {c['medium']}  low {c['low']}  info {c['info']}"
           f"  |  baik {s.get('good', 0)}")
@@ -273,7 +274,7 @@ def wizard() -> int:
     d = detect_apk(apk)
     kind = ("app Flutter rilis (libapp.so, kode Dart terbaca)" if d["re_able"]
             else "app Flutter DEBUG (tanpa libapp.so, kode Dart tak terbaca)" if d["flutter"]
-            else "BUKAN Flutter (native)")
+            else "Android native (kode Kotlin/Java dibaca dari DEX)")
     print(f"  Terdeteksi: {kind}")
     use_gl = ask("Scan secret dgn gitleaks?", "y").lower().startswith("y")
     out_dir = Path(ask("Folder output", str(apk.parent))).expanduser()
@@ -435,11 +436,11 @@ def outside_app_line(src: dict) -> str | None:
 
 
 def fail_under_gate(score: int | None, threshold: int | None, name: str) -> int:
-    """Gate CI --fail-under: 1 bila skor < ambang. App native (tanpa skor) dilewati, bukan crash."""
+    """Gate CI --fail-under: 1 bila skor < ambang. IPA bukan Flutter (tanpa skor) dilewati, bukan crash."""
     if threshold is None:
         return 0
     if score is None:
-        print(f"[mobilescan] --fail-under dilewati: {name} di luar cakupan (native, tak diberi skor)", file=sys.stderr)
+        print(f"[mobilescan] --fail-under dilewati: {name} di luar cakupan (IPA bukan Flutter, tak diberi skor)", file=sys.stderr)
         return 0
     if score < threshold:
         print(f"GAGAL: skor {score} < ambang {threshold}", file=sys.stderr)
@@ -666,7 +667,7 @@ def run_target(target: Path, mode: str, a: argparse.Namespace) -> int:
 
 def print_pipeline_summary(report: dict) -> None:
     s = report["summary"]
-    sc = f"skor {s['score']}/100" if s.get("score") is not None else "di luar cakupan (native)"
+    sc = f"skor {s['score']}/100" if s.get("score") is not None else "di luar cakupan (IPA bukan Flutter)"
     print(f"[mobilescan] {report['target'].get('package','?')} {sc}", file=sys.stderr)
 
 

@@ -1,7 +1,7 @@
 {
   "name": "venturo-mobilescan",
-  "version": "0.5.0",
-  "description": "Scan keamanan aplikasi Flutter yang deterministik (tanpa AI), statik saja - APK Android dan IPA iOS dalam satu format laporan. Temuan OWASP MASVS/MSTG + skor dari manifest/Info.plist, config jaringan (NSC/ATS), entitlements, hardening Mach-O, secret, dan string kode Dart (tanpa decompile), plus scan kebocoran secret di source dan riwayat git tanpa pernah membaca nilai secret. Hasil JSON dibaca Claude untuk diarahkan ke perbaikan di source.",
+  "version": "0.6.0",
+  "description": "Scan keamanan aplikasi Flutter dan Android native yang deterministik (tanpa AI), statik saja - APK Android (Flutter maupun Kotlin/Java) dan IPA iOS dalam satu format laporan. Temuan OWASP MASVS/MSTG + skor dari manifest/Info.plist, config jaringan (NSC/ATS), entitlements, hardening Mach-O, secret, dan string kode Dart atau DEX Kotlin/Java (tanpa decompile), plus scan kebocoran secret di source dan riwayat git tanpa pernah membaca nilai secret. Hasil JSON dibaca Claude untuk diarahkan ke perbaikan di source.",
   "author": {
     "name": "Venturo",
     "email": "dev@venturo.id"

@@ -1,7 +1,7 @@
 # venturo-mobilescan
 
-Scan keamanan aplikasi Flutter yang **deterministik, tanpa AI** — APK Android dan IPA iOS,
-**statik saja**. Mesin menghasilkan temuan (OWASP MASVS/MSTG) plus skor 0-100 dalam satu
+Scan keamanan aplikasi Flutter dan Android native yang **deterministik, tanpa AI** — APK Android
+(Flutter maupun Kotlin/Java) dan IPA iOS Flutter, **statik saja**. Mesin menghasilkan temuan (OWASP MASVS/MSTG) plus skor 0-100 dalam satu
 format laporan. Claude lewat skill `mobilescan` membaca JSON-nya dan mengarahkan ke
 perbaikan di source code.
 
@@ -106,6 +106,14 @@ perlu diulang kalau file garam itu terhapus, atau kalau gitleaks di-update dan a
 secret itu berganti nama. Kalau gitleaks tidak jalan (tidak terpasang / terlalu lama), secret dari scan
 sebelumnya ditandai "belum dicek ulang", bukan beres.
 
+APK Android native (tanpa `libflutter.so`) dinilai dengan aturan yang sama ditambah pembacaan kode
+Kotlin/Java dari `classes.dex` tanpa decompile: string yang dipakai kode dan method yang dipanggil, hanya dari
+kelas yang bukan library dikenal. Dari situ dicek secret ber-prefiks khas, key Supabase/JWT/Google, URL http,
+transformasi Cipher lemah (DES, RC4, AES/ECB) dan RSA PKCS#1, WebView dengan JavaScript, obfuscation R8, serta
+postur baik (AES-GCM, Android Keystore, pin `sha256/` OkHttp). Belum dicek di app native: MD5/SHA-1, `"AES"` tanpa
+mode, Sentry setUser, pelacakan lokasi, dan log. Scan source (`--source`) masih khusus repo Flutter. IPA yang bukan
+Flutter tetap di luar cakupan (tanpa skor).
+
 Batas scan secret: gitleaks tidak membaca file biner (`classes.dex`, `resources.arsc`, framework native),
 arsip di dalam app, gambar/svg/pdf/`node_modules`, file teks UTF-16, git stash, submodule, pesan commit,
 secret yang hanya ada di merge commit, dan beberapa kasus repo yang jarang (lengkapnya di laporan). Laporan
@@ -147,7 +155,8 @@ Secret dan file kredensial di luar folder itu tetap dilaporkan, tapi di bagian t
 - `scripts/`: mesin scan **statik**. `cli.py` (pintu masuk), `cli_selfcheck.py` (`--selfcheck`), `doctor.py` (cek tool di mesin), `facts.py` (ambil fakta dari
   APK), `rules.py` (fakta jadi temuan, urutan aturan + postur baik), `rules_manifest.py`
   (aturan manifest, sertifikat, NSC), `rules_dart.py` (aturan resources, secret gitleaks,
-  kode Dart), `cvss_map.py` (vektor CVSS v4.0 tiap aturan),
+  kode Dart), `dex_strings.py` (string dan panggilan method kode Kotlin/Java dari DEX, APK native),
+  `rules_dex.py` (aturan kode APK native), `cvss_map.py` (vektor CVSS v4.0 tiap aturan),
   `findings.py` (temuan + skor), `source_config.py` (konfigurasi Android dari source,
   aturan sama dengan scan APK), `osv.py` (library dengan celah dikenal dari
   pubspec.lock, database OSV offline), `mobilescan.py`

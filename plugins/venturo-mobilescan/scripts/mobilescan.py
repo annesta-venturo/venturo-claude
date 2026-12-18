@@ -13,13 +13,14 @@ from datetime import datetime, timezone
 
 from facts import (_facts_from_text, nsc_facts, android_plugins, _loc_stream, _nsc_cleartext_domains, apk_facts, detect_security_libs, mine_strings,
                    parse_components, run_gitleaks, GitleaksSkipped, scan_backend_keys, scan_embedded_secrets)
-from findings import safe_version, CONF_FACTOR, DANGEROUS, HIGH_FLOOR, HIGH_SOFT_CAP, SEV_PENALTY, Findings, compute_score
+from findings import safe_version, MAX_SCORE, CONF_FACTOR, DANGEROUS, HIGH_FLOOR, HIGH_SOFT_CAP, SEV_PENALTY, Findings, compute_score
 from rules import apply_rules, rasp_view
 from rules_dart import NOT_OBF_TITLE, _backend_key_findings
-from rules_manifest import cleartext_policy
+from dex_strings import SRC_DEX, mine_dex
+from controls import apk_controls as _controls
 
 # dipakai cli.py lewat `import mobilescan as fscan`
-__all__ = ["apk_facts", "mine_strings", "run_gitleaks", "Findings", "apply_rules",
+__all__ = ["apk_facts", "mine_strings", "mine_dex", "run_gitleaks", "Findings", "apply_rules",
            "build", "compute_score"]
 
 # --- konteks aplikasi & checklist kontrol (bahan laporan; dibaca render.py) ---
@@ -60,45 +61,6 @@ def _sensitivity(facts: dict, re_facts: dict) -> dict:
     return {"level": level, "signals": [s for _, s in sig]}
 
 
-def _controls(facts: dict, re_facts: dict, sens: str) -> list[dict]:
-    """Checklist kontrol: ADA / TIDAK ADA / belum dicek — supaya absennya kontrol
-    KELIHATAN (bukan hilang karena tak jadi temuan). `relevant` naik untuk app
-    sensitif; render menandai WARNING bila kontrol relevan tapi absen."""
-    has_re = bool(re_facts)   # False = tak ada libapp.so (build debug / bukan Flutter)
-    nsc = facts.get("nsc") or {}
-    no_dart = ("tak dicek: libapp.so melebihi batas ukuran analisis" if facts.get("libapp_too_large")
-               else "tak bisa dicek: tak ada libapp.so (build debug / bukan Flutter)")
-    rp = re_facts.get("readable_dart_pkgs", 0)
-    obf_unknown = not has_re or 0 < rp < 20   # ambang sama dengan rules.py (obfuscation)
-
-    def ctl(cid, label, present, relevant, note="", unknown=False):
-        return {"id": cid, "label": label,
-                "state": "unknown" if unknown else ("present" if present else "absent"),
-                "relevant": relevant, "note": note}
-
-    pin_note = "" if (has_re or nsc.get("found")) else "pinning level-Dart " + no_dart
-    rasp = rasp_view(facts, re_facts)["rasp"]   # termasuk lib native; re_facts tetap utuh
-    return [
-        ctl("pinning", "Certificate pinning (anti-MITM)",
-            bool(nsc.get("pinning") or re_facts.get("tls_pinning")), sens in ("high", "medium"), pin_note),
-        ctl("cleartext", "Blokir trafik HTTP polos (cleartext)", cleartext_policy(facts)["blocked"], True,
-            unknown=facts.get("cleartext_attr") is None and not facts.get("target_sdk")),
-        ctl("backup", "Backup data app dimatikan", facts.get("allow_backup_attr") == "false",
-            sens in ("high", "medium"), "atribut absen → default AKTIF" if not facts.get("allow_backup_attr") else ""),
-        ctl("debuggable", "Build rilis non-debuggable", not facts.get("debuggable"), True),
-        ctl("signing", "Signing modern (v2/v3)", bool(facts.get("sig_v2") or facts.get("sig_v3")), True),
-        ctl("secure_storage", "Secure storage untuk data sensitif", re_facts.get("secure_storage"),
-            sens == "high", "" if has_re else no_dart, unknown=not has_re),
-        ctl("obfuscation", "Obfuscation kode Dart (anti-RE)", has_re and rp == 0,
-            sens == "high", "" if has_re else no_dart, unknown=obf_unknown),
-        ctl("rasp", "Proteksi runtime (RASP/anti-tamper)", rasp,
-            sens == "high",
-            "ADA → tahan terhadap root/instrumentasi; uji dinamis perlu menangani RASP dulu"
-            if rasp else (no_dart if not has_re else ""),
-            unknown=not has_re and not rasp),
-    ]
-
-
 def _apk_target(facts: dict) -> dict:
     return {
         "app_name": facts.get("app_label") or facts.get("package", "?"), "package": facts.get("package"),
@@ -113,12 +75,13 @@ def _apk_target(facts: dict) -> dict:
 
 
 def _static_tools(re_facts: dict, F) -> list:
+    code = SRC_DEX if re_facts.get("re_source") == SRC_DEX else "libapp-strings"
     return (["androguard"] + (["gitleaks"] if any(x["source"] == "gitleaks" for x in F.items) else [])
-            + (["libapp-strings"] if re_facts else []))
+            + ([code] if re_facts else []))
 
 
 def _apk_summary(facts: dict, re_facts: dict, F) -> dict:
-    in_scope = bool(facts.get("is_flutter"))   # P4: native di luar cakupan utk sekarang
+    in_scope = True   # APK Flutter dan Android native (FEI-136); IPA non-Flutter dinilai di ios_bridge
     return {"score": compute_score(F.items, in_scope), "in_scope": in_scope,
             "counts": {s: sum(1 for x in F.items if x["severity"] == s and not x.get("positive")) for s in SEV_PENALTY},
             "good": sum(1 for x in F.items if x.get("positive")),
@@ -591,10 +554,9 @@ def _check_report_summary(facts, re_facts, F, goods) -> dict:
 
 
 def _check_scope_and_caps(facts) -> None:
-    """App native di luar cakupan dan soft-cap HIGH suspected."""
-    # P4: app native → tak diberi skor /100 (di luar cakupan)
+    """APK Android native ikut dinilai (FEI-136) dan soft-cap HIGH suspected."""
     repn = build("n.apk", {**facts, "is_flutter": False}, {}, Findings())
-    assert repn["summary"]["score"] is None and repn["summary"]["in_scope"] is False, "native must be out-of-scope (no score)"
+    assert repn["summary"]["score"] == MAX_SCORE and repn["summary"]["in_scope"] is True, "APK native harus diberi skor"
     # P4+: HIGH suspected saja → soft-cap 85 (bukan floor 70)
     S = Findings()
     S.add("libapp-strings", "high", "suspected", "MSTG-CRYPTO-2", "cbc", "libapp.so", "x", "pakai GCM", impact="y")
