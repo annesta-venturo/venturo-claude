@@ -29,6 +29,48 @@ Uji lokal tanpa marketplace (untuk pengembang plugin):
 claude --plugin-dir /path/ke/apk-edge-test
 ```
 
+### Pakai dari Codex (tanpa Claude Code)
+
+Skrip plugin ini Python biasa, jadi bisa dijalankan dari [Codex](https://github.com/openai/codex) juga. Plugin tidak dipasang lewat marketplace; Codex membaca `SKILL.md` langsung dari clone repo. Syaratnya sama dengan [Syarat](#syarat) (kecuali Claude Code) dan [Uji app iOS](#uji-app-ios-macos), ditambah Codex CLI yang sudah login (`codex login`).
+
+1. Clone repo sekali ke folder home (update berikutnya: `git -C "$HOME/venturo-claude" pull`):
+   ```bash
+   git clone https://github.com/venturo-id/venturo-claude.git "$HOME/venturo-claude"
+   ```
+   Windows PowerShell: `git clone https://github.com/venturo-id/venturo-claude.git "$HOME\venturo-claude"` (jangan pakai `~`: PowerShell meneruskannya apa adanya ke git, repo masuk ke folder bernama `~`).
+2. Simpan akun uji dulu di terminal sendiri (bukan di chat Codex), supaya password tidak masuk riwayat chat dan Codex tidak perlu menanyakannya. Lewati langkah ini untuk tes tanpa login. Ganti `to.njs.njs_qc` dengan package (Android) atau bundle id (iOS) app: lihat `aapt dump badging njs.apk` baris `package: name=` (`aapt` ada di folder `build-tools/<versi>/` Android SDK bila tidak di PATH), atau `plutil -extract CFBundleIdentifier raw Runner.app/Info.plist` untuk iOS. Tidak tahu: langsung ke langkah 3-4; output `setup` menyebut package-nya (`App: <nama> (<package>)`) dan `Akun uji: BELUM ADA`. Simpan akun di terminal lain dengan perintah di bawah, lalu balas di chat Codex "akun sudah disimpan, lanjut login".
+   ```bash
+   printf '%s' '<password>' | python3 "$HOME/venturo-claude/plugins/apk-edge-test/scripts/akun.py" --paket to.njs.njs_qc --email qa@contoh.id
+   printf '%s' '<password>' | APK_PLATFORM=ios python3 "$HOME/venturo-claude/plugins/apk-edge-test/scripts/akun.py" --paket to.njs.njs_qc --email qa@contoh.id   # akun iOS
+   ```
+   Windows PowerShell (`python`, bukan `python3`; password akun uji harus huruf/angka/simbol ASCII, dan baris pertama membuat password non-ASCII ditolak dengan pesan jelas, bukan tersimpan rusak jadi `?`):
+   ```powershell
+   $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+   '<password>' | python "$HOME\venturo-claude\plugins\apk-edge-test\scripts\akun.py" --paket to.njs.njs_qc --email qa@contoh.id
+   ```
+3. Buka terminal di folder kerja yang berisi APK atau `Runner.zip` (laporan ditulis ke `./hasil/` di folder ini), lalu jalankan:
+   ```bash
+   codex --sandbox danger-full-access
+   ```
+   Tanpa opsi ini Codex memulai folder yang bukan repo git dalam mode `read-only`, dan hampir setiap perintah tes butuh izin: `adb` (tersambung lewat jaringan lokal port 5037), `xcrun simctl`/`axe`/`brew`, penulisan sesi ke `~/.apk-edge-test/` dan laporan ke `./hasil/`, Edge/Chrome headless untuk PDF, dan pembuka gambar QR. Satu kategori bisa puluhan aksi, jadi menyetujui satu per satu tidak praktis. `danger-full-access` mematikan sandbox untuk **seluruh komputer** (tulis di mana saja, jaringan terbuka): pakai hanya untuk sesi tes ini, jangan jadikan default.
+4. Beri prompt (ganti `njs.apk`/`Runner.zip` dengan nama file kamu, dan path bila clone di tempat lain; di Windows selalu ganti `~/venturo-claude/...` dengan `C:\Users\<nama>\venturo-claude\plugins\apk-edge-test`):
+   - Android: `Folder plugin: ~/venturo-claude/plugins/apk-edge-test. Baca skills/apk-edge-test/SKILL.md di folder itu dan ikuti alurnya untuk menguji njs.apk di HP Android yang tersambung USB. ${CLAUDE_PLUGIN_ROOT} di SKILL.md = folder plugin itu. Setiap langkah yang menyuruh AskUserQuestion: tanyakan ke saya di chat dengan pilihan bernomor, lalu tunggu jawaban saya.`
+   - iOS Simulator: `Folder plugin: ~/venturo-claude/plugins/apk-edge-test. Baca skills/apk-edge-test/SKILL.md di folder itu dan ikuti alurnya untuk menguji Runner.zip di iOS Simulator yang sedang menyala (bagian iOS di SKILL.md). ${CLAUDE_PLUGIN_ROOT} di SKILL.md = folder plugin itu. Setiap langkah yang menyuruh AskUserQuestion: tanyakan ke saya di chat dengan pilihan bernomor, lalu tunggu jawaban saya.`
+   - Uji ulang build perbaikan: tambahkan `Ini build perbaikan: uji ulang temuan sesi sebelumnya.` di akhir prompt.
+   - Windows: tambahkan `Shell saya PowerShell: pakai python (bukan python3) dan sintaks PowerShell untuk perintah bash di SKILL.md.`
+
+Padanan langkah khusus Claude di `SKILL.md`:
+
+| Di `SKILL.md` | Di Codex |
+|---|---|
+| `/apk-edge-test:apk-edge-test njs.apk` | prompt di langkah 4 |
+| `${CLAUDE_PLUGIN_ROOT}`, `S/device.py` | folder plugin di prompt; `S/device.py` = `python3 <folder plugin>/scripts/device.py` |
+| AskUserQuestion (mis. staging/production, izin destruktif, akun uji, hapus versi lama, timpa app terpasang, uji ulang atau uji penuh, pasang AXe/ADB Keyboard, HP terputus, QR uji terbaca) | Codex bertanya di chat dengan pilihan bernomor; jawab dengan nomor atau ketik isinya |
+| Esc untuk berhenti | Esc di Codex menghentikan langkah yang sedang berjalan; di sesi yang sama minta "reset HP". Codex sudah ditutup: jalankan sendiri `python3 "$HOME/venturo-claude/plugins/apk-edge-test/scripts/device.py" reset` (iOS: `python3 "$HOME/venturo-claude/plugins/apk-edge-test/scripts/ios.py" reset`; Windows PowerShell: `python "$HOME\venturo-claude\plugins\apk-edge-test\scripts\device.py" reset`) |
+| Claude melihat screenshot dari path yang dicetak `layar` | Codex membuka file gambar di path itu |
+
+Hasilnya sama dengan Claude Code: PDF + HTML di `./hasil/`, data kerja di `~/.apk-edge-test/sesi/`. Password akun uji disamarkan di log plugin dan laporan; password yang diketik di chat Codex tetap tercatat di riwayat chat Codex, karena itu simpan akun lewat langkah 2.
+
 ## Cara pakai
 
 ### 1. Siapkan HP
