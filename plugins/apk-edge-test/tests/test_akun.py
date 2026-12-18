@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import akun  # noqa: E402
 import common  # noqa: E402
+import sesi_hasil  # noqa: E402
 
 
 def setUpModule():  # akun.cli bisa membaca APK_PLATFORM: os.environ dikembalikan setelah modul tes
@@ -68,7 +69,7 @@ class Akun(unittest.TestCase):
     def test_akun_ios_terpisah_dari_android(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(common.Path, "home", return_value=Path(tmp)):
             ios_sesi = mock.Mock(pkg="a.b", data={"platform": common.PLATFORM_IOS})
-            akun_ios = lambda: common.Sesi.account(ios_sesi)  # noqa: E731
+            akun_ios = lambda: sesi_hasil.Sesi.account(ios_sesi)  # noqa: E731
             akun.simpan_google("a.b", "qa@gmail.com")  # sesi Android
             self.assertEqual(akun_ios(), {})  # akun Google Android tidak dipakai di Simulator: BELUM ADA
             akun.simpan_akun("a.b", "qa@x.id", "Rahasia1")

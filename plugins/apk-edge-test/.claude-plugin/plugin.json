@@ -1,6 +1,6 @@
 {
   "name": "apk-edge-test",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Negative/destructive edge case test + audit keamanan (OWASP MASVS) untuk APK Android (dan app iOS di iOS Simulator) milik tim, langsung dari sesi Claude Code dengan HP Android tersambung USB (atau iOS Simulator di macOS). Skrip Python stdlib (adb/aapt), 7 kategori edge case, findings.jsonl, laporan PDF.",
   "author": {
     "name": "Venturo",

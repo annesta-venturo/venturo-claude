@@ -19,9 +19,10 @@ import re
 import time
 from pathlib import Path
 
-from common import (CRASH_FILE, CRASH_MAKS_BARIS, LIMIT_MENIT, PNG_MAGIC, Gagal, Sesi, Terputus, main, menit_aktif,
-                    now_wib, samarkan_rahasia, tutup_jeda)
+from common import (CRASH_FILE, CRASH_MAKS_BARIS, LIMIT_MENIT, PNG_MAGIC, Gagal, Terputus, main, menit_aktif, now_wib,
+                    samarkan_rahasia, tutup_jeda)
 from regresi import UJI_ULANG
+from sesi_hasil import Sesi
 
 RE_KODE_TEMUAN = re.compile(r"T-\d{2,}")
 KATEGORI = ["edge-input", "edge-interaksi", "edge-jaringan", "edge-navigasi",

@@ -22,8 +22,9 @@ from html import escape
 from pathlib import Path
 
 import regresi
-from common import PLATFORM_IOS, PNG_MAGIC, WIB, Gagal, Sesi, main, mask_password, now_wib
+from common import PLATFORM_IOS, PNG_MAGIC, WIB, Gagal, main, mask_password, now_wib
 from record import KATEGORI
+from sesi_hasil import Sesi
 
 SEMUA_KATEGORI = KATEGORI + [regresi.UJI_ULANG]
 
@@ -107,7 +108,7 @@ def angka(n):
 
 
 def log_tanpa_aktivitas(sesi, line):
-    """Catat ke log.txt tanpa menggeser waktu aksi terakhir sesi (common.aktivitas_sesi): membuat laporan sesi lama
+    """Catat ke log.txt tanpa menggeser waktu aksi terakhir sesi (sesi_hasil.aktivitas_sesi): membuat laporan sesi lama
     bukan tanda sesi itu sedang dipakai lagi."""
     log = sesi.dir / "log.txt"
     try:

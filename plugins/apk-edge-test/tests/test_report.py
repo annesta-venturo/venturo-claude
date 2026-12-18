@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import common  # noqa: E402
 import record  # noqa: E402
 import report  # noqa: E402
+import sesi_hasil  # noqa: E402
 
 BUAT_THUMBNAIL = report.buat_thumbnail
 
@@ -46,10 +47,10 @@ class Report(unittest.TestCase):
             (Path(tmp) / "session.json").write_text(json.dumps({"package": "a.b", "mulai": "2026-12-17T09:00:00+07:00"}))
             (Path(tmp) / "log.txt").write_text("09:00:00 tap\n")
             os.utime(Path(tmp) / "log.txt", (1e9, 1e9))
-            sesi = common.Sesi(tmp)
+            sesi = sesi_hasil.Sesi(tmp)
             with redirect_stdout(io.StringIO()):
                 report.log_tanpa_aktivitas(sesi, "laporan PDF dibuat")
-            self.assertEqual(common.aktivitas_sesi(tmp), 1e9)  # sesi.log biasa menggeser ke sekarang
+            self.assertEqual(sesi_hasil.aktivitas_sesi(tmp), 1e9)  # sesi.log biasa menggeser ke sekarang
             self.assertIn("laporan PDF dibuat", (Path(tmp) / "log.txt").read_text())
 
     def test_thumbnail_tanpa_tool_dilewati(self):
@@ -72,7 +73,7 @@ class Report(unittest.TestCase):
             sesi_dir.mkdir()
             (sesi_dir / "session.json").write_text(json.dumps({"app": "NJS QC", "package": "a.b", "apk": "njs.apk",
                                                                 "account_file": str(akun), "mulai": "2026-12-10T09:00:00+07:00"}))
-            sesi = common.Sesi(sesi_dir)
+            sesi = sesi_hasil.Sesi(sesi_dir)
             sesi.append_jsonl("findings.jsonl", {"kode": "T-01", "kategori": "edge-input", "judul": "Login Rahasia123",
                                                  "tingkat": "high", "layar": "Login", "langkah": ["a"], "expected": "x", "actual": "y"})
             sesi.append_jsonl("cases.jsonl", {"kategori": "edge-input", "hasil": "fail", "judul": "Nama 300 karakter", "catatan": ""})
@@ -88,7 +89,7 @@ class Report(unittest.TestCase):
             (sesi_dir / "shots").mkdir(parents=True)
             (sesi_dir / "session.json").write_text(json.dumps({"app": "NJS", "package": "a.b", "apk": "njs.apk",
                                                                 "mulai": "2026-12-10T09:00:00+07:00"}))
-            sesi = common.Sesi(sesi_dir)
+            sesi = sesi_hasil.Sesi(sesi_dir)
             png = sesi_dir / "shots" / "case-tc-01.png"
             png.write_bytes(common.PNG_MAGIC + b"\x00" * 20)
             sesi.device = mock.Mock()
@@ -118,7 +119,7 @@ class Report(unittest.TestCase):
     def test_case_tanpa_shot(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "session.json").write_text(json.dumps({"package": "a.b"}))
-            sesi = common.Sesi(tmp)
+            sesi = sesi_hasil.Sesi(tmp)
             sesi.device = mock.Mock()
             sesi.save_progress({"edge-keamanan": {"mulai": 1}})
             a = record.build_parser().parse_args(["case", "edge-keamanan", "pass", "Toggle tampilkan password",
@@ -135,7 +136,7 @@ class Report(unittest.TestCase):
     def test_case_tetap_tersimpan_saat_terputus(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "session.json").write_text(json.dumps({"package": "a.b"}))
-            sesi = common.Sesi(tmp)
+            sesi = sesi_hasil.Sesi(tmp)
             sesi.save_progress({"edge-input": {"mulai": 1}})
             sesi.device = mock.Mock()
             sesi.device.return_value.screenshot.side_effect = common.Terputus("HP TERPUTUS")
@@ -154,7 +155,7 @@ class Report(unittest.TestCase):
 
     def test_temuan_logcat_dari_peringatan_crash(self):
         with tempfile.TemporaryDirectory() as tmp:
-            sesi = common.Sesi.__new__(common.Sesi)
+            sesi = sesi_hasil.Sesi.__new__(sesi_hasil.Sesi)
             sesi.dir, sesi.data = Path(tmp), {"package": "a.b"}
             (sesi.dir / common.CRASH_FILE).write_text("E/x: FATAL EXCEPTION", "utf-8")
             self.assertEqual(record.potongan_logcat(sesi), "E/x: FATAL EXCEPTION")
@@ -187,7 +188,7 @@ class Report(unittest.TestCase):
 
     def test_shot_hanya_dari_folder_sesi(self):
         with tempfile.TemporaryDirectory() as tmp:
-            sesi = common.Sesi.__new__(common.Sesi)
+            sesi = sesi_hasil.Sesi.__new__(sesi_hasil.Sesi)
             sesi.dir = Path(tmp) / "sesi"
             (sesi.dir / "shots").mkdir(parents=True)
             ok = sesi.dir / "shots" / "a.png"

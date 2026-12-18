@@ -19,40 +19,31 @@ Pemakaian (dari folder kerja user; laporan ke ./hasil/, data kerja ke ~/.apk-edg
                                         otomatis dicek setelah tiap aksi: CRASH TERDETEKSI)
 """
 import argparse
-import base64
 import hashlib
 import json
 import os
 import re
 import shlex
-import struct
 import tempfile
-import xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
 
 from akun import petunjuk_login
 import regresi
 from common import (ANIMATION_SETTINGS, CRASH_FILE, CRASH_MAKS_BARIS, HASIL_DIR, PLATFORM_ANDROID, PLATFORM_IOS,
-                    PNG_MAGIC, PNG_SIZE, SESI_DIR, Device, Gagal, Sesi, Terputus, TimeoutGagal, aapt_path, has_control,
-                    hp_asli_path, jadi_platform, lepas_pointer, main, now_wib, parse_badging, pick_device,
-                    pointer_path, run, samarkan_rahasia, sesi_android, slug, to_int, untypeable)
+                    PNG_MAGIC, SESI_DIR, Device, Gagal, aapt_path, hp_asli_path, jadi_platform, main, now_wib,
+                    parse_badging, pick_device, run, samarkan_rahasia, slug, to_int)
+from input_teks import ADB_IME_PKG, cmd_hapus_teks, cmd_ketik
+from layar import batas_dump, dump_ui, parse_hierarchy, simpan_ukuran_layar, summary, tanpa_elemen
+from sesi_hasil import Sesi, lepas_pointer, pointer_path, sesi_android
 
 LAUNCH_WAIT = 5  # detik tunggu app selesai membuka layar pertama
-CLEAR_KEYS = 500  # jumlah DEL pengosong field di Android < 13 (tanpa `input keycombination`)
-# field Flutter (Android 15): Ctrl+A hanya menghapus 1 huruf, DEL ±160 ms per huruf (300 huruf = 49 detik), tetapi
-# Ctrl+Backspace menghapus satu kata (sampai ±1000 huruf) dalam ±0,3 detik
-KATA_PER_HURUF = 1000  # Ctrl+Backspace tambahan per 1000 huruf kata panjang
-KATA_MAKS = 200  # batas Ctrl+Backspace per putaran
-HAPUS_TIMEOUT = 300  # detik per putaran hapus (DEL 500 huruf Flutter ±80 detik)
-RE_KATA = re.compile(r"\w+|[^\w\s]")  # perkiraan batas kata (huruf/angka, atau tanda baca) untuk Ctrl+Backspace
-SDK_KEYCOMBINATION = 33  # Android 13: `input keycombination` (Ctrl+A) tersedia
 SWIPE_MS = 300
 SWIPE_FRACTION_Y, SWIPE_FRACTION_X = 0.3, 0.35  # jarak swipe relatif tinggi/lebar layar
 SWIPE_COORDS = 4  # x1 y1 x2 y2
 ERROR_TAIL = 300  # karakter terakhir output adb yang ditampilkan saat install gagal
 STAY_ON_ALL_SOURCES = 7  # layar tetap menyala saat dicas lewat AC/USB/wireless
-KEY_MOVE_END, KEY_DEL, KEY_BACK, KEY_CTRL_LEFT, KEY_A, KEY_ENTER = 123, 67, 4, 113, 29, 66  # keycode Android
+KEY_BACK, KEY_ENTER = 4, 66  # keycode Android
 TAP_ULANG_MAKS = 20  # `tap --ulang`: batas tap beruntun per perintah
 TAP_JEDA = 0.1  # detik antar tap beruntun: `input tap` dijalankan di background, tiap proses ±0,2-0,5 detik
 REKAM_DIR_HP = "/sdcard/apk-edge-rekam"  # frame tap-rekam sementara di HP, dihapus setelah ditarik
@@ -60,19 +51,10 @@ REKAM_DETIK = 4  # lama rekam default setelah tap
 REKAM_MAKS_DETIK = 15
 REKAM_TIMEOUT_EXTRA = 30  # detik tambahan untuk adb di atas lama rekam
 MIN_BEDA_UKURAN = 0.005  # frame disimpan bila ukuran PNG beda > 0,5% dari frame tersimpan terakhir (toast kecil ikut)
-ADB_IME_PKG = "com.android.adbkeyboard"
-ADB_IME = f"{ADB_IME_PKG}/.AdbIME"
-IME_POLL = 0.5  # detik antar cek keyboard sudah terikat ke field
-IME_POLL_MAKS = 20  # pemakaian pertama setelah install bisa >1 detik sampai layanan keyboard terikat
 KEYBOARD_INSTALL_TIMEOUT = 180  # detik
-IME_OK = "IME_OK"  # penanda dari HP: ADB Keyboard aktif dan teks terkirim
-IME_TANPA_FOKUS = "IME_TANPA_FOKUS"  # ADB Keyboard sudah jadi keyboard aktif tapi tidak terikat ke field teks
 DIRECTIONS = ("up", "down", "left", "right")
 RE_INSTALL_FAIL = re.compile(r"Failure \[[^\]]+\]|INSTALL_[A-Z_]+")
 NEED_UNINSTALL = ("INSTALL_FAILED_UPDATE_INCOMPATIBLE", "INSTALL_FAILED_VERSION_DOWNGRADE")
-DUMP_HP = "/sdcard/window_dump.xml"
-DUMP_TIMEOUT = 8  # detik; uiautomator menunggu UI diam, layar kamera/animasi terus bergerak (bisa ±45 detik)
-ENV_DUMP = "APK_EDGE_DUMP_DETIK"  # HP lambat: dump layar biasa butuh > 8 detik
 
 
 # ---------- setup ----------
@@ -240,92 +222,6 @@ def catatan_mode(sesi):
 
 # ---------- layar ----------
 
-RE_BOUNDS = re.compile(r"^\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]$")
-
-
-def parse_hierarchy(xml_text):
-    """Elemen bermakna (teks/desc/id/clickable/editable) dari XML uiautomator."""
-    try:
-        root = ET.fromstring(xml_text)
-    except ET.ParseError as e:
-        raise Gagal(f"UI hierarchy tidak valid: {e}")
-    out = []
-    for n in root.iter("node"):
-        g = n.get
-        clickable, editable = g("clickable") == "true", "EditText" in g("class", "")
-        m = RE_BOUNDS.match(g("bounds", ""))
-        if not m or not (g("text") or g("content-desc") or g("resource-id") or clickable or editable):
-            continue
-        x1, y1, x2, y2 = map(int, m.groups())
-        if x2 > x1 and y2 > y1:
-            out.append({"n": len(out) + 1, "text": g("text", ""), "desc": g("content-desc", ""),
-                        "id": g("resource-id", ""), "class": g("class", "").rsplit(".", 1)[-1],
-                        "clickable": clickable, "editable": editable, "password": g("password") == "true",
-                        "x": (x1 + x2) // 2, "y": (y1 + y2) // 2})
-    return out
-
-
-def summary(elements):
-    if not elements:
-        return "(tidak ada elemen terbaca: mungkin loading, atau UI tanpa label aksesibilitas; lihat screenshot)"
-    lines = []
-    for e in elements:
-        s = f"#{e['n']} {e['class']}"
-        if e["text"] and not e["password"]:  # isi field password tidak pernah ditampilkan
-            s += f" text={e['text']!r}"
-        if e["desc"]:
-            s += f" desc={e['desc']!r}"
-        if e["id"]:
-            s += f" id={e['id']}"
-        s += f" ({e['x']},{e['y']})"
-        s += "".join(f" {k}" for k in ("clickable", "editable", "password") if e[k])
-        lines.append(s)
-    return "\n".join(lines)
-
-
-def simpan_ukuran_layar(sesi, png):
-    """Ukuran layar yang benar-benar tampil (setelah rotasi; app terkunci portrait tetap portrait) untuk swipe."""
-    sesi.data["layar_wh"] = list(struct.unpack(">II", png[PNG_SIZE]))
-    sesi.save()
-
-
-def batas_dump():
-    """Batas waktu uiautomator dump (detik): DUMP_TIMEOUT, atau env APK_EDGE_DUMP_DETIK untuk HP lambat."""
-    detik = to_int(os.environ.get(ENV_DUMP) or DUMP_TIMEOUT, ENV_DUMP)
-    if detik < 1:
-        raise Gagal(f"{ENV_DUMP} minimal 1 detik")
-    return detik
-
-
-def tanpa_elemen():
-    return (f"(daftar elemen tidak tersedia: dump UI lewat {batas_dump()} detik karena app terus menggerakkan layarnya "
-            "sendiri walau animasi HP sudah dimatikan, mis. carousel/banner auto-slide, preview kamera/scan QR, atau "
-            "HP lambat. Pakai screenshot + koordinat `tap x y`. "
-            f"Layar diam yang selalu begini: set env {ENV_DUMP} lebih besar)")
-
-
-def dump_ui(dev):
-    """XML hierarchy UI; None bila uiautomator lewat DUMP_TIMEOUT (proses di HP dihentikan agar `layar` berikutnya
-    tidak bertabrakan). HP terputus tetap GAGAL."""
-    try:
-        out = dev.shell(f"uiautomator dump {DUMP_HP}", timeout=batas_dump(), check=False)
-    except TimeoutGagal:
-        # Launcher mengganti nama prosesnya jadi "uiautomator" (setArgV0) tak lama setelah mulai: -x untuk itu,
-        # -f untuk proses yang belum sempat berganti nama ([c] = pola tidak cocok dengan shell ini sendiri)
-        try:
-            dev.shell(f"pkill -x uiautomator; pkill -f '[c]ommands.uiautomator.Launcher'; rm -f {DUMP_HP}",
-                      timeout=batas_dump(), check=False)
-        except TimeoutGagal:  # HP sangat lambat: tetap kembalikan screenshot saja, bukan GAGAL
-            pass
-        return None
-    if "dumped" not in out:
-        return ""
-    try:
-        return dev.run("exec-out", "cat", DUMP_HP).decode("utf-8", "replace")
-    finally:
-        dev.shell(f"rm -f {DUMP_HP}", check=False)
-
-
 def cmd_layar(a):
     batas_dump()  # env batas dump salah: GAGAL sebelum screenshot diambil
     sesi = sesi_android()
@@ -342,16 +238,6 @@ def cmd_layar(a):
 
 
 # ---------- aksi ----------
-
-def escape_input(text):
-    """Teks untuk `input text`: spasi jadi %s, karakter shell di-escape. Ditolak (adb tidak bisa
-    mengetiknya dengan benar, padahal tetap exit 0): karakter kontrol, non-ASCII, dan urutan '%s'."""
-    reason = untypeable(text)
-    if reason:
-        raise Gagal(f"teks {reason}: adb input text tidak bisa mengetiknya; catat case ini blocked")
-    special = "\\'\"&|<>;()$`*?~!#[]{}%"
-    return "".join("%s" if c == " " else ("\\" + c if c in special else c) for c in text)
-
 
 def element_xy(sesi, ref):
     path = sesi.dir / "ui-terakhir.json"
@@ -465,76 +351,6 @@ def cmd_tap_rekam(a):
           f"{lines}\nPakai sebagai bukti: record.py temuan ... --shot <path>")
 
 
-def teks_ketik(sesi, a):
-    """(teks, label log) dari argumen `ketik`: teks biasa atau field akun uji (password tidak masuk label)."""
-    if a.akun:
-        text = sesi.account().get(a.akun)
-        if not isinstance(text, str) or not text:
-            raise Gagal(f"field {a.akun} tidak ada/bukan teks di file akun uji (setup --akun)")
-        return text, f"ketik <{a.akun} akun uji>"
-    if not a.teks:
-        raise Gagal("teks kosong")
-    return a.teks, f"ketik '{a.teks}'"  # bukan repr: backslash ganda lolos dari masking password
-
-
-def cmd_ketik(a):
-    sesi = sesi_android()
-    text, label = teks_ketik(sesi, a)
-    if perlu_ime(text):
-        ketik_ime(sesi, label, text)
-        return
-    dev = sesi.device()
-    dev.shell(f"input text {escape_input(text)}")
-    sesi.log(label)
-    print(f"OK {sesi.mask(label)}{cek_ketik(dev, text)} | {sesi.alive_note(dev)}")
-
-
-def perlu_ime(text):
-    """Emoji/non-ASCII dan urutan '%s' tidak bisa lewat `adb input text`; dikirim lewat ADB Keyboard."""
-    return not text.isascii() or "%s" in text
-
-
-def ketik_ime_cmd(text, kembali):
-    """Aktifkan ADB Keyboard, tunggu sampai layanannya terikat ke field (setelan default_input_method sudah
-    berubah sebelum itu, jadi broadcast terlalu cepat hilang diam-diam), kirim teks (base64: aman dari quoting
-    shell) dan cetak IME_OK, lalu kembali ke keyboard `kembali`."""
-    b64 = base64.b64encode(text.encode("utf-8")).decode()
-    back = f"; ime set {shlex.quote(kembali)} >/dev/null" if kembali else ""
-    terikat = f'dumpsys input_method | grep "mCurId={ADB_IME} " | grep -q "mBoundToMethod=true"'
-    return (f"ime enable {ADB_IME} >/dev/null; ime set {ADB_IME} >/dev/null; i=0; "
-            f"until {terikat} || [ $i -ge {IME_POLL_MAKS} ]; do sleep {IME_POLL}; i=$((i+1)); done; "
-            f"if {terikat}; then am broadcast -a ADB_INPUT_B64 --es msg {b64} >/dev/null && echo {IME_OK}; "
-            f"elif [ \"$(settings get secure default_input_method)\" = {shlex.quote(ADB_IME)} ]; then "
-            f"echo {IME_TANPA_FOKUS}; fi{back}")
-
-
-def bisa_utf8(text):
-    try:
-        text.encode("utf-8")
-    except UnicodeEncodeError:  # surrogate tunggal dari argv berbyte rusak
-        return False
-    return True
-
-
-def ketik_ime(sesi, label, text):
-    if has_control(text) or not text.isprintable() and not bisa_utf8(text):
-        raise Gagal("teks berisi karakter kontrol/byte rusak: tidak bisa diketik; catat case ini blocked")
-    dev = sesi.device()
-    if f"package:{ADB_IME_PKG}" not in dev.shell(f"pm list packages {ADB_IME_PKG}", check=False).split():
-        raise Gagal("emoji/non-ASCII butuh ADB Keyboard di HP: unduh ADBKeyboard.apk dari "
-                    "github.com/senzhk/ADBKeyBoard/releases (tanya user dulu), lalu `device.py pasang-keyboard <apk>`. "
-                    "Tanpa itu catat case ini blocked")
-    asli = dev.shell("settings get secure default_input_method")
-    out = dev.shell(ketik_ime_cmd(text, "" if asli in ("null", ADB_IME) else asli))
-    if IME_TANPA_FOKUS in out.split():
-        raise Gagal("ADB Keyboard sudah aktif tapi tidak terikat ke field teks: belum ada field yang fokus (tap field "
-                    "dulu lalu ulangi ketik) atau format dumpsys HP ini berbeda. Bila tetap gagal, catat case ini blocked")
-    if IME_OK not in out.split():
-        raise Gagal("ADB Keyboard tidak bisa diaktifkan (diblokir HP/kebijakan?); teks tidak terketik. Catat case ini blocked")
-    sesi.log(f"{label} (ADB Keyboard)")
-    print(f"OK {sesi.mask(label)} (ADB Keyboard){cek_ketik(dev, text)} | {sesi.alive_note(dev)}")
-
-
 def cmd_pasang_keyboard(a):
     """Pasang ADB Keyboard untuk `ketik` non-ASCII. Keyboard default HP dikembalikan tiap ketikan dan saat `reset`;
     app ADB Keyboard tetap terpasang (hapus manual bila tidak dipakai lagi)."""
@@ -548,117 +364,6 @@ def cmd_pasang_keyboard(a):
     sesi.log(f"pasang ADB Keyboard sha256={sha}")
     print(f"OK ADB Keyboard terpasang (sha256 {sha}; cocokkan dengan rilis resmi bila perlu); "
           "`ketik` emoji/non-ASCII sekarang bisa dipakai")
-
-
-def cek_sdk_kombinasi():
-    """Tes shell: Android 13+ (SDK_KEYCOMBINATION) yang punya `input keycombination`."""
-    return f'[ "$(getprop ro.build.version.sdk)" -ge {SDK_KEYCOMBINATION} ]'
-
-
-def hapus_teks_cmd():
-    """Android 13+: Ctrl+A lalu DEL (teks sepanjang apa pun). Android lama tanpa `input keycombination`:
-    DEL berulang dari akhir teks, maksimal CLEAR_KEYS karakter."""
-    dels = " ".join([str(KEY_DEL)] * CLEAR_KEYS)
-    return (f"if {cek_sdk_kombinasi()}; then "
-            f"input keycombination {KEY_CTRL_LEFT} {KEY_A}; input keyevent {KEY_DEL}; "
-            f"else input keyevent {KEY_MOVE_END} {dels}; fi")
-
-
-def field_fokus(dev):
-    """Atribut node field teks yang fokus menurut dump UI; None bila tidak bisa dicek (dump lewat batas waktu/gagal,
-    atau tidak ada field fokus)."""
-    xml_text = dump_ui(dev)
-    if not xml_text:
-        return None
-    try:
-        root = ET.fromstring(xml_text)
-    except ET.ParseError:
-        return None
-    return next((n.attrib for n in root.iter("node")
-                 if n.get("focused") == "true" and "EditText" in n.get("class", "")), None)
-
-
-def teks_fokus(dev):
-    """Isi field fokus ('' bila kosong atau hanya hint); None bila tidak bisa dicek."""
-    node = field_fokus(dev)
-    if node is None:
-        return None
-    teks = node.get("text", "")
-    return "" if teks == node.get("hint") else teks
-
-
-def urut_di(teks, isi):
-    """Semua karakter `teks` ada di `isi` dengan urutan sama (karakter mask boleh disisipkan: 0812-3456-789)."""
-    sisa = iter(isi)
-    return all(c in sisa for c in teks)
-
-
-def cek_ketik(dev, text):
-    """Peringatan bila isi field fokus setelah `ketik` tidak memuat teks yang diketik; '' bila cocok atau tidak bisa
-    dicek (field password/dump tidak tersedia). Field bermask (0812-3456-789, Rp 1.000.000) cocok bila teks yang
-    diketik ada berurutan di isinya; karakter yang dibuang app (`-500` jadi `500`) tetap PERINGATAN. Panjang saja yang disebut: isi field bisa rahasia."""
-    try:
-        node = field_fokus(dev)
-    except Terputus:
-        raise
-    except Gagal:  # teks sudah terketik: dump gagal tidak boleh membuat `ketik` diulang (teks dobel)
-        return ""
-    isi = node.get("text", "") if node is not None else ""
-    if node is None or node.get("password") == "true" or urut_di(text, isi):
-        return ""
-    return (f"\nPERINGATAN: isi field tidak sama dengan teks yang diketik (field {len(isi)} karakter, "
-            f"diketik {len(text)}): sebagian tidak terkirim atau dibatasi app. Cek `layar` sebelum mencatat hasil")
-
-
-def hapus_kata_cmd(sisa):
-    """Ctrl+Backspace dari akhir field sebanyak perkiraan jumlah kata `sisa` (berlebih aman: field kosong tidak berubah)."""
-    n = min(KATA_MAKS, len(RE_KATA.findall(sisa)) + len(sisa) // KATA_PER_HURUF + 1)
-    return (f"input keyevent {KEY_MOVE_END}; i=0; while [ $i -lt {n} ]; do "
-            f"input keycombination {KEY_CTRL_LEFT} {KEY_DEL}; i=$((i+1)); done")
-
-
-def hapus_del_cmd(sisa):
-    """DEL sepanjang sisa teks dari akhir field (cadangan bila Ctrl+Backspace tidak didukung field)."""
-    return f"input keyevent {KEY_MOVE_END} " + " ".join([str(KEY_DEL)] * min(len(sisa), CLEAR_KEYS))
-
-
-def hapus_berulang(dev, sisa):
-    """Ctrl+Backspace (Android 13+) lalu DEL dua kali selama field berisi; (isi akhir, putaran terakhir masih
-    memendekkan teks dari belakang?). Placeholder yang muncul setelah field kosong bukan awalan teks lama."""
-    kombinasi = dev.shell(f"{cek_sdk_kombinasi()} && echo YA", check=False) == "YA"
-    berkurang = False
-    for putaran in (hapus_kata_cmd, hapus_del_cmd, hapus_del_cmd)[not kombinasi:]:
-        if not sisa:
-            break
-        dev.shell(putaran(sisa), timeout=HAPUS_TIMEOUT)
-        sebelum, sisa = sisa, teks_fokus(dev)
-        berkurang = bool(sisa) and len(sisa) < len(sebelum) and sebelum.startswith(sisa)
-    return sisa, berkurang
-
-
-def catatan_hapus(sisa):
-    """Keterangan hasil hapus-teks; sisa yang tidak memendek = placeholder di `text` tanpa atribut hint (sebagian HP)."""
-    if sisa == "":
-        return ": field kosong"
-    if sisa is None:
-        return " (isi field tidak bisa dicek: dump UI tidak tersedia atau tidak ada field fokus)"
-    return (f" (PERINGATAN: field masih menampilkan {len(sisa)} karakter yang tidak berkurang saat dihapus: biasanya "
-            "placeholder field kosong, atau field tidak bisa diedit. Cek `layar` sebelum mencatat hasil)")
-
-
-def cmd_hapus_teks(_):
-    """Ctrl+A + DEL (hapus_teks_cmd), lalu isi field fokus dicek lewat dump UI dan dihapus lagi (hapus_berulang).
-    Masih berisi dan masih memendek = GAGAL, bukan OK; tidak memendek lagi = peringatan (placeholder)."""
-    sesi = sesi_android()
-    dev = sesi.device()
-    dev.shell(hapus_teks_cmd(), timeout=HAPUS_TIMEOUT)
-    sisa, berkurang = hapus_berulang(dev, teks_fokus(dev))
-    if sisa and berkurang:  # panjang saja: isi field bisa password
-        raise Gagal(f"hapus-teks: field masih berisi {len(sisa)} karakter setelah dihapus berulang; isi lama akan ikut "
-                    "terkirim. Catat case ini blocked")
-    catatan = catatan_hapus(sisa)
-    sesi.log("hapus-teks" + catatan)
-    print(f"OK hapus-teks{catatan} | {sesi.alive_note(dev)}")
 
 
 def swipe_coords(direction, w, h):

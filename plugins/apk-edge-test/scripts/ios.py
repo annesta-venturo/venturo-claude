@@ -28,33 +28,28 @@ from pathlib import Path
 
 import destruct
 import device
+import input_teks
 import ios_audit
+import layar
 import security_audit as audit
-from common import (CRASH_FILE, CRASH_MAKS_BARIS, PESAN_SESI_IOS, PLATFORM_IOS, PNG_MAGIC, RE_NAMA_APP, Gagal, Sesi,
-                    Terputus, TimeoutGagal, jadi_platform, lepas_pointer, main, now_wib, run, slug)
+from common import (CRASH_FILE, CRASH_MAKS_BARIS, PLATFORM_IOS, PNG_MAGIC, RE_NAMA_APP, Gagal, Terputus, TimeoutGagal,
+                    jadi_platform, main, now_wib, run, slug)
+from ios_crash import DIAG_DETIK, DIAG_DIR, baris_crash_ips, mtime, stempel
+from ios_elemen import parse_ui
+from sesi_hasil import PESAN_SESI_IOS, Sesi, lepas_pointer
 
 SIMCTL = ("xcrun", "simctl")
 ENV_UDID = "IOS_UDID"
-DIAG_DIR = Path.home() / "Library" / "Logs" / "DiagnosticReports"  # laporan crash app Simulator (.ips)
-DIAG_DETIK = 24 * 60 * 60  # laporan crash yang dibaca: diubah dalam 1 hari terakhir
 RE_TERPUTUS_IOS = re.compile(r"Invalid device|current state: Shutdown|No devices are booted")
+MATI_TIMEOUT = 15  # detik: cek Simulator masih menyala setelah perintah gagal, jangan menambah tunggu 2 menit
 PESAN_TERPUTUS_IOS = ("SIMULATOR TERPUTUS: Simulator mati atau ditutup. Minta user membuka lagi Simulator yang sama "
                       "(open -a Simulator).")
 RE_RUNTIME = re.compile(r"iOS-(\d+)-(\d+)")
-RE_ANGKA = re.compile(r"-?\d+(?:\.\d+)?")
-IPS_CRASH = {"309", "109"}  # bug_type laporan crash app (.ips v2 / lama); jenis lain (jetsam, stackshot) bukan crash
 APP_MAKS = 4 << 30  # ukuran total isi .zip/.ipa yang mau diekstrak (zip bomb)
 MODE_SHIFT, BIT_EXEC = 16, 0o111  # izin file Unix di ZipInfo.external_attr
-MIKRO_PER_MILI = 1000
 UDID = "<udid>"  # penanda posisi --udid di argumen tool UI
 KILL_CEK, KILL_JEDA = 10, 0.5  # cek app benar-benar mati setelah terminate: maks ±5 detik
 PRIVACY_CEK = 4  # simctl privacy bisa menutup app sesaat kemudian: tunggu maks ±2 detik sebelum memutuskan relaunch
-SIM_DEVICES = "CoreSimulator/Devices/"  # path proses di laporan .ips Simulator memuat .../Devices/<UDID>/...
-FRAME_KEYS = ("x", "y", "width", "height")
-ROOT = "Application"  # node seluruh layar di describe-ui/describe-all
-EDITABLE = {"TextField", "SecureTextField", "TextView", "SearchField"}
-CLICKABLE = EDITABLE | {"Button", "Link", "Cell", "Switch", "Tab", "Slider", "MenuItem"}
-SECURE = "SecureTextField"
 KEY_HAPUS = 42  # HID usage Backspace
 HAPUS_PUTARAN_MAKS = 20  # putaran backspace sampai isi field berhenti berubah (20 x 100 = 2000 karakter)
 KEYS_PER_PERINTAH = 100  # AXe key-sequence menolak > 100 tombol per perintah
@@ -148,11 +143,20 @@ class IosDevice:
         except Terputus:  # stderr mirip pesan adb: tetap pesan Simulator, bukan "colok ulang kabel USB"
             raise Terputus(PESAN_TERPUTUS_IOS) from None
         except Gagal as e:
-            if RE_TERPUTUS_IOS.search(str(e)):
+            if RE_TERPUTUS_IOS.search(str(e)) or self.mati():
                 raise Terputus(PESAN_TERPUTUS_IOS) from None
             if check:
                 raise
             return ""
+
+    def mati(self):
+        """True bila Simulator ini tidak lagi menyala. Pesan error simctl/AXe untuk Simulator mati berganti antar versi
+        Xcode (mis. 'Timeout waiting for screen surfaces' saat screenshot), jadi dicek dari daftar Simulator menyala."""
+        try:
+            out = run([*SIMCTL, "list", "devices", "booted", "--json"], timeout=MATI_TIMEOUT).decode("utf-8", "replace")
+            return all(r[0] != self.serial for r in simulator_menyala(out))
+        except (Gagal, ValueError, KeyError, AttributeError):  # daftar tidak terbaca: pesan error asli yang tampil
+            return False
 
     def ui(self, aksi, *args):
         """Jalankan aksi AXe/idb. Pesan gagal tanpa argumen; untuk `text` stderr tool juga tidak ditampilkan
@@ -172,7 +176,7 @@ class IosDevice:
             raise TimeoutGagal(f"{tool} {aksi} terlalu lama (Simulator macet?); tunggu sebentar lalu ulangi") from None
         except Gagal as e:
             detail = str(e).split(": ", 1)[-1]
-            if RE_TERPUTUS_IOS.search(detail):
+            if RE_TERPUTUS_IOS.search(detail) or self.mati():
                 raise Terputus(PESAN_TERPUTUS_IOS) from None
             if aksi == "text":  # stderr bisa mengulang teks (password) terpotong/ter-escape: tidak ditampilkan
                 raise Gagal(f"{tool} {aksi} gagal (pesan tool disembunyikan karena bisa memuat teks yang diketik). "
@@ -233,134 +237,8 @@ class IosDevice:
         self.simctl("terminate", self.serial, pkg, check=False)
 
     def elements(self):
-        """(elemen bermakna seperti device.parse_hierarchy, [lebar, tinggi] layar dalam point atau None)."""
+        """(elemen bermakna seperti layar.parse_hierarchy, [lebar, tinggi] layar dalam point atau None)."""
         return parse_ui(self.ui("describe"))
-
-
-def stempel(t):
-    """Format waktu penanda crash (sama dengan awal baris `logcat -v time`, sampai milidetik)."""
-    return f"{t:%m-%d %H:%M:%S}.{t.microsecond // MIKRO_PER_MILI:03d}"
-
-
-def mtime(path):
-    try:
-        return path.stat().st_mtime
-    except OSError:  # laporan dihapus saat dibaca
-        return 0
-
-
-def header_ips(f):
-    try:
-        meta = json.loads(f.readline())
-    except ValueError:
-        return {}
-    return meta if isinstance(meta, dict) else {}
-
-
-def baris_crash_ips(path, pkg, udid=""):
-    """Satu baris ringkas dari laporan crash .ips milik pkg, atau None. Header (baris pertama) dibaca dulu: isi
-    laporan app lain atau laporan non-crash tidak dibaca."""
-    waktu = mtime(path)  # sekali, sebelum dibaca: file dipindah ReportCrash di tengah jalan tidak jadi stempel 01-01
-    if not waktu:
-        return None
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            meta = header_ips(f)
-            if meta.get("bundleID") != pkg or str(meta.get("bug_type")) not in IPS_CRASH:
-                return None
-            body = f.read()
-    except OSError:
-        return None
-    path_proses = body.replace("\\/", "/")  # JSON .ips menulis path dengan slash ter-escape (\/)
-    if udid and SIM_DEVICES in path_proses and udid not in path_proses:  # crash Simulator lain / Xcode, bundle id sama
-        return None
-    try:
-        exc = json.loads(body).get("exception") or {}
-    except (ValueError, AttributeError):
-        exc = {}
-    jenis = f"{exc.get('type', '-')} {exc.get('signal', '')}".strip()
-    return f"{stempel(datetime.datetime.fromtimestamp(waktu))} iOS crash {pkg}: {jenis} ({path.name})"
-
-
-# ---------- daftar elemen ----------
-
-def simpul(data):
-    """Semua node ber-frame dari output describe-ui (AXe: pohon children) / describe-all (idb: daftar)."""
-    if isinstance(data, list):
-        for d in data:
-            yield from simpul(d)
-    elif isinstance(data, dict):
-        if "frame" in data:
-            yield data
-        yield from simpul(data.get("children") or [])
-
-
-def bingkai(frame):
-    """[x, y, lebar, tinggi] dari frame dict atau string '{{x, y}, {w, h}}'; None bila tidak terbaca."""
-    if isinstance(frame, dict):
-        return [float(frame.get(k) or 0) for k in FRAME_KEYS]
-    nums = RE_ANGKA.findall(str(frame or ""))
-    return [float(n) for n in nums[:len(FRAME_KEYS)]] if len(nums) >= len(FRAME_KEYS) else None
-
-
-def baca_json_ui(out):
-    try:
-        return json.loads(out)
-    except ValueError:  # sebagian versi idb: satu objek JSON per baris
-        pass
-    rows = []
-    for line in out.splitlines():
-        try:
-            rows.append(json.loads(line))
-        except ValueError:
-            continue  # baris log/peringatan tool
-    if out.strip() and not rows:
-        raise Gagal(f"daftar elemen dari AXe/idb tidak terbaca: {out.strip()[:200]}")
-    return rows
-
-
-def pusat(frame):
-    """Titik tengah (x, y) frame berukuran; None bila frame tidak terbaca atau kosong."""
-    f = bingkai(frame)
-    if not f:
-        return None
-    x, y, w, h = f
-    return (int(x + w / 2), int(y + h / 2)) if w > 0 and h > 0 else None
-
-
-def elemen(node, n):
-    """Node aksesibilitas -> elemen format device.summary; None bila tidak bermakna atau tanpa ukuran."""
-    jenis = str(node.get("type") or node.get("role") or "")
-    teks = {k: str(node.get(ax) or "") for k, ax in (("text", "AXValue"), ("desc", "AXLabel"), ("id", "AXUniqueId"))}
-    xy = pusat(node.get("frame"))
-    if not xy or not (any(teks.values()) or jenis in CLICKABLE):
-        return None
-    return {"n": n, **teks, "class": jenis, "clickable": jenis in CLICKABLE, "editable": jenis in EDITABLE,
-            "password": jenis == SECURE, "x": xy[0], "y": xy[1]}
-
-
-def ukuran_layar(nodes):
-    """[lebar, tinggi] dalam point dari node Application; tanpa node itu (versi AXe/idb lain) dari tepi kanan-bawah
-    terjauh semua frame; None bila tidak ada frame sama sekali."""
-    root = next((bingkai(n.get("frame")) for n in nodes if n.get("type") == ROOT), None)
-    ukuran = [int(v) for v in root[2:]] if root else tepi_terjauh(nodes)
-    return ukuran if ukuran and min(ukuran) > 0 else None  # frame kosong/0: swipe tidak memakai ukuran (0, 0)
-
-
-def tepi_terjauh(nodes):
-    """[x, y] tepi kanan-bawah terjauh dari semua frame; None bila tidak ada frame."""
-    tepi = [(x + w, y + h) for x, y, w, h in filter(None, (bingkai(n.get("frame")) for n in nodes))]
-    return [int(max(t[0] for t in tepi)), int(max(t[1] for t in tepi))] if tepi else None
-
-
-def parse_ui(out):
-    nodes = list(simpul(baca_json_ui(out)))
-    els = []
-    for node in nodes:
-        e = elemen(node, len(els) + 1) if node.get("type") != ROOT else None
-        if e:
-            els.append(e)
-    return els, ukuran_layar(nodes)
 
 
 # ---------- app ----------
@@ -512,7 +390,7 @@ def cmd_layar(a):
     sesi.save()
     (sesi.dir / "ui-terakhir.json").write_text(json.dumps(els, ensure_ascii=False), "utf-8")
     sesi.log(f"layar {path.name}")
-    print(f"Screenshot: {path}\n{sesi.alive_note(dev)}\n{sesi.mask(device.summary(els))}")
+    print(f"Screenshot: {path}\n{sesi.alive_note(dev)}\n{sesi.mask(layar.summary(els))}")
 
 
 def cmd_tap(a):
@@ -524,7 +402,7 @@ def cmd_tap(a):
 
 def cmd_ketik(a):
     sesi, dev = aktif()
-    text, label = device.teks_ketik(sesi, a)
+    text, label = input_teks.teks_ketik(sesi, a)
     if not text.isascii() or not text.isprintable():
         raise Gagal("emoji/huruf non-ASCII/karakter kontrol belum bisa diketik di Simulator lewat AXe/idb; catat case blocked")
     dev.ui("text", text)
