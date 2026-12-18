@@ -294,8 +294,8 @@
     {
       "name": "venturo-mobilescan",
       "source": "./plugins/venturo-mobilescan",
-      "description": "Scan keamanan aplikasi Flutter yang deterministik (tanpa AI), statik saja - APK Android dan IPA iOS dalam satu format laporan. Temuan OWASP MASVS/MSTG dengan severity CVSS v4.0 + skor dari manifest/Info.plist, config jaringan (NSC/ATS), entitlements, secret, dan string kode Dart (tanpa decompile), plus scan kebocoran secret di source dan riwayat git (gitleaks --redact) tanpa pernah membaca nilai secret. Skill mobilescan membaca hasil JSON lalu mengarahkan ke perbaikan di source; temuan backend jadi draft tiket. Opsional, tidak dipasang arsenal-setup.sh.",
-      "version": "0.5.0",
+      "description": "Scan keamanan aplikasi Flutter dan Android native yang deterministik (tanpa AI), statik saja - APK Android (Flutter maupun Kotlin/Java) dan IPA iOS dalam satu format laporan. Temuan OWASP MASVS/MSTG dengan severity CVSS v4.0 + skor dari manifest/Info.plist, config jaringan (NSC/ATS), entitlements, secret, dan string kode Dart atau DEX Kotlin/Java (tanpa decompile), plus scan kebocoran secret di source dan riwayat git (gitleaks --redact) tanpa pernah membaca nilai secret. Skill mobilescan membaca hasil JSON lalu mengarahkan ke perbaikan di source; temuan backend jadi draft tiket. Opsional, tidak dipasang arsenal-setup.sh.",
+      "version": "0.6.0",
       "author": {
         "name": "Venturo",
         "email": "dev@venturo.id"

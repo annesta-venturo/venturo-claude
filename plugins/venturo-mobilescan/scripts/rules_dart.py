@@ -62,14 +62,14 @@ def _content(keys: list[dict], kind: str) -> str | None:
     return values_content(k.get("digest") for k in keys if k["kind"] == kind)
 
 
-def _backend_key_findings(keys: list[dict], src: str, F: Findings) -> None:
+def _backend_key_findings(keys: list[dict], src: str, F: Findings, loc: str = "libapp.so (Dart/biner)") -> None:
     """Key Supabase/JWT di snapshot Dart. Severity menurut jenis key, BUKAN sekadar ada:
     anon/publishable memang dirancang tertanam di klien (high = alarm palsu), tapi RLS wajib dicek (medium)."""
     secret, public, token = _masked_of(keys, "secret"), _masked_of(keys, "public"), _masked_of(keys, "token")
     if secret:
         F.add(src, "critical", "suspected", "MSTG-STORAGE-1",
               "Key admin backend (Supabase secret/service_role) tertanam di APK",
-              "libapp.so (Dart/biner)", f"{len(secret)} key admin",
+              loc, f"{len(secret)} key admin",
               "Cabut & rotasi key ini sekarang. Key admin hanya boleh di server/Edge Function, klien pakai anon/publishable.",
               cwe="CWE-798", tags=["secret"], cvss="ADMIN_KEY", content=_content(keys, "secret"),
               why=("Severity critical (suspected): sb_secret_ / JWT role=service_role melewati RLS, jadi pemegangnya punya akses penuh ke database proyek. "
@@ -80,7 +80,7 @@ def _backend_key_findings(keys: list[dict], src: str, F: Findings) -> None:
     if token:
         F.add(src, "medium", "suspected", "MSTG-STORAGE-1",
               "Token JWT tertanam di APK (peran tidak dikenal)",
-              "libapp.so (Dart/biner)", f"{len(token)} JWT tanpa role anon/service_role",
+              loc, f"{len(token)} JWT tanpa role anon/service_role",
               "Cek token ini dipakai untuk apa. Token akses jangan di-hardcode; ambil dari login/backend saat runtime.",
               cwe="CWE-798", tags=["secret"], cvss="JWT_TOKEN", content=_content(keys, "token"),
               why=("Severity medium (suspected): JWT yang di-hardcode bisa jadi token akses berumur panjang. "
@@ -91,7 +91,7 @@ def _backend_key_findings(keys: list[dict], src: str, F: Findings) -> None:
     if public:
         F.add(src, "medium", "needs-dynamic", "MSTG-STORAGE-1",
               "Supabase dipakai (key publik di APK): WAJIB cek RLS",
-              "libapp.so (Dart/biner)", f"{len(public)} key publik",
+              loc, f"{len(public)} key publik",
               "Pastikan Row Level Security aktif di SEMUA tabel dan policy-nya membatasi per user.",
               cwe="CWE-284", tags=["config"],
               why=ACCESS_RULES_WHY.format(svc="database Supabase", rules="RLS (Row Level Security)"), cvss="ACCESS_RULES",
@@ -101,11 +101,12 @@ def _backend_key_findings(keys: list[dict], src: str, F: Findings) -> None:
               detail=_key_detail(keys, "public"), highlight=public)
 
 
-def firebase_db_finding(facts: dict, re_facts: dict, F: Findings) -> None:
+def firebase_db_finding(facts: dict, re_facts: dict, F: Findings, src: str | None = None,
+                        loc: str = "resources / libapp.so") -> None:
     if "firebase_database_url" in facts.get("res_keys", []):
         url = host_only(facts.get("firebase_url") or "")   # host saja, juga bila fakta datang dari luar facts.py
-        F.add(SRC_DART if re_facts else SRC_MANIFEST, "medium", "needs-dynamic", "MSTG-NETWORK-1",
-              "Database Firebase dipakai: WAJIB cek aturan aksesnya", "resources / libapp.so",
+        F.add(src or (SRC_DART if re_facts else SRC_MANIFEST), "medium", "needs-dynamic", "MSTG-NETWORK-1",
+              "Database Firebase dipakai: WAJIB cek aturan aksesnya", loc,
               "firebase_database_url hadir" + (f": {url}" if url else ""),
               "Pastikan Security Rules tidak terbuka (bukan read/write: true). Verifikasi di konsol.",
               cwe="CWE-306", tags=["backend"],
@@ -212,9 +213,14 @@ def crypto_findings(re_facts: dict, F: Findings) -> None:
                      "melakukan hal yang lebih parah. Upgrade tetap disarankan karena murah.",
               detail="\n".join(re_facts.get("raw_crypto", [])) or ", ".join(found),
               highlight=found)
+    rsa_pkcs1_finding(re_facts, F)
+
+
+def rsa_pkcs1_finding(re_facts: dict, F: Findings, src: str = SRC_DART, loc: str = "libapp.so (Dart)") -> None:
+    """Transformasi Java RSA/ECB/PKCS1: kode crypto app sungguhan (beda dari nama enum flutter_secure_storage)."""
     if re_facts.get("rsa_pkcs1_java"):
-        F.add(SRC_DART, "high", "suspected", "MSTG-CRYPTO-3", "RSA memakai padding PKCS#1 v1.5 (rawan padding-oracle)",
-              "libapp.so (Dart)", "transformasi RSA/ECB/PKCS1 terdeteksi",
+        F.add(src, "high", "suspected", "MSTG-CRYPTO-3", "RSA memakai padding PKCS#1 v1.5 (rawan padding-oracle)",
+              loc, "transformasi RSA/ECB/PKCS1 terdeteksi",
               "Pakai RSA-OAEP (RSA/ECB/OAEPWithSHA-256) untuk enkripsi; untuk tanda tangan pakai RSASSA-PSS.",
               cwe="CWE-780", tags=["crypto"], cvss="RSA_PKCS1",
               why=("Severity high (suspected): RSA PKCS#1 v1.5 rawan padding-oracle (Bleichenbacher), CVSS 8.2. "
@@ -226,12 +232,12 @@ def crypto_findings(re_facts: dict, F: Findings) -> None:
               highlight=["RSA/ECB/PKCS1"])
 
 
-def firebase_storage_finding(re_facts: dict, F: Findings) -> None:
+def firebase_storage_finding(re_facts: dict, F: Findings, src: str = SRC_DART, loc: str = "libapp.so (Dart)") -> None:
     if re_facts.get("fb_buckets"):
         buckets = re_facts["fb_buckets"]
-        F.add(SRC_DART, "medium", "needs-dynamic", "MSTG-NETWORK-1",
+        F.add(src, "medium", "needs-dynamic", "MSTG-NETWORK-1",
               "Firebase Storage dipakai: WAJIB cek aturan aksesnya",
-              "libapp.so (Dart)", "bucket: " + ", ".join(buckets),
+              loc, "bucket: " + ", ".join(buckets),
               "Pastikan Storage Security Rules tidak terbuka (bukan allow read/write: if true). Verifikasi di konsol Firebase.",
               cwe="CWE-306", tags=["backend"],
               why=ACCESS_RULES_WHY.format(svc="Storage", rules="Storage Rules"), cvss="ACCESS_RULES",
@@ -279,7 +285,8 @@ def embedded_secret_finding(re_facts: dict, F: Findings) -> None:
               highlight=types)
 
 
-def cleartext_url_findings(re_facts: dict, ctp: dict, F: Findings) -> None:
+def cleartext_url_findings(re_facts: dict, ctp: dict, F: Findings, src: str = SRC_DART,
+                           loc: str = "libapp.so (Dart)") -> None:
     """URL http:// di kode Dart, severity mengikuti apakah platform mengizinkan HTTP polos."""
     urls = re_facts.get("cleartext_urls") or []
     if ctp["loopback_only"]:   # URL localhost sudah dijelaskan temuan NSC info; jangan dihitung backend
@@ -288,9 +295,9 @@ def cleartext_url_findings(re_facts: dict, ctp: dict, F: Findings) -> None:
         if ctp["blocked"]:
             # Platform memblokir cleartext -> URL http sisa kemungkinan tak terpakai sbg cleartext.
             # Turunkan ke LOW (hindari false-positive HIGH yg kontradiksi dgn "cleartext diblokir").
-            F.add(SRC_DART, "low", "needs-dynamic", "MSTG-NETWORK-2",
+            F.add(src, "low", "needs-dynamic", "MSTG-NETWORK-2",
                   "URL http polos tertanam, tapi cleartext DIBLOKIR platform — risiko rendah",
-                  "libapp.so (Dart) + manifest", "URL http: " + ", ".join(urls) + " (cleartext diblokir default/NSC)",
+                  f"{loc} + manifest", "URL http: " + ", ".join(urls) + " (cleartext diblokir default/NSC)",
                   "Bersihkan URL http sisa; jika host ini memang dipakai, pastikan via HTTPS.", cwe="CWE-319", tags=["network"],
                   why="Severity low: targetSdk>=28 atau usesCleartextTraffic=false memblokir koneksi cleartext dari app, jadi URL http:// ini kemungkinan besar TIDAK dipakai sebagai cleartext oleh app.",
                   impact="Risiko nyata hanya bila ada pengecualian cleartext di network_security_config untuk host ini, atau URL dibuka di luar app (browser/WebView eksternal). Jika tidak, dampaknya minim.",
@@ -298,9 +305,9 @@ def cleartext_url_findings(re_facts: dict, ctp: dict, F: Findings) -> None:
                   highlight=urls)
         elif ctp["legacy_only"]:
             # Sejalan dengan temuan config "hanya Android 6 ke bawah" (low): jangan HIGH "tidak diblokir".
-            F.add(SRC_DART, "low", "needs-dynamic", "MSTG-NETWORK-2",
+            F.add(src, "low", "needs-dynamic", "MSTG-NETWORK-2",
                   "URL http polos tertanam, cleartext hanya terbuka di Android 6 ke bawah (risiko rendah)",
-                  "libapp.so (Dart) + manifest",
+                  f"{loc} + manifest",
                   "URL http: " + ", ".join(urls) + " (cleartext diblokir NSC di Android 7+, terbuka di Android 6 ke bawah)",
                   "Bersihkan URL http sisa; jika host ini memang dipakai, pastikan via HTTPS.", cwe="CWE-319", tags=["network"],
                   why=("Severity low: di Android 7 ke atas network_security_config memblokir HTTP polos, jadi URL http:// "
@@ -309,9 +316,9 @@ def cleartext_url_findings(re_facts: dict, ctp: dict, F: Findings) -> None:
                   detail="URL http tertanam (cleartext hanya terbuka di Android 6 ke bawah):\n" + "\n".join(f"  {u}" for u in urls),
                   highlight=urls)
         else:
-            F.add(SRC_DART, "high", "needs-dynamic", "MSTG-NETWORK-2",
+            F.add(src, "high", "needs-dynamic", "MSTG-NETWORK-2",
                   "Backend HTTP polos tertanam — cek apakah benar melayani cleartext saat runtime",
-                  "libapp.so (Dart)", "URL http polos: " + ", ".join(urls),
+                  loc, "URL http polos: " + ", ".join(urls),
                   "Pindahkan backend ke HTTPS; hapus endpoint http.", cwe="CWE-319", tags=["network"], cvss="CLEARTEXT",
                   why=("Severity high (needs-dynamic): HTTP polos tidak diblokir platform dan ada URL http:// tertanam. "
                       "Bukan medium: kalau server itu dipakai, login dan token lewat tanpa enkripsi. "
@@ -345,12 +352,12 @@ def shared_pref_finding(re_facts: dict, F: Findings) -> None:
               highlight=keys)
 
 
-def endpoint_finding(re_facts: dict, F: Findings) -> None:
+def endpoint_finding(re_facts: dict, F: Findings, src: str = SRC_DART, loc: str = "libapp.so") -> None:
     if re_facts.get("endpoints"):
         hosts = re_facts.get("hosts", [])
         n_eps = re_facts.get("endpoint_count") or len(re_facts.get("endpoints", []))
-        F.add(SRC_DART, "info", "confirmed", "MSTG-ARCH-2", "Seluruh daftar server & API bisa dibongkar dari APK",
-              "libapp.so", f"{n_eps} jalur API, host: {', '.join(hosts[:EVIDENCE_HOSTS_SHOWN]) or 'tak terdeteksi'}",
+        F.add(src, "info", "confirmed", "MSTG-ARCH-2", "Seluruh daftar server & API bisa dibongkar dari APK",
+              loc, f"{n_eps} jalur API, host: {', '.join(hosts[:EVIDENCE_HOSTS_SHOWN]) or 'tak terdeteksi'}",
               "Tegakkan otorisasi per-objek & per-role di server; jangan andalkan ketidaktahuan.", tags=["attack-surface"],
               why="Severity info: ini sifat semua app (kode bisa di-RE); jadi pengingat bahwa keamanan harus di server, bukan di 'rahasianya' alamat.",
               impact="Penyerang tahu persis semua alamat server dan jalur API yang dipakai app, jadi bisa langsung mencoba menyerang/menyalahgunakan server tanpa perlu menebak. Pertahanan HARUS di sisi server (otorisasi per-user), bukan mengandalkan alamat yang tersembunyi.",
@@ -395,7 +402,8 @@ def location_finding(re_facts: dict, F: Findings) -> None:
               highlight=["getPositionStream", "Timer.periodic", "WorkManager"])
 
 
-def webview_finding(facts: dict, re_facts: dict, F: Findings) -> None:
+def webview_finding(facts: dict, re_facts: dict, F: Findings, src: str = SRC_DART,
+                    loc: str = "Dart (webview_flutter/InAppWebView)") -> None:
     plugins = facts.get("android_plugins")
     # String WebView di libapp.so juga muncul dari plugin desktop (desktop_webview_window) yang
     # tak jalan di Android -> wajib ada plugin WebView ber-implementasi Android (bila daftar terbaca).
@@ -403,9 +411,9 @@ def webview_finding(facts: dict, re_facts: dict, F: Findings) -> None:
     if re_facts.get("webview") and webview_on_android:  # P2: WebView
         js = re_facts.get("webview_js")
         sev = "medium" if js else "low"
-        F.add(SRC_DART, sev, "suspected", "MSTG-PLATFORM-2",
+        F.add(src, sev, "suspected", "MSTG-PLATFORM-2",
               "WebView dipakai" + (" dengan JavaScript aktif" if js else ""),
-              "Dart (webview_flutter/InAppWebView)",
+              loc,
               "komponen WebView terdeteksi" + (" + JavaScript diaktifkan" if js else ""),
               "Muat hanya konten tepercaya; batasi JS & navigasi; jangan expose bridge/JS-channel sensitif; aktifkan allowlist URL.",
               cwe="CWE-749", tags=["webview"], cvss="WEBVIEW_JS" if js else None,

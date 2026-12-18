@@ -67,29 +67,33 @@ def _cvss_for(rule_id: str, severity: str) -> dict:
     return dict(r)   # salinan: dict hasil rate() di-cache, jangan sampai termutasi lewat satu temuan
 
 
+MAX_SCORE = 100
 CRITICAL_SOFT_CAP = 60  # CRITICAL apa pun (termasuk suspected) -> di bawah app yang "cuma" punya HIGH confirmed (maks 70)
 CRITICAL_FLOOR = 50     # CRITICAL confirmed/needs-dynamic -> tak boleh di atas ini
 HIGH_FLOOR = 70      # HIGH confirmed/needs-dynamic → tak boleh di atas ini
 HIGH_SOFT_CAP = 85   # HIGH apa pun (termasuk suspected) → tak boleh "kelihatan aman"
 
 
+def _cap(score: int, active: list[dict], severity: str, soft_cap: int, floor: int) -> int:
+    """Batas skor bila ada temuan `severity`: soft_cap untuk apa pun, floor bila confirmed/needs-dynamic."""
+    hits = [x for x in active if x["severity"] == severity]
+    if not hits:
+        return score
+    score = min(score, soft_cap)
+    if any(x.get("confidence") in ("confirmed", "needs-dynamic") for x in hits):
+        score = min(score, floor)
+    return score
+
+
 def compute_score(items: list[dict], in_scope: bool) -> int | None:
     """Skor dari daftar temuan + keyakinannya (sumber tunggal angka skor)."""
     if not in_scope:
-        return None  # app native di luar cakupan — hanya permukaan, DEX tak dibaca
-    penalties = sum(SEV_PENALTY[x["severity"]] * CONF_FACTOR.get(x.get("confidence"), 1.0)
-                    for x in items if not x.get("positive"))
-    score = max(0, round(100 - penalties))
-    crits = [x for x in items if x["severity"] == "critical" and not x.get("positive")]
-    if crits:
-        score = min(score, CRITICAL_SOFT_CAP)
-        if any(x.get("confidence") in ("confirmed", "needs-dynamic") for x in crits):
-            score = min(score, CRITICAL_FLOOR)
-    highs = [x for x in items if x["severity"] == "high" and not x.get("positive")]
-    if highs:
-        score = min(score, HIGH_SOFT_CAP)   # ada HIGH apa pun → tak boleh "kelihatan aman"
-        if any(x.get("confidence") in ("confirmed", "needs-dynamic") for x in highs):
-            # Floor: HIGH confirmed ATAU needs-dynamic berpaparan fatal (mis. Firebase rules
-            # terbuka) → tak boleh diloloskan sebelum dicek. `suspected` cukup di soft-cap 85.
-            score = min(score, HIGH_FLOOR)
-    return score
+        return None  # IPA bukan Flutter: di luar cakupan, hanya permukaan
+    active = [x for x in items if not x.get("positive")]
+    penalties = sum(SEV_PENALTY[x["severity"]] * CONF_FACTOR.get(x.get("confidence"), 1.0) for x in active)
+    score = max(0, round(MAX_SCORE - penalties))
+    # CRITICAL apa pun -> maks 60, confirmed/needs-dynamic -> maks 50.
+    score = _cap(score, active, "critical", CRITICAL_SOFT_CAP, CRITICAL_FLOOR)
+    # HIGH apa pun -> tak boleh "kelihatan aman" (85); HIGH confirmed ATAU needs-dynamic berpaparan
+    # fatal (mis. Firebase rules terbuka) -> tak boleh diloloskan sebelum dicek (70). suspected cukup 85.
+    return _cap(score, active, "high", HIGH_SOFT_CAP, HIGH_FLOOR)

@@ -199,7 +199,9 @@ def _merged_items(apk_rep: dict, src_rep: dict, cfg: dict) -> tuple[list, list]:
 
 
 def _merge_summary(apk_rep: dict, merged: list) -> dict:
-    return {"score": (apk_rep.get("summary") or {}).get("score"),
+    apk_sum = apk_rep.get("summary") or {}
+    reason = {"unscored_reason": apk_sum["unscored_reason"]} if apk_sum.get("unscored_reason") else {}
+    return {"score": apk_sum.get("score"), **reason,
             "counts": {s: sum(1 for x in merged if x["severity"] == s) for s in SEV_ORDER},
             "by_origin": {o: sum(1 for x in merged if x["origin"] == o) for o in ORIGIN_ORDER}}
 

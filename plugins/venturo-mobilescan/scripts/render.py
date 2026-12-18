@@ -22,7 +22,7 @@ SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 UNKNOWN_SEV_RANK = 9   # severity tak dikenal diurutkan paling akhir
 SEV_LABEL = {"critical": "Critical", "high": "High", "medium": "Medium", "low": "Low", "info": "Info"}
 SOURCE_LABEL = {"androguard": "androguard", "libapp-strings": "string libapp.so",
-                "gitleaks": "gitleaks"}
+                "dex-strings": "string kode DEX", "gitleaks": "gitleaks"}
 # MSTG-<DOMAIN>-* -> halaman kategori OWASP MASVS v2 (diverifikasi live)
 MASVS_PAGE = {
     "STORAGE": "05-MASVS-STORAGE", "CRYPTO": "06-MASVS-CRYPTO",
@@ -300,6 +300,8 @@ IOS_SCOPE = (
 )
 DART_SCOPE = ("<li>Deteksi kripto/pinning/WebView berbasis pola pada string kode Dart: "
               "<b>keberadaan pola ≠ bukti pasti</b> implementasi aman/tidak.</li>")
+DEX_SCOPE = ("<li>Deteksi kripto/secret/WebView/pinning berbasis string dan panggilan method di kode Kotlin/Java "
+             "(tanpa decompile); library yang namanya diacak R8 ikut terbaca: <b>keberadaan pola ≠ bukti pasti</b>.</li>")
 FOOT_HEAD = "<p>mobilescan, laporan klasifikasi statis (non-AI). Kategori: OWASP MASVS/MSTG. Nilai kredensial diredaksi.</p>"
 FOOT_SCORE = """<p>Skor = 100 − Σ(penalti tingkat × faktor keyakinan); critical 25 / high 15 / medium 8 / low 3, dikali terkonfirmasi 1,0 · dugaan 0,5 · perlu uji dinamis 0,35.
 Temuan positif &amp; info = 0. Ada critical: skor maks 60 (maks 50 bila terkonfirmasi/perlu uji dinamis); ada high: maks 85 (maks 70 bila terkonfirmasi/perlu uji dinamis). Skor adalah panduan, bukan vonis, baca temuannya.</p>"""
@@ -360,27 +362,31 @@ def _ios_code_notice(scan_meta):
     return notice
 
 
-def _platform_notice(t, tool_list):
-    ios = t.get("platform") == "ios"
-    if ios:
-        notice = "" if t.get("flutter") else '<div class="notice"><b>IPA native.</b>Analisis terbatas pada paket dan konfigurasi.</div>'
-    elif not t.get("flutter"):
-        notice = ('<div class="notice strong"><b>Aplikasi native, bukan Flutter.</b>'
-                  'Pindai ini hanya <b>permukaan</b> (manifest, resources, secret). '
-                  'Kode aplikasi (DEX/Kotlin) <b>tidak dibongkar/dianalisis</b>, '
-                  'pemindai kode ini khusus Flutter. Skor &amp; temuan hanya mencakup yang diperiksa, bukan logika aplikasi.</div>')
-    elif "libapp-strings" not in tool_list and t.get("libapp_too_large"):
-        notice = ('<div class="notice"><b>Kode Dart tidak dianalisis.</b>'
-                  'libapp.so melebihi batas ukuran analisis (512 MB), jadi temuan kripto, pinning, '
-                  'server backend, dan obfuscation belum dinilai.</div>')
-    elif "libapp-strings" not in tool_list:
-        notice = ('<div class="notice"><b>Kode Dart tidak terbaca.</b>'
-                  'APK ini tidak memuat libapp.so (biasanya build debug), jadi temuan kripto, pinning, '
-                  'server backend, dan obfuscation belum dinilai. Pindai APK build rilis.</div>')
-    else:
-        notice = ""
+NOTICE_IPA_NATIVE = '<div class="notice"><b>IPA native.</b>Analisis terbatas pada paket dan konfigurasi.</div>'
+NOTICE_DEX_LEGACY = ('<div class="notice"><b>Dipindai dengan versi lama.</b>'
+                     'Kode Kotlin/Java belum dianalisis dan skor belum dihitung. Pindai ulang APK ini.</div>')
+NOTICE_DEX_BLIND = ('<div class="notice"><b>Kode Kotlin/Java tidak terbaca.</b>'
+                    'DEX tidak ada atau melebihi batas ukuran analisis, jadi temuan kripto, secret di kode, '
+                    'WebView, pinning, dan obfuscation belum dinilai.</div>')
+NOTICE_LIBAPP_LARGE = ('<div class="notice"><b>Kode Dart tidak dianalisis.</b>'
+                       'libapp.so melebihi batas ukuran analisis (512 MB), jadi temuan kripto, pinning, '
+                       'server backend, dan obfuscation belum dinilai.</div>')
+NOTICE_LIBAPP_ABSENT = ('<div class="notice"><b>Kode Dart tidak terbaca.</b>'
+                        'APK ini tidak memuat libapp.so (biasanya build debug), jadi temuan kripto, pinning, '
+                        'server backend, dan obfuscation belum dinilai. Pindai APK build rilis.</div>')
 
-    return notice
+
+def _platform_notice(t, tool_list, legacy_native=False):
+    """Banner bila kode app (Dart / Kotlin-Java) tak terbaca; kosong bila terbaca."""
+    if t.get("platform") == "ios":
+        return "" if t.get("flutter") else NOTICE_IPA_NATIVE
+    if not t.get("flutter"):
+        if legacy_native:   # JSON dari versi sebelum DEX dibaca: kodenya memang tak pernah dicoba
+            return NOTICE_DEX_LEGACY
+        return "" if "dex-strings" in tool_list else NOTICE_DEX_BLIND
+    if "libapp-strings" in tool_list:
+        return ""
+    return NOTICE_LIBAPP_LARGE if t.get("libapp_too_large") else NOTICE_LIBAPP_ABSENT
 
 
 def _secret_notice(scan_meta, ios):
@@ -405,21 +411,29 @@ def _secret_exclusions(gl):
             + "; ".join(esc(x) for x in gl["not_scanned"]) + ".</div>")
 
 
+def _must_check_notice(data, artifact):
+    """Aturan akses backend: tak terlihat dari APK, dampaknya seluruh data -> tampil paling atas."""
+    mc = data.get("must_check") or []
+    if not mc:
+        return ""
+    return ('<div class="notice strong"><b>Wajib dicek: aturan akses backend.</b>'
+            f'Tidak bisa dilihat dari {artifact}, tapi kalau terbuka data bisa diakses orang luar.<ul>'
+            + "".join(f'<li><b>{esc(m["title"])}</b> ({esc(m["id"])}): {esc(m["steps"])}'
+                      + (f' <b>Bila ternyata terbuka: CVSS {esc(m["cvss_if_open"])} (Critical).</b>'
+                         if m.get("cvss_if_open") else "") + '</li>'
+                      for m in mc) + '</ul></div>')
+
+
 def _notices(data, t, artifact, tool_list):
     ios = t.get("platform") == "ios"
-    notice = _platform_notice(t, tool_list)
     scan_meta = data.get("scan_meta") or {}
+    summary = data.get("summary", {})
+    # JSON versi lama: native in_scope=False tanpa alasan. Versi baru menulis unscored_reason (DEX tak terbaca).
+    legacy_native = not ios and summary.get("in_scope") is False and not summary.get("unscored_reason")
+    notice = _platform_notice(t, tool_list, legacy_native)
     if ios:
         notice += _ios_code_notice(scan_meta)
-    notice += _secret_notice(scan_meta, ios)
-    mc = data.get("must_check") or []
-    if mc:   # aturan akses backend: tak terlihat dari APK, dampaknya seluruh data -> tampil paling atas
-        notice += ('<div class="notice strong"><b>Wajib dicek: aturan akses backend.</b>'
-                   f'Tidak bisa dilihat dari {artifact}, tapi kalau terbuka data bisa diakses orang luar.<ul>'
-                   + "".join(f'<li><b>{esc(m["title"])}</b> ({esc(m["id"])}): {esc(m["steps"])}'
-                             + (f' <b>Bila ternyata terbuka: CVSS {esc(m["cvss_if_open"])} (Critical).</b>'
-                                if m.get("cvss_if_open") else "") + '</li>'
-                             for m in mc) + '</ul></div>')
+    notice += _secret_notice(scan_meta, ios) + _must_check_notice(data, artifact)
     from history import html_block
     return notice + html_block(data.get("previous_scan"))   # perbandingan dengan scan sebelumnya (riwayat lokal)
 
@@ -433,7 +447,7 @@ def _split_findings(allf):
 
 
 def _score_labels(in_scope, raw_score, code_limited):
-    """(angka skor, keterangan, satuan /100). Native / di luar cakupan → tak ada angka /100."""
+    """(angka skor, keterangan, satuan /100). IPA bukan Flutter / di luar cakupan → tak ada angka /100."""
     if not in_scope or raw_score is None:
         return "—", "Di luar cakupan", ""
     return str(raw_score), "Skor cakupan terbatas" if code_limited else "Skor keamanan", "<small>/100</small>"
@@ -441,7 +455,8 @@ def _score_labels(in_scope, raw_score, code_limited):
 
 def _report_view(data, t):
     """Nilai turunan yang dipakai beberapa bagian laporan."""
-    in_scope = data.get("summary", {}).get("in_scope", True) and t.get("flutter", True)
+    # laporan lama tanpa summary.in_scope: hanya Flutter yang dinilai
+    in_scope = data.get("summary", {}).get("in_scope", t.get("flutter", True))
     ios = t.get("platform") == "ios"
     coverage = data.get("scan_meta") or {}
     code_limited = ios and coverage.get("code_limited", bool(coverage.get("encrypted_binaries")))
@@ -476,7 +491,7 @@ def _counts_text(counts):
 
 def _meta_html(t, scan, v, counts):
     # platform_label/sdk_label: diisi bridge iOS supaya meta tak ketulis "SDK min/target" ala Android
-    platform = t.get("platform_label") or ("Flutter" if t.get("flutter") else "Native (non-Flutter)")
+    platform = t.get("platform_label") or ("Flutter" if t.get("flutter") else "Android native (Kotlin/Java)")
     return meta_dl([
         ("Paket", esc(t.get("package", "")), True),
         ("Versi", esc(t.get("version_name") or "—"), False),
@@ -510,8 +525,22 @@ def _scope_html(data, t, ios):
   <ul>
     <li><b>Statis saja</b>: aplikasi tidak dijalankan; perilaku runtime &amp; sisi server tidak diuji.</li>
     {scope_items}
-    {DART_SCOPE if t.get("flutter") else ""}
+    {DART_SCOPE if t.get("flutter") else DEX_SCOPE if t.get("platform") != "ios" else ""}
   </ul></section>"""
+
+
+def _check_android_native(data) -> None:
+    """APK Android native: diberi skor, tanpa banner bila DEX terbaca, banner jujur bila tidak."""
+    tgt = {**data["target"], "flutter": False}
+    data = {**data, "summary": {**data["summary"], "in_scope": True}}
+    dex = render({**data, "target": tgt, "scan": {**data["scan"], "static_tools": ["androguard", "dex-strings"]}})
+    assert "39<small>/100</small>" in dex and '<div class="notice' not in dex, "APK native ber-DEX dinilai, tanpa banner"
+    assert "Android native (Kotlin/Java)" in dex and "kode Kotlin/Java" in dex, "platform & cakupan native"
+    blind = render({**data, "target": tgt, "scan": {**data["scan"], "static_tools": ["androguard"]}})
+    assert "Kode Kotlin/Java tidak terbaca" in blind, "DEX tak terbaca harus jujur"
+    old = render({**data, "target": tgt, "summary": {**data["summary"], "in_scope": False, "score": None}})
+    assert "Di luar cakupan" in old and "Dipindai dengan versi lama" in old, "JSON native lama: tanpa skor, banner jujur"
+    assert "Kode Kotlin/Java tidak terbaca" not in old, "JSON lama bukan berarti DEX gagal dibaca"
 
 
 def render(data):
@@ -531,8 +560,8 @@ def render(data):
     return page(f"mobilescan · {v['app']}", foot, body)
 
 
-def _selfcheck():
-    data = {
+def _selfcheck_fixture():
+    return {
         "target": {"app_name": "T", "package": "x.y", "version_name": "1", "flutter": True,
                    "min_sdk": 24, "target_sdk": 36},
         "scan": {"static_tools": ["androguard", "libapp-strings"], "timestamp": "now"},
@@ -560,7 +589,10 @@ def _selfcheck():
              "evidence": "ok", "remediation": "keep", "positive": True, "why": "tak bisa attach debugger"},
         ],
     }
-    out = render(data)
+
+
+def _check_cards(out):
+    """Kartu temuan: escape, urutan severity, detail, highlight, why/impact."""
     assert "<!doctype html>" in out
     assert "&lt;b&gt;no mac&lt;/b&gt;" in out, "evidence not escaped"  # XSS guard
     assert out.count('<article class="finding ') == 3
@@ -578,6 +610,10 @@ def _selfcheck():
     assert '<p class="why">high karena tanpa MAC</p>' in out, "why line missing"
     assert "Kalau dibiarkan:" in out and "data bisa diubah diam-diam" in out, "impact line missing"
     assert 'href="https://mas.owasp.org/MASVS/06-MASVS-CRYPTO/"' in out, "MASVS link missing"
+
+
+def _check_posture(out):
+    """Ringkasan, sensitivitas, kontrol, meta, matriks, skor."""
     assert '<section class="execsum"' in out and "Ringkasan" in out, "exec summary missing"
     assert "RASP/anti-tamper" in out and "frida" not in out.lower(), "RASP summary must not mention dynamic tooling"
     assert 'sens-b-high' in out and "Tinggi" in out, "sensitivity block missing"
@@ -591,14 +627,18 @@ def _selfcheck():
     assert 'class="cell c-high" href="#f-f1"' in out and 'id="f-f1"' in out, "matrix cell must link to its card"
     assert ">Kriptografi<" in out and ">Kode<" in out, "matrix rows per MASVS domain"
     assert "39<small>/100</small>" in out, "score must stay on masthead"
-    # notice: native → banner kuat; flutter rilis → tak ada banner; tanpa libapp.so → banner jujur
-    nat = render({**data, "target": {**data["target"], "flutter": False},
+
+
+def _check_notices(data, out):
+    """Banner jujur per jenis target; skor hanya bila dinilai."""
+    # notice: IPA bukan Flutter → di luar cakupan; flutter rilis → tak ada banner; tanpa libapp.so → banner jujur
+    nat = render({**data, "target": {**data["target"], "flutter": False, "platform": "ios"},
                   "summary": {**data["summary"], "in_scope": False, "score": None}})
-    assert '<div class="notice strong">' in nat, "native app must show surface-only banner"
-    assert "Di luar cakupan" in nat and "/100" not in nat.split("</header>")[0], "native must hide /100 score"
+    assert "Di luar cakupan" in nat and "/100" not in nat.split("</header>")[0], "IPA non-Flutter must hide /100 score"
+    _check_android_native(data)
     assert "Ctrl-P" not in out and "needs-dynamic</code>" not in out, "kaki laporan: tanpa sisa yang tak relevan"
     assert "Skor = 100" in out and "Skor = 100" not in nat, "rumus skor hanya bila ada skor"
-    assert "DEX/Kotlin tidak dibongkar" not in out, "catatan app native jangan muncul di app Flutter"
+    assert "Kotlin/Java" not in out, "catatan app native jangan muncul di app Flutter"
     assert "temuan HIGH" in out, "in-scope app with a high finding must flag HIGH on cover"
     assert 'class="hichip"' not in nat, "native (no score) must not show HIGH chip"
     assert '<div class="notice' not in out, "flutter release scan should have no notice banner"
@@ -610,6 +650,14 @@ def _selfcheck():
     # gitleaks diminta tapi tak jalan → banner jujur
     gln = render({**data, "scan_meta": {"gitleaks": {"requested": True, "ran": False, "reason": "biner absen"}}})
     assert "Scan secret TIDAK dijalankan" in gln, "gitleaks-not-run must surface in report"
+
+
+def _selfcheck():
+    data = _selfcheck_fixture()
+    out = render(data)
+    _check_cards(out)
+    _check_posture(out)
+    _check_notices(data, out)
     print("selfcheck OK")
 
 
