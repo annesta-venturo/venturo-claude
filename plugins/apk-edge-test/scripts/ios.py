@@ -41,6 +41,7 @@ from sesi_hasil import PESAN_SESI_IOS, Sesi, lepas_pointer
 SIMCTL = ("xcrun", "simctl")
 ENV_UDID = "IOS_UDID"
 RE_TERPUTUS_IOS = re.compile(r"Invalid device|current state: Shutdown|No devices are booted")
+MATI_TIMEOUT = 15  # detik: cek Simulator masih menyala setelah perintah gagal, jangan menambah tunggu 2 menit
 PESAN_TERPUTUS_IOS = ("SIMULATOR TERPUTUS: Simulator mati atau ditutup. Minta user membuka lagi Simulator yang sama "
                       "(open -a Simulator).")
 RE_RUNTIME = re.compile(r"iOS-(\d+)-(\d+)")
@@ -142,11 +143,20 @@ class IosDevice:
         except Terputus:  # stderr mirip pesan adb: tetap pesan Simulator, bukan "colok ulang kabel USB"
             raise Terputus(PESAN_TERPUTUS_IOS) from None
         except Gagal as e:
-            if RE_TERPUTUS_IOS.search(str(e)):
+            if RE_TERPUTUS_IOS.search(str(e)) or self.mati():
                 raise Terputus(PESAN_TERPUTUS_IOS) from None
             if check:
                 raise
             return ""
+
+    def mati(self):
+        """True bila Simulator ini tidak lagi menyala. Pesan error simctl/AXe untuk Simulator mati berganti antar versi
+        Xcode (mis. 'Timeout waiting for screen surfaces' saat screenshot), jadi dicek dari daftar Simulator menyala."""
+        try:
+            out = run([*SIMCTL, "list", "devices", "booted", "--json"], timeout=MATI_TIMEOUT).decode("utf-8", "replace")
+            return all(r[0] != self.serial for r in simulator_menyala(out))
+        except (Gagal, ValueError, KeyError, AttributeError):  # daftar tidak terbaca: pesan error asli yang tampil
+            return False
 
     def ui(self, aksi, *args):
         """Jalankan aksi AXe/idb. Pesan gagal tanpa argumen; untuk `text` stderr tool juga tidak ditampilkan
@@ -166,7 +176,7 @@ class IosDevice:
             raise TimeoutGagal(f"{tool} {aksi} terlalu lama (Simulator macet?); tunggu sebentar lalu ulangi") from None
         except Gagal as e:
             detail = str(e).split(": ", 1)[-1]
-            if RE_TERPUTUS_IOS.search(detail):
+            if RE_TERPUTUS_IOS.search(detail) or self.mati():
                 raise Terputus(PESAN_TERPUTUS_IOS) from None
             if aksi == "text":  # stderr bisa mengulang teks (password) terpotong/ter-escape: tidak ditampilkan
                 raise Gagal(f"{tool} {aksi} gagal (pesan tool disembunyikan karena bisa memuat teks yang diketik). "

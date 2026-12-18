@@ -182,6 +182,33 @@ class Simulator(unittest.TestCase):
         with self.assertRaises(common.Gagal):
             dev.shell("input tap 1 1")  # device.py dipanggil di sesi iOS
 
+    def test_simulator_mati_dengan_pesan_error_lain(self):
+        """Xcode 27: screenshot Simulator mati gagal 'Timeout waiting for screen surfaces', bukan 'state: Shutdown'."""
+        def simctl(booted):
+            def fake(cmd, **_kw):
+                if "list" in cmd:
+                    return booted.encode()
+                raise common.Gagal("simctl io U1 screenshot: Timeout waiting for screen surfaces")
+            return fake
+
+        mati = json.dumps({"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-17-2": []}})
+        with mock.patch.object(ios, "run", side_effect=simctl(mati)), self.assertRaises(common.Terputus):
+            ios.IosDevice("U1").screenshot("x.png")
+        with mock.patch.object(ios.shutil, "which", return_value="axe"), \
+                mock.patch.object(ios, "run", side_effect=simctl(mati)), self.assertRaises(common.Terputus):
+            ios.IosDevice("U1").ui("tap", 1, 1)
+        with mock.patch.object(ios, "run", side_effect=simctl(BOOTED)), self.assertRaises(common.Gagal) as ctx:
+            ios.IosDevice("U1").screenshot("x.png")  # Simulator masih menyala: error asli, bukan Terputus
+        self.assertNotIsInstance(ctx.exception, common.Terputus)
+        self.assertIn("screen surfaces", str(ctx.exception))
+        with mock.patch.object(ios, "run", side_effect=simctl(mati)), self.assertRaises(common.Terputus):
+            ios.IosDevice("U1").terpasang("id.x")  # check=False juga: Simulator mati tidak dibaca 'tidak terpasang'
+        with mock.patch.object(ios, "run", side_effect=simctl(BOOTED)):
+            self.assertFalse(ios.IosDevice("U1").terpasang("id.x"))  # Simulator menyala: error biasa
+        with mock.patch.object(ios, "run", side_effect=simctl("bukan json")), self.assertRaises(common.Gagal) as ctx:
+            ios.IosDevice("U1").screenshot("x.png")  # daftar tidak terbaca: error asli tetap tampil
+        self.assertNotIsInstance(ctx.exception, common.Terputus)
+
 
 class DaftarElemen(unittest.TestCase):
     def test_idb_daftar_datar(self):
