@@ -17,7 +17,9 @@ from findings import safe_version, MAX_SCORE, CONF_FACTOR, DANGEROUS, HIGH_FLOOR
 from rules import apply_rules, rasp_view
 from rules_dart import NOT_OBF_TITLE, _backend_key_findings
 from dex_strings import SRC_DEX, mine_dex
-from controls import apk_controls as _controls
+from controls import apk_controls as _controls, is_native
+
+UNSCORED_DEX_BLIND = "kode Kotlin/Java (DEX) tak terbaca"
 
 # dipakai cli.py lewat `import mobilescan as fscan`
 __all__ = ["apk_facts", "mine_strings", "mine_dex", "run_gitleaks", "Findings", "apply_rules",
@@ -81,8 +83,11 @@ def _static_tools(re_facts: dict, F) -> list:
 
 
 def _apk_summary(facts: dict, re_facts: dict, F) -> dict:
-    in_scope = True   # APK Flutter dan Android native (FEI-136); IPA non-Flutter dinilai di ios_bridge
-    return {"score": compute_score(F.items, in_scope), "in_scope": in_scope,
+    # APK Flutter selalu dinilai. APK native hanya bila kodenya terbaca: tanpa DEX yang terbaca yang dicek
+    # cuma manifest, jadi skor 100 menyesatkan dan --fail-under lolos padahal kode tak dicek (review PR #34).
+    in_scope = not is_native(facts) or bool(re_facts)
+    unscored = {} if in_scope else {"unscored_reason": UNSCORED_DEX_BLIND}
+    return {"score": compute_score(F.items, in_scope), "in_scope": in_scope, **unscored,
             "counts": {s: sum(1 for x in F.items if x["severity"] == s and not x.get("positive")) for s in SEV_PENALTY},
             "good": sum(1 for x in F.items if x.get("positive")),
             # top-level biar konsumen (termasuk agen AI) tau DI AWAL app ber-RASP
@@ -554,9 +559,15 @@ def _check_report_summary(facts, re_facts, F, goods) -> dict:
 
 
 def _check_scope_and_caps(facts) -> None:
-    """APK Android native ikut dinilai (FEI-136) dan soft-cap HIGH suspected."""
-    repn = build("n.apk", {**facts, "is_flutter": False}, {}, Findings())
-    assert repn["summary"]["score"] == MAX_SCORE and repn["summary"]["in_scope"] is True, "APK native harus diberi skor"
+    """APK native dinilai hanya bila DEX terbaca (FEI-136, review PR #34) dan soft-cap HIGH suspected."""
+    native = {**facts, "is_flutter": False}
+    repn = build("n.apk", native, {"re_source": "dex-strings", "app_classes": 1}, Findings())
+    assert repn["summary"]["score"] == MAX_SCORE and repn["summary"]["in_scope"] is True, "APK native ber-DEX dinilai"
+    blind = build("n.apk", native, {}, Findings())["summary"]   # DEX rusak / terlalu besar
+    assert blind["score"] is None and blind["in_scope"] is False, "DEX tak terbaca tak boleh dapat skor (fail-open)"
+    assert blind["unscored_reason"] == UNSCORED_DEX_BLIND, blind
+    flutter_debug = build("d.apk", {**facts, "is_flutter": True}, {}, Findings())["summary"]
+    assert flutter_debug["in_scope"] is True and "unscored_reason" not in flutter_debug, "Flutter tetap seperti dulu"
     # P4+: HIGH suspected saja → soft-cap 85 (bukan floor 70)
     S = Findings()
     S.add("libapp-strings", "high", "suspected", "MSTG-CRYPTO-2", "cbc", "libapp.so", "x", "pakai GCM", impact="y")

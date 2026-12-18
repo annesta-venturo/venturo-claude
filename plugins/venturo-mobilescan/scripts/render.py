@@ -427,7 +427,9 @@ def _must_check_notice(data, artifact):
 def _notices(data, t, artifact, tool_list):
     ios = t.get("platform") == "ios"
     scan_meta = data.get("scan_meta") or {}
-    legacy_native = not ios and data.get("summary", {}).get("in_scope") is False
+    summary = data.get("summary", {})
+    # JSON versi lama: native in_scope=False tanpa alasan. Versi baru menulis unscored_reason (DEX tak terbaca).
+    legacy_native = not ios and summary.get("in_scope") is False and not summary.get("unscored_reason")
     notice = _platform_notice(t, tool_list, legacy_native)
     if ios:
         notice += _ios_code_notice(scan_meta)

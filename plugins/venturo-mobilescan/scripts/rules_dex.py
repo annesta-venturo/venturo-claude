@@ -135,9 +135,9 @@ def _good(F: Findings, cat: str, title: str, evidence: str, benefit: str) -> Non
 
 def dex_posture(re_facts: dict, F: Findings) -> None:
     """Postur baik dari kode native (positif, tanpa penalti)."""
-    if re_facts.get("aes_gcm") or re_facts.get("hmac"):
-        algo = "AES-GCM" if re_facts.get("aes_gcm") else "HMAC"
-        _good(F, "MSTG-CRYPTO-2", f"Enkripsi terotentikasi dipakai ({algo})", f"transformasi {algo} di string kode",
+    # Hanya AES-GCM: HMAC bukan enkripsi, dan HmacSHA256 sering datang dari library ber-R8 (review PR #34).
+    if re_facts.get("aes_gcm"):
+        _good(F, "MSTG-CRYPTO-2", "Enkripsi terotentikasi dipakai (AES-GCM)", "transformasi AES/GCM di string kode",
               "Mode terotentikasi menjamin keaslian data terenkripsi, perubahan ciphertext terdeteksi.")
     if re_facts.get("tls_pinning"):
         _good(F, "MSTG-NETWORK-4", "Certificate pinning di kode Kotlin/Java terdeteksi", "pin sha256/… (OkHttp CertificatePinner)",
@@ -220,6 +220,8 @@ def _selfcheck() -> None:
     _check_obfuscation_bands()
     _check_native_controls(rf)
     _check_unreadable_dex()
+    _check_review_pr34()
+    _check_blind_native_report()
     print("rules_dex selfcheck OK")
 
 
@@ -250,3 +252,39 @@ def _check_unreadable_dex() -> None:
             assert dex_strings._dex_names(str(apk)) == [], "DEX di atas batas harus dilewati"
         finally:
             dex_strings.MAX_DEX_BYTES = limit
+
+
+def _check_review_pr34() -> None:
+    """Review PR #34: kelas app di bawah prefix library tetap dibaca, nama `Log` bukan nama R8, HMAC bukan postur baik."""
+    from dex_strings import _is_library, _simple_name, app_prefixes
+    own = app_prefixes("org.contoh.app")
+    assert _is_library("Lorg/apache/http/Client;", own), "library org.apache tetap dilewati"
+    assert not _is_library("Lorg/contoh/app/MainActivity;", own), "kelas app di bawah Lorg/ harus dibaca"
+    assert app_prefixes("id.contoh.pro.staging") == ("Lid/contoh/pro/staging/", "Lid/contoh/pro/"), "namespace staging"
+    assert app_prefixes("com.example.app") == ("Lcom/example/app/",), "induk 2 segmen terlalu umum"
+    assert app_prefixes(None) == () and app_prefixes("x") == (), "package tak terbaca = tanpa pengecualian"
+    assert _simple_name("Lcom/x/Log;") == "Log" and _simple_name("Lcom/x/Lru$1;") == "Lru", "hanya penanda L dibuang"
+    F = Findings()
+    dex_posture({"hmac": True}, F)
+    assert not F.items, "HMAC saja bukan 'enkripsi terotentikasi'"
+
+
+def _check_blind_native_report() -> None:
+    """DEX tak terbaca: tanpa skor, banner 'tidak terbaca' (bukan 'versi lama'), gate dilewati dengan alasan."""
+    import io
+    from contextlib import redirect_stderr
+
+    from cli import fail_under_gate
+    from findings import HIGH_FLOOR
+    from mobilescan import UNSCORED_DEX_BLIND, build
+    from render import render
+    facts = {"is_flutter": False, "target_sdk": 34, "min_sdk": 26, "package": "com.x", "sig_v2": True,
+             "allow_backup_attr": "false"}
+    rep = build("n.apk", facts, {}, Findings())
+    html = render(rep)
+    assert "Kode Kotlin/Java tidak terbaca" in html and "versi lama" not in html, "banner DEX tak terbaca"
+    assert "/100" not in html.split("</header>")[0], "tanpa angka skor"
+    err = io.StringIO()
+    with redirect_stderr(err):
+        assert fail_under_gate(rep["summary"]["score"], HIGH_FLOOR, "n.apk", rep["summary"].get("unscored_reason")) == 0
+    assert UNSCORED_DEX_BLIND in err.getvalue(), "pesan gate menyebut alasan sebenarnya"

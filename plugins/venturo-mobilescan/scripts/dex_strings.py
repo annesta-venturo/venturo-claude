@@ -23,7 +23,8 @@ DEX_LOCATION = "DEX (kode Kotlin/Java)"
 MAX_DEX_BYTES = 128 * 1024**2
 SHORT_NAME_LEN = 2              # nama kelas hasil R8: a, b0, X4
 
-# Awalan kelas library pihak ketiga yang namanya selamat dari R8 (keep rule SDK).
+# Awalan kelas library pihak ketiga yang namanya selamat dari R8 (keep rule SDK). Sebagian luas (Lorg/,
+# Lcom/google/): kelas di bawah package app sendiri tetap dibaca, lihat app_prefixes.
 LIB_PREFIXES = (
     "Landroid/", "Landroidx/", "Lkotlin/", "Lkotlinx/", "Ljava/", "Ljavax/", "Lcom/google/",
     "Lio/sentry/", "Lcom/aheaditec/", "Lokhttp3/", "Lokio/", "Lretrofit2/", "Lcom/squareup/", "Lorg/",
@@ -46,7 +47,6 @@ _WEAK_CIPHER_RX = re.compile(r"AES/ECB/[A-Za-z0-9]+|DES(?:/[A-Za-z0-9]+/[A-Za-z0
                              r"|DESede(?:/[A-Za-z0-9]+/[A-Za-z0-9]+)?|RC4|ARCFOUR")
 _RSA_PKCS1_RX = re.compile(r"RSA/(?:ECB|NONE)/PKCS1Padding")
 _AES_GCM_RX = re.compile(r"AES/GCM/[A-Za-z0-9]+")
-_HMAC_RX = re.compile(r"HmacSHA(?:224|256|384|512)")
 _PIN_RX = re.compile(r"sha256/[A-Za-z0-9+/]{43}=")
 _PREF_KEY_RX = re.compile(r"[a-z0-9_]*(token|password|passwd|secret|api_?key|credential|jwt|refresh|session)[a-z0-9_]*")
 _IPV4_RX = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")
@@ -80,8 +80,25 @@ def _iter_dex(apk_path: str, names: list[str]) -> Iterator[bytes]:
 
 
 def _simple_name(descriptor: str) -> str:
-    """`Lcom/x/MainActivity$1;` -> `MainActivity`."""
-    return descriptor.rstrip(";").rsplit("/", 1)[-1].lstrip("L").split("$")[0]
+    """`Lcom/x/MainActivity$1;` -> `MainActivity`. Hanya penanda L dan ; yang dibuang (`Log` tetap `Log`)."""
+    return descriptor[1:-1].rsplit("/", 1)[-1].split("$")[0]
+
+
+MIN_PARENT_SEGMENTS = 3   # id.x.pro (dari id.x.pro.staging) ikut; com.example (dari com.example.app) tidak
+
+
+def app_prefixes(package: str | None) -> tuple[str, ...]:
+    """Awalan descriptor kelas milik app: package itu sendiri, plus induknya bila masih spesifik
+    (applicationId staging `id.x.pro.staging` sering memakai namespace kode `id.x.pro`)."""
+    parts = (package or "").split(".")
+    if len(parts) < 2 or not all(parts):
+        return ()
+    names = [parts] + ([parts[:-1]] if len(parts) - 1 >= MIN_PARENT_SEGMENTS else [])
+    return tuple("L" + "/".join(p) + "/" for p in names)
+
+
+def _is_library(name: str, own: tuple[str, ...]) -> bool:
+    return name.startswith(LIB_PREFIXES) and not (own and name.startswith(own))
 
 
 def _scan_method(method, strings: set[str], refs: set[str]) -> None:
@@ -96,8 +113,9 @@ def _scan_method(method, strings: set[str], refs: set[str]) -> None:
             refs.add(f"{ref.get_class_name()}->{ref.get_name()}")
 
 
-def read_app_code(blobs: Iterable[bytes]) -> dict:
-    """String dan panggilan method dari kelas non-library, plus hitungan nama kelas pendek (R8)."""
+def read_app_code(blobs: Iterable[bytes], own: tuple[str, ...] = ()) -> dict:
+    """String dan panggilan method dari kelas non-library (kelas di package app `own` selalu dibaca),
+    plus hitungan nama kelas pendek (R8)."""
     from androguard.core.dex import DEX
     strings: set[str] = set()
     refs: set[str] = set()
@@ -105,7 +123,7 @@ def read_app_code(blobs: Iterable[bytes]) -> dict:
     for blob in blobs:
         for cls in DEX(blob).get_classes():
             name = cls.get_name()
-            if name.startswith(LIB_PREFIXES):
+            if _is_library(name, own):
                 continue
             n_classes += 1
             n_short += len(_simple_name(name)) <= SHORT_NAME_LEN
@@ -138,7 +156,6 @@ def _crypto(strings: set[str]) -> dict:
         "weak_ciphers": sorted(s for s in strings if _WEAK_CIPHER_RX.fullmatch(s)),
         "rsa_pkcs1_java": any(_RSA_PKCS1_RX.fullmatch(s) for s in strings),
         "aes_gcm": any(_AES_GCM_RX.fullmatch(s) for s in strings),
-        "hmac": any(_HMAC_RX.fullmatch(s) for s in strings),
     }
 
 
@@ -171,14 +188,14 @@ def facts_from_code(code: dict) -> dict:
     }
 
 
-def mine_dex(apk_path: str) -> dict:
+def mine_dex(apk_path: str, package: str | None = None) -> dict:
     """Fakta kode native dari DEX. {} bila DEX tak ada, terlalu besar, atau rusak: kode tak terbaca
     (laporan memberi tahu), bukan aman. Temuan manifest tetap jalan."""
     names = _dex_names(apk_path)
     if not names:
         return {}
     try:
-        return facts_from_code(read_app_code(_iter_dex(apk_path, names)))
+        return facts_from_code(read_app_code(_iter_dex(apk_path, names), app_prefixes(package)))
     except Exception as e:   # androguard: ValueError/AttributeError/MemoryError pada DEX tak lazim
         print(f"  (DEX tak bisa dibaca ({type(e).__name__}), analisis kode Kotlin/Java dilewati)", file=sys.stderr)
         return {}

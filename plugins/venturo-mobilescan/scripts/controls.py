@@ -11,14 +11,14 @@ from rules_manifest import cleartext_policy
 RASP_PRESENT_NOTE = "ADA → tahan terhadap root/instrumentasi; uji dinamis perlu menangani RASP dulu"
 
 
-def _is_native(facts: dict) -> bool:
+def is_native(facts: dict) -> bool:
     """APK Android native. Fakta apk_facts selalu memuat is_flutter; absen = Flutter (fixture lama)."""
     return facts.get("is_flutter") is False
 
 
 def _no_code_note(facts: dict) -> str:
     """Alasan kontrol berbasis kode tak bisa dicek (kode Dart / Kotlin-Java tak terbaca)."""
-    if _is_native(facts):
+    if is_native(facts):
         return "tak bisa dicek: kode Kotlin/Java (DEX) tak terbaca"
     return ("tak dicek: libapp.so melebihi batas ukuran analisis" if facts.get("libapp_too_large")
             else "tak bisa dicek: tak ada libapp.so (build debug / bukan Flutter)")
@@ -26,7 +26,7 @@ def _no_code_note(facts: dict) -> str:
 
 def _obfuscation_state(facts: dict, re_facts: dict) -> tuple[str, bool, bool]:
     """(label, ada, tak pasti) dengan ambang yang sama dengan aturan obfuscation Dart / R8."""
-    if _is_native(facts):
+    if is_native(facts):
         n = re_facts.get("app_classes") or 0
         ratio = (re_facts.get("short_class_names") or 0) / n if n else 0
         return ("Obfuscation kode Kotlin/Java (R8, anti-RE)", ratio >= OBF_MIN_RATIO,
@@ -75,7 +75,7 @@ def _code_controls(facts: dict, re_facts: dict, sens: str) -> list[dict]:
 
 def _pinning_control(facts: dict, re_facts: dict, sens: str) -> dict:
     nsc = facts.get("nsc") or {}
-    pin_kind = "pinning di kode " if _is_native(facts) else "pinning level-Dart "
+    pin_kind = "pinning di kode " if is_native(facts) else "pinning level-Dart "
     note = "" if (re_facts or nsc.get("found")) else pin_kind + _no_code_note(facts)
     return _ctl("pinning", "Certificate pinning (anti-MITM)",
                 _state(nsc.get("pinning") or re_facts.get("tls_pinning")), sens in ("high", "medium"), note)
