@@ -69,6 +69,10 @@ Swift/Objective-C, logika khusus setiap framework, perilaku runtime, atau sisi s
   Tanpa penanda tersebut, bahasa dan framework aplikasi belum diketahui.
 - Pada Flutter, string Dart dan host backend dibaca dari `App.framework/App`.
   Pada IPA lain, `scan_meta.dart.applicable=false` berarti pemeriksaan Dart tidak berlaku.
+  Pemindai tetap memeriksa pola pada string biner utama yang tidak terenkripsi,
+  tetapi belum memakai string tersebut untuk menyusun daftar host backend,
+  memperkirakan sensitivitas data, atau mengenali penggunaan Keychain.
+  Daftar host kosong dan status `unknown` tidak membuktikan fitur tersebut tidak digunakan.
 - Untuk berkas `.env` di IPA, `rule_id` tetap `FLUTTER-ENV-FILE` pada Flutter dan
   menjadi `IOS-ENV-FILE` pada paket lain. Gunakan `id` untuk mencocokkan riwayat.
   Kedua nama aturan memakai penilaian yang sama.

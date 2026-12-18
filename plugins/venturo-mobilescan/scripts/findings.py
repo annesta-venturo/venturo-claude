@@ -88,7 +88,7 @@ def _cap(score: int, active: list[dict], severity: str, soft_cap: int, floor: in
 def compute_score(items: list[dict], in_scope: bool) -> int | None:
     """Skor dari daftar temuan + keyakinannya (sumber tunggal angka skor)."""
     if not in_scope:
-        return None  # IPA bukan Flutter: di luar cakupan, hanya permukaan
+        return None  # Target di luar cakupan penilaian tidak diberi skor.
     active = [x for x in items if not x.get("positive")]
     penalties = sum(SEV_PENALTY[x["severity"]] * CONF_FACTOR.get(x.get("confidence"), 1.0) for x in active)
     score = max(0, round(MAX_SCORE - penalties))

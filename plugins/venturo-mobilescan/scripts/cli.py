@@ -437,17 +437,16 @@ def outside_app_line(src: dict) -> str | None:
             f"{secrets}, {len(out.get('credential_files') or [])} file kredensial")
 
 
-UNSCORED_DEFAULT = "IPA bukan Flutter"
+UNSCORED_DEFAULT = "alasan tidak tercantum dalam laporan"
 
 
 def unscored_reason(summary: dict) -> str:
-    """Kenapa target tak diberi skor (laporan IPA tak menulis alasan: IPA bukan Flutter)."""
+    """Gunakan alasan dari pemindai bila tersedia."""
     return summary.get("unscored_reason") or UNSCORED_DEFAULT
 
 
 def fail_under_gate(score: int | None, threshold: int | None, name: str, reason: str | None = None) -> int:
-    """Gate CI --fail-under: 1 bila skor < ambang. Target tanpa skor (IPA bukan Flutter, APK native yang
-    kodenya tak terbaca) dilewati dengan pesan, bukan crash."""
+    """Kembalikan 1 bila skor di bawah ambang. Lewati target tanpa skor dengan pesan."""
     if threshold is None:
         return 0
     if score is None:

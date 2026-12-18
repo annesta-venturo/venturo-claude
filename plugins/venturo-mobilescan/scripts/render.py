@@ -169,13 +169,13 @@ CTL_STATE = {"present": ("Ada", "ok"), "absent": ("Tidak ada", "no"), "unknown":
 
 def _priority_summary(counts, code_limited):
     cr, hi, md = counts.get("critical", 0), counts.get("high", 0), counts.get("medium", 0)
-    if cr:
-        return (f"<b>Ada {cr} temuan CRITICAL</b>" + (f" dan <b>{hi} prioritas tinggi</b>" if hi else "")
-                + " yang perlu segera ditangani.")
-    if hi:
-        return f"<b>Ada {hi} temuan prioritas tinggi</b> yang perlu segera ditangani."
+    note = "<b>Analisis kode terbatas.</b> Hasil hanya mencakup bagian yang dapat diperiksa." if code_limited else ""
+    if cr or hi:
+        priority = f"<b>Ada {cr} temuan CRITICAL</b>" if cr else f"<b>Ada {hi} temuan prioritas tinggi</b>"
+        if cr and hi:
+            priority += f" dan <b>{hi} prioritas tinggi</b>"
+        return f"{priority} yang perlu segera ditangani. {note}".rstrip()
     if code_limited:
-        note = "<b>Analisis kode terbatas.</b> Hasil hanya mencakup bagian yang dapat diperiksa."
         return note + (f" Ada <b>{md} hal berisiko sedang</b> untuk ditinjau." if md else "")
     if md:
         return f"Tidak ada temuan kritis; <b>{md} hal berisiko sedang</b> untuk ditinjau."
@@ -369,6 +369,9 @@ def _ios_code_notice(scan_meta):
     return notice
 
 
+NOTICE_IPA_LEGACY = ('<div class="notice"><b>Dipindai dengan versi lama.</b> '
+                     'Versi tersebut belum menghitung skor untuk IPA ini. '
+                     'Pindai ulang IPA dengan versi terbaru untuk mendapatkan skor.</div>')
 NOTICE_DEX_LEGACY = ('<div class="notice"><b>Dipindai dengan versi lama.</b>'
                      'Kode Kotlin/Java belum dianalisis dan skor belum dihitung. Pindai ulang APK ini.</div>')
 NOTICE_DEX_BLIND = ('<div class="notice"><b>Kode Kotlin/Java tidak terbaca.</b>'
@@ -383,9 +386,9 @@ NOTICE_LIBAPP_ABSENT = ('<div class="notice"><b>Kode Dart tidak terbaca.</b>'
 
 
 def _platform_notice(t, tool_list, legacy_native=False):
-    """Banner bila kode app (Dart / Kotlin-Java) tak terbaca; kosong bila terbaca."""
+    """Jelaskan laporan lama tanpa skor atau kode aplikasi yang tidak terbaca."""
     if t.get("platform") == "ios":
-        return ""
+        return NOTICE_IPA_LEGACY if legacy_native else ""
     if not t.get("flutter"):
         if legacy_native:   # JSON dari versi sebelum DEX dibaca: kodenya memang tak pernah dicoba
             return NOTICE_DEX_LEGACY
@@ -434,8 +437,9 @@ def _notices(data, t, artifact, tool_list):
     ios = t.get("platform") == "ios"
     scan_meta = data.get("scan_meta") or {}
     summary = data.get("summary", {})
-    # JSON versi lama: native in_scope=False tanpa alasan. Versi baru menulis unscored_reason (DEX tak terbaca).
-    legacy_native = not ios and summary.get("in_scope") is False and not summary.get("unscored_reason")
+    # Laporan lama belum menyimpan alasan saat target native tidak diberi skor.
+    unscored = summary.get("score") is None if ios else summary.get("in_scope") is False
+    legacy_native = unscored and not t.get("flutter") and not summary.get("unscored_reason")
     notice = _platform_notice(t, tool_list, legacy_native)
     if ios:
         notice += _ios_code_notice(scan_meta)
@@ -479,7 +483,11 @@ def _posture_html(data, v, counts):
     context = data.get("context") or {"level": "low", "signals": []}
     controls = data.get("controls") or []
     posture = v["in_scope"] and bool(data.get("context"))
-    execsum = _exec_summary(v, counts, context, controls) if posture else ""
+    execsum = ""
+    if posture:
+        execsum = _exec_summary(v, counts, context, controls)
+    elif v["code_limited"]:
+        execsum = f'<div class="notice strong">{_priority_summary(counts, True)}</div>'
     show_sensitivity = posture and (not v["ios"] or data["target"].get("flutter"))
     ctx = _context_section(_sensitivity_block(context) if show_sensitivity else "",
                            _controls_block(controls, v["artifact"]) if posture else "")
