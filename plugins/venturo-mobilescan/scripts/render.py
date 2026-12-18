@@ -16,7 +16,7 @@ import re
 import sys
 from pathlib import Path
 
-from ios.common import public
+from ios.common import IOS_PLATFORM_LABEL, public
 
 SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 UNKNOWN_SEV_RANK = 9   # severity tak dikenal diurutkan paling akhir
@@ -167,22 +167,28 @@ SENS_LABEL = {"high": "Tinggi", "medium": "Sedang", "low": "Rendah"}
 CTL_STATE = {"present": ("Ada", "ok"), "absent": ("Tidak ada", "no"), "unknown": ("Tak pasti", "unk")}
 
 
-def _exec_summary(score_display, in_scope, counts, context, controls):
+def _priority_summary(counts, code_limited):
+    cr, hi, md = counts.get("critical", 0), counts.get("high", 0), counts.get("medium", 0)
+    if cr:
+        return (f"<b>Ada {cr} temuan CRITICAL</b>" + (f" dan <b>{hi} prioritas tinggi</b>" if hi else "")
+                + " yang perlu segera ditangani.")
+    if hi:
+        return f"<b>Ada {hi} temuan prioritas tinggi</b> yang perlu segera ditangani."
+    if code_limited:
+        note = "<b>Analisis kode terbatas.</b> Hasil hanya mencakup bagian yang dapat diperiksa."
+        return note + (f" Ada <b>{md} hal berisiko sedang</b> untuk ditinjau." if md else "")
+    if md:
+        return f"Tidak ada temuan kritis; <b>{md} hal berisiko sedang</b> untuk ditinjau."
+    return "<b>Tidak ada temuan berisiko tinggi/sedang</b> dari pindai statis."
+
+
+def _exec_summary(view, counts, context, controls):
     """Kalimat pembuka (gaya 'verdict'): dibaca lebih dulu, bahasa awam."""
     lvl = context.get("level", "low")
     gaps = [c for c in controls if c.get("relevant") and c.get("state") == "absent"]
-    parts = []
-    cr, hi, md = counts.get("critical", 0), counts.get("high", 0), counts.get("medium", 0)
-    if cr:
-        parts.append(f"<b>Ada {cr} temuan CRITICAL</b>" + (f" dan <b>{hi} prioritas tinggi</b>" if hi else "")
-                     + " yang perlu segera ditangani.")
-    elif hi:
-        parts.append(f"<b>Ada {hi} temuan prioritas tinggi</b> yang perlu segera ditangani.")
-    elif md:
-        parts.append(f"Tidak ada temuan kritis; <b>{md} hal berisiko sedang</b> untuk ditinjau.")
-    else:
-        parts.append("<b>Tidak ada temuan berisiko tinggi/sedang</b> dari pindai statis.")
-    if in_scope and score_display not in ("—", None):
+    parts = [_priority_summary(counts, view["code_limited"])]
+    score_display = view["score_display"]
+    if view["score_unit"]:
         parts.append(f"Skor postur keamanan statis {esc(score_display)}/100.")
     if lvl == "unknown":
         parts.append("Sensitivitas data belum dapat diperkirakan dari IPA.")
@@ -317,7 +323,7 @@ def _ios_coverage_items(scan_meta):
     for key, label in (("dart", "String Dart"), ("macho", "Parser Mach-O utama"),
                        ("entitlements", "Entitlements dari signature"), ("gitleaks", "Gitleaks pada aset IPA")):
         check = scan_meta.get(key)
-        if not check:
+        if not check or check.get("applicable") is False:
             continue
         if check.get("ran"):
             source = check.get("source")
@@ -348,7 +354,8 @@ def _ios_code_notice(scan_meta):
     encrypted = scan_meta.get("encrypted_binaries") or []
     limited = scan_meta.get("code_limited", bool(encrypted))
     main_encrypted = any("/" not in name for name in encrypted)
-    dart_encrypted = "Frameworks/App.framework/App" in encrypted
+    dart_applicable = scan_meta.get("dart", {}).get("applicable", True)
+    dart_encrypted = dart_applicable and "Frameworks/App.framework/App" in encrypted
     notice = _ios_encryption_notice(encrypted, main_encrypted, dart_encrypted)
     if limited:
         reasons = []
@@ -362,7 +369,6 @@ def _ios_code_notice(scan_meta):
     return notice
 
 
-NOTICE_IPA_NATIVE = '<div class="notice"><b>IPA native.</b>Analisis terbatas pada paket dan konfigurasi.</div>'
 NOTICE_DEX_LEGACY = ('<div class="notice"><b>Dipindai dengan versi lama.</b>'
                      'Kode Kotlin/Java belum dianalisis dan skor belum dihitung. Pindai ulang APK ini.</div>')
 NOTICE_DEX_BLIND = ('<div class="notice"><b>Kode Kotlin/Java tidak terbaca.</b>'
@@ -379,7 +385,7 @@ NOTICE_LIBAPP_ABSENT = ('<div class="notice"><b>Kode Dart tidak terbaca.</b>'
 def _platform_notice(t, tool_list, legacy_native=False):
     """Banner bila kode app (Dart / Kotlin-Java) tak terbaca; kosong bila terbaca."""
     if t.get("platform") == "ios":
-        return "" if t.get("flutter") else NOTICE_IPA_NATIVE
+        return ""
     if not t.get("flutter"):
         if legacy_native:   # JSON dari versi sebelum DEX dibaca: kodenya memang tak pernah dicoba
             return NOTICE_DEX_LEGACY
@@ -447,7 +453,7 @@ def _split_findings(allf):
 
 
 def _score_labels(in_scope, raw_score, code_limited):
-    """(angka skor, keterangan, satuan /100). IPA bukan Flutter / di luar cakupan → tak ada angka /100."""
+    """(angka skor, keterangan, satuan /100). Di luar cakupan → tak ada angka /100."""
     if not in_scope or raw_score is None:
         return "—", "Di luar cakupan", ""
     return str(raw_score), "Skor cakupan terbatas" if code_limited else "Skor keamanan", "<small>/100</small>"
@@ -455,13 +461,14 @@ def _score_labels(in_scope, raw_score, code_limited):
 
 def _report_view(data, t):
     """Nilai turunan yang dipakai beberapa bagian laporan."""
-    # laporan lama tanpa summary.in_scope: hanya Flutter yang dinilai
-    in_scope = data.get("summary", {}).get("in_scope", t.get("flutter", True))
     ios = t.get("platform") == "ios"
+    in_scope = data.get("summary", {}).get("in_scope", ios or t.get("flutter", True))
     coverage = data.get("scan_meta") or {}
     code_limited = ios and coverage.get("code_limited", bool(coverage.get("encrypted_binaries")))
     artifact = "IPA" if ios else "APK"
     display, cap, unit = _score_labels(in_scope, data.get("summary", {}).get("score"), code_limited)
+    if ios and not unit:
+        cap = "Tanpa skor"
     return {"in_scope": in_scope, "ios": ios, "code_limited": code_limited, "artifact": artifact,
             "score_display": display, "score_cap": cap, "score_unit": unit,
             "app": esc(t.get("app_name") or t.get("package") or artifact)}
@@ -472,8 +479,9 @@ def _posture_html(data, v, counts):
     context = data.get("context") or {"level": "low", "signals": []}
     controls = data.get("controls") or []
     posture = v["in_scope"] and bool(data.get("context"))
-    execsum = _exec_summary(v["score_display"], v["in_scope"], counts, context, controls) if posture else ""
-    ctx = _context_section(_sensitivity_block(context) if posture else "",
+    execsum = _exec_summary(v, counts, context, controls) if posture else ""
+    show_sensitivity = posture and (not v["ios"] or data["target"].get("flutter"))
+    ctx = _context_section(_sensitivity_block(context) if show_sensitivity else "",
                            _controls_block(controls, v["artifact"]) if posture else "")
     return execsum, ctx, _endpoints_block(data) if v["in_scope"] else ""
 
@@ -492,6 +500,8 @@ def _counts_text(counts):
 def _meta_html(t, scan, v, counts):
     # platform_label/sdk_label: diisi bridge iOS supaya meta tak ketulis "SDK min/target" ala Android
     platform = t.get("platform_label") or ("Flutter" if t.get("flutter") else "Android native (Kotlin/Java)")
+    if v["ios"]:
+        platform = IOS_PLATFORM_LABEL
     return meta_dl([
         ("Paket", esc(t.get("package", "")), True),
         ("Versi", esc(t.get("version_name") or "—"), False),
@@ -631,10 +641,10 @@ def _check_posture(out):
 
 def _check_notices(data, out):
     """Banner jujur per jenis target; skor hanya bila dinilai."""
-    # notice: IPA bukan Flutter → di luar cakupan; flutter rilis → tak ada banner; tanpa libapp.so → banner jujur
+    # notice: IPA lama tanpa skor; flutter rilis → tak ada banner; tanpa libapp.so → banner jujur
     nat = render({**data, "target": {**data["target"], "flutter": False, "platform": "ios"},
                   "summary": {**data["summary"], "in_scope": False, "score": None}})
-    assert "Di luar cakupan" in nat and "/100" not in nat.split("</header>")[0], "IPA non-Flutter must hide /100 score"
+    assert "Tanpa skor" in nat and "/100" not in nat.split("</header>")[0], "IPA lama tanpa skor tidak menampilkan /100"
     _check_android_native(data)
     assert "Ctrl-P" not in out and "needs-dynamic</code>" not in out, "kaki laporan: tanpa sisa yang tak relevan"
     assert "Skor = 100" in out and "Skor = 100" not in nat, "rumus skor hanya bila ada skor"

@@ -203,6 +203,8 @@ def print_summary(report: dict, paths: dict) -> None:
     s = report["summary"]
     c = s["counts"]
     score_str = f"skor {s['score']}/100" if s.get("score") is not None else f"skor — (tak dinilai: {unscored_reason(s)})"
+    if report["target"].get("platform") == "ios" and report["scan_meta"]["code_limited"]:
+        score_str += " (cakupan kode terbatas)"
     print(f"\n  {report['target'].get('package', '?')}  |  {score_str}")
     print(f"  critical {c.get('critical', 0)}  high {c['high']}  medium {c['medium']}  low {c['low']}  info {c['info']}"
           f"  |  baik {s.get('good', 0)}")
@@ -535,7 +537,7 @@ def run_ios(ipa: Path, a: argparse.Namespace) -> int:
     from ios._tools import StepProgress
 
     if not a.quiet:
-        status(f"  scan IPA iOS (statis: Info.plist, entitlements, Mach-O, string Dart) — {ipa.name} ...")
+        status(f"  scan iOS (IPA) — Info.plist, entitlements, Mach-O dan aset — {ipa.name} ...")
     try:
         report = ios_bridge.scan(ipa, use_gitleaks=not a.no_gitleaks,
                                  progress=StepProgress(None if a.quiet else status))
@@ -554,7 +556,7 @@ def run_ios(ipa: Path, a: argparse.Namespace) -> int:
         return 2
     deliver("ipa", report, ipa, a)
     result = fail_under_gate(report["summary"]["score"], a.fail_under, ipa.name)
-    if a.fail_under is not None and report["summary"]["in_scope"] and report["scan_meta"]["code_limited"]:
+    if a.fail_under is not None and report["scan_meta"]["code_limited"]:
         print(f"GAGAL: cakupan analisis kode iOS terbatas untuk {ipa.name}. Periksa scan_meta di laporan.",
               file=sys.stderr)
         return result or EXIT_IOS_LIMITED
@@ -586,7 +588,7 @@ def write_stdout(report: dict, fmt_arg: str | None) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        prog="mobilescan", description="Scan statis APK Flutter (non-AI) → findings.json + report.html.",
+        prog="mobilescan", description="Scan statis Android (APK) dan iOS (IPA) → findings.json + report.html.",
         epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("apk", nargs="?", metavar="APK|IPA|FOLDER",
                     help="path APK Android, IPA iOS (.ipa → scan statis iOS), atau folder berisi APK; "
@@ -598,7 +600,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--stdout", action="store_true",
                     help="cetak hasil ke stdout (bukan file) untuk pipeline; --format json|html (default json)")
     ap.add_argument("--fail-under", type=int, metavar="N",
-                    help="exit 1 bila skor < N, exit 3 bila skor lolos tetapi cakupan kode Flutter iOS terbatas")
+                    help="exit 1 bila skor < N, exit 3 bila skor lolos tetapi cakupan kode iOS terbatas")
     ap.add_argument("-q", "--quiet", action="store_true", help="output minimal (ringkasan ke stderr)")
     ap.add_argument("--open", action="store_true", help="buka laporan HTML di browser setelah selesai")
     ap.add_argument("--source", metavar="REPO",

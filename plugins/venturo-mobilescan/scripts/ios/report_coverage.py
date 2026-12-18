@@ -21,7 +21,10 @@ def _dart_coverage_reason(meta: dict) -> str | None:
 
 def report_coverage(summary: ScanSummary, *, gitleaks: dict) -> dict:
     meta = summary.metadata
-    dart_reason = _dart_coverage_reason(meta)
+    dart_reason = _dart_coverage_reason(meta) if summary.is_flutter else None
+    dart = {"ran": summary.is_flutter and dart_reason is None, "reason": dart_reason}
+    if not summary.is_flutter:
+        dart["applicable"] = False
     parser = meta.get("main_macho_parser")
     macho_reason = None if parser else "Parser tidak dapat membaca Mach-O utama."
     if meta.get("macho_encrypted"):
@@ -29,8 +32,8 @@ def report_coverage(summary: ScanSummary, *, gitleaks: dict) -> dict:
     entitlements_read = bool(meta.get("entitlements_read"))
     encrypted = meta.get("encrypted_binaries")
     return {
-        "code_limited": bool(meta.get("macho_encrypted") or (summary.is_flutter and (dart_reason or macho_reason))),
-        "dart": {"ran": dart_reason is None, "reason": dart_reason},
+        "code_limited": bool(macho_reason or dart_reason),
+        "dart": dart,
         "macho": {"ran": macho_reason is None, "source": parser, "reason": macho_reason},
         "entitlements": {"ran": entitlements_read, "source": meta.get("entitlements_source"),
                          "reason": None if entitlements_read else "Entitlements dari signature tidak terbaca."},

@@ -1,14 +1,14 @@
 ---
 name: mobilescan
-description: Use when the user wants a security check of a Flutter or native Android app (Android APK, or iOS IPA of a Flutter app, static only), asks for /mobilescan, has an APK or IPA to audit, wants a security review of a Flutter repo before building, wants to know if secrets leaked from a Flutter repo or its git history, or asks what to fix before a mobile release.
+description: Use when the user wants a security check of an Android APK or an iOS IPA (static only), asks for /mobilescan, has an APK or IPA to audit, wants a security review of a Flutter repo before building, wants to know if secrets leaked from a Flutter repo or its git history, or asks what to fix before a mobile release.
 ---
 
 # mobilescan: fakta dari mesin, perbaikan di source
 
-mobilescan membongkar APK (Flutter atau Android native Kotlin/Java) dan mengeluarkan temuan keamanan (OWASP MASVS/MSTG)
-plus skor 0-100. Mesinnya **deterministik, tanpa AI**: apa yang ditemukan, severity, dan
-skornya berasal dari aturan, bukan tebakan. Tugasmu: menjalankan mesinnya, membaca
-JSON-nya, lalu mengarahkan user ke perbaikan nyata di source code mereka.
+mobilescan memeriksa paket Android (APK) dan iOS (IPA) secara statis. Mesin menghasilkan
+temuan OWASP MASVS/MSTG secara deterministik tanpa AI. Gunakan skor 0–100 dari
+`summary.score`. Bila nilainya `null`, jelaskan alasan dari `summary.unscored_reason`.
+Gunakan JSON dari mesin untuk mengarahkan pengguna ke perbaikan di source code.
 
 Path script: `${CLAUDE_PLUGIN_ROOT}/scripts/` (dev checkout: dua tingkat di atas file ini).
 
@@ -38,6 +38,7 @@ dipakai user.
 ## Langkah 0: prasyarat (jalankan dulu, jangan diasumsikan)
 
 ```bash
+OUT="${TMPDIR:-/tmp}/mobilescan"
 PY="${MOBILESCAN_PY:-$HOME/.venturo/mobilescan-venv/bin/python}"
 [ -x "$PY" ] || PY=python3
 "$PY" "${CLAUDE_PLUGIN_ROOT}/scripts/cli.py" --selfcheck
@@ -71,7 +72,12 @@ untuk memasangnya. Exit 1 = yang wajib kurang, berhenti di sini.
 
 Selalu sebutkan di laporan tingkat mana yang **jalan** dan mana yang **dilewati**.
 
-## Mana yang di-scan: repo, APK, atau keduanya (satu laporan)
+## Pilih jalur scan
+
+Untuk file `.ipa`, langsung ke Langkah 1a setelah prasyarat. IPA tidak memerlukan
+repo Flutter, `pubspec.yaml`, atau APK.
+
+### Repo, APK, atau keduanya (satu laporan)
 
 Repo hampir selalu ada; APK rilis belum tentu sudah di-build. Aturannya:
 - **Repo + APK rilis tersedia** -> **satu perintah gabungan** (satu laporan, temuan yang sama
@@ -111,7 +117,6 @@ Laporkan dari `merged`; jangan menggabung ulang sendiri.
 ## Langkah 1: scan APK
 
 ```bash
-OUT="${TMPDIR:-/tmp}/mobilescan"
 "$PY" "${CLAUDE_PLUGIN_ROOT}/scripts/cli.py" "<path.apk>" -o "$OUT" --format json
 ```
 
@@ -138,7 +143,8 @@ akhir Langkah 3).
 
 ## Langkah 1a: scan IPA iOS (kalau yang diberi `.ipa`)
 
-iOS = jalur tersendiri (bukan gabungan dengan `--source`). Perintahnya sama, target `.ipa`:
+Gunakan jalur ini untuk semua paket aplikasi iOS.
+Jalankan scan langsung pada file IPA tanpa `--source`.
 
 ```bash
 "$PY" "${CLAUDE_PLUGIN_ROOT}/scripts/cli.py" "<path.ipa>" -o "$OUT" --format json
@@ -146,12 +152,20 @@ iOS = jalur tersendiri (bukan gabungan dengan `--source`). Perintahnya sama, tar
 
 Untuk IPA, exit `2` berarti input tidak valid atau scan gagal (misalnya memori atau disk habis).
 Dengan `--fail-under N`, exit `1` jika skor di bawah N, termasuk saat cakupan terbatas.
-Jika skor memenuhi ambang tetapi cakupan kode Flutter iOS terbatas, exit `3`.
+Jika skor memenuhi ambang tetapi cakupan kode iOS terbatas, exit `3`.
 Laporan tetap tersedia untuk exit `1` dan `3`. Tanpa ambang, scan yang selesai menghasilkan
 exit `0` meskipun cakupan terbatas. Periksa `scan_meta.code_limited` dan alasan di laporan.
 
 Hasilnya laporan **format yang sama** (findings, severity, skor, HTML) dengan scan APK, jadi
 baca dan laporkan dengan cara yang sama (Langkah 3). Yang perlu kamu sampaikan jujur:
+- Gunakan label **iOS (IPA)** dan skor dari `summary`. Jangan menebak bahasa atau
+  framework. Jika `scan_meta.dart.applicable=false`, lewati pembahasan Dart.
+  Jelaskan pemeriksaan khusus framework hanya jika relevan dengan paket.
+- Bila `scan_meta.code_limited=true`, sebutkan alasannya dari `macho` atau `dart`
+  bersama skor. Temuan kosong tidak membuktikan kode yang dilewati aman.
+  Bedakan enkripsi framework pihak ketiga dari enkripsi kode utama.
+- Jelaskan bahwa pemeriksaan mencakup paket iOS secara statis. Source Swift/Objective-C,
+  perilaku runtime, dan logika khusus framework lain belum dinilai.
 - Temuan dengan dasar CVSS memakai v4.0. Catatan informasional seperti simbol native dan
   referensi HTTP tanpa bukti izin ATS tidak diberi skor CVSS. Jika ada kotak **Wajib dicek**,
   jelaskan bahwa status aturan akses Firebase perlu diperiksa di konsol.

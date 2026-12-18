@@ -1,9 +1,9 @@
 # venturo-mobilescan
 
-Scan keamanan aplikasi Flutter dan Android native yang **deterministik, tanpa AI** — APK Android
-(Flutter maupun Kotlin/Java) dan IPA iOS Flutter, **statik saja**. Mesin menghasilkan temuan (OWASP MASVS/MSTG) plus skor 0-100 dalam satu
-format laporan. Claude lewat skill `mobilescan` membaca JSON-nya dan mengarahkan ke
-perbaikan di source code.
+Scan keamanan statis **Android (APK) dan iOS (IPA)** secara deterministik tanpa AI.
+Laporan memuat temuan OWASP MASVS/MSTG dan skor 0–100 untuk aplikasi native maupun
+Flutter. Bila DEX APK native tidak terbaca, skor tidak tersedia. Skill `mobilescan`
+membaca JSON untuk membantu pengguna menentukan perbaikan di source code.
 
 Plugin ini **opsional**: tidak dipasang oleh `arsenal-setup.sh`. Pasang kalau kamu
 mengurus app mobile atau keamanan.
@@ -35,7 +35,7 @@ Cek kondisi mesinmu, mirip `flutter doctor`:
 ```
 [✓] scan APK statik  (wajib)
 [✓] secret di APK + scan kebocoran source/riwayat git  (opsional)
-[✓] scan IPA iOS statik (Info.plist, entitlements, Mach-O, string Dart)  (opsional)
+[✓] scan statis iOS (IPA) — Info.plist, entitlements, Mach-O dan aset  (opsional)
 3 dari 3 kemampuan aktif.
 ```
 
@@ -58,15 +58,24 @@ penilaiannya. Keyakinan (`confirmed` / `suspected` / `needs-dynamic`) dicatat te
 bagian dari skor CVSS. Aturan akses Firebase/Supabase tetap medium karena tak terlihat dari APK,
 dengan peringatan: bila ternyata terbuka, nilainya CVSS 9,1 (critical).
 
-**iOS (IPA):** `mobilescan app.ipa` memindai IPA secara statis — Info.plist (App Transport
-Security, file sharing, URL scheme), entitlements (`get-task-allow`), hardening Mach-O
-(PIE, stack canary) lewat parser bawaan (LIEF opsional), pola secret, dan string Dart dari
-`App.framework`. Temuannya masuk ke **skema laporan yang sama** dengan scan APK (severity +
-skor + HTML yang sama). Secret di IPA dinilai dengan **CVSS v4.0 yang sama dengan Android**.
-Laporan iOS mencantumkan CVSS v4.0 untuk aturan yang dapat dinilai, termasuk ATS,
-file sharing dan `get-task-allow`. Sinyal simbol atau string tanpa bukti dampak tampil
-sebagai informasi. Host backend diambil dari `App.framework/App` dan disaring dengan
-aturan host Dart yang sama. Pemindaian IPA asli telah diuji di macOS dengan dua parser.
+**iOS (IPA)** — Gunakan `mobilescan app.ipa` untuk aplikasi iOS lintas framework. Pemeriksaan umum mencakup Info.plist (ATS, file sharing,
+URL scheme), entitlements yang terbaca, Mach-O (parser bawaan atau LIEF), dan aset.
+Laporan JSON dan HTML memakai rumus skor serta tingkat keparahan yang sama dengan APK.
+Skor hanya mencakup pemeriksaan yang dijalankan. Analisis ini tidak menilai source
+Swift/Objective-C, logika khusus setiap framework, perilaku runtime, atau sisi server.
+
+- `summary.in_scope=true` untuk IPA yang berhasil dipindai. `target.flutter` menandai
+  keberadaan engine Flutter atau biner `App.framework/App` dengan folder `flutter_assets`.
+  Tanpa penanda tersebut, bahasa dan framework aplikasi belum diketahui.
+- Pada Flutter, string Dart dan host backend dibaca dari `App.framework/App`.
+  Pada IPA lain, `scan_meta.dart.applicable=false` berarti pemeriksaan Dart tidak berlaku.
+- Untuk berkas `.env` di IPA, `rule_id` tetap `FLUTTER-ENV-FILE` pada Flutter dan
+  menjadi `IOS-ENV-FILE` pada paket lain. Gunakan `id` untuk mencocokkan riwayat.
+  Kedua nama aturan memakai penilaian yang sama.
+- `scan_meta.code_limited=true` bila Mach-O utama terenkripsi atau gagal dibaca,
+  atau bila Dart yang diperlukan pada Flutter tidak terbaca. Enkripsi framework
+  pihak ketiga dilaporkan terpisah. Skor tinggi pada cakupan terbatas tidak
+  memastikan keamanan kode yang dilewati.
 
 Library dengan celah dikenal dicek dari `pubspec.lock` terhadap database OSV (ekosistem Pub)
 yang disimpan lokal. Database diunduh sekali (sekitar 25 KB) hanya dengan
@@ -111,8 +120,7 @@ Kotlin/Java dari `classes.dex` tanpa decompile: string yang dipakai kode dan met
 kelas yang bukan library dikenal. Dari situ dicek secret ber-prefiks khas, key Supabase/JWT/Google, URL http,
 transformasi Cipher lemah (DES, RC4, AES/ECB) dan RSA PKCS#1, WebView dengan JavaScript, obfuscation R8, serta
 postur baik (AES-GCM, Android Keystore, pin `sha256/` OkHttp). Belum dicek di app native: MD5/SHA-1, `"AES"` tanpa
-mode, Sentry setUser, pelacakan lokasi, dan log. Scan source (`--source`) masih khusus repo Flutter. IPA yang bukan
-Flutter tetap di luar cakupan (tanpa skor).
+mode, Sentry setUser, pelacakan lokasi, dan log. Scan source (`--source`) masih khusus repo Flutter.
 
 Batas scan secret: gitleaks tidak membaca file biner (`classes.dex`, `resources.arsc`, framework native),
 arsip di dalam app, gambar/svg/pdf/`node_modules`, file teks UTF-16, git stash, submodule, pesan commit,
@@ -140,7 +148,7 @@ Langsung dari terminal, tanpa Claude:
 
 Untuk IPA, exit `2` berarti input tidak valid atau scan gagal (misalnya memori atau disk habis).
 Dengan `--fail-under N`, exit `1` jika skor di bawah N, termasuk saat cakupan terbatas.
-Jika skor memenuhi ambang tetapi cakupan kode Flutter iOS terbatas, exit `3`.
+Jika skor memenuhi ambang tetapi cakupan kode iOS terbatas, exit `3`.
 Laporan tetap tersedia untuk exit `1` dan `3`. Tanpa ambang, scan yang selesai menghasilkan
 exit `0` meskipun cakupan terbatas. Periksa `scan_meta.code_limited` dan alasan di laporan.
 
@@ -165,7 +173,9 @@ Secret dan file kredensial di luar folder itu tetap dilaporkan, tapi di bagian t
   riwayat scan lokal, perbandingan, status; hanya stdlib), `source_scan.py` (scan repo),
   `ios_bridge.py` (jembatan: petakan temuan iOS ke skema `Findings` + skor di sini),
   `ios/` (mesin statik iOS: `ios_scanner.py` baca IPA, `macho_analyzer.py` parser Mach-O
-  LIEF/bawaan, `common.py` tipe & pola, `_tools.py` helper, `patterns.json` aturan). Cek mandiri:
+  LIEF/bawaan, `binary_text.py` pengolahan string bersama, `flutter.py` khusus Flutter,
+  `common.py` tipe & pola, `_tools.py` helper, `patterns.json` aturan).
+  `firebase_guidance.py` menyimpan panduan verifikasi Firebase untuk kedua platform. Cek mandiri:
   `"$MOBILESCAN_PY" scripts/cli.py --selfcheck`.
 
 Kode di sini milik plugin sendiri. Scan APK/source berasal dari riset flutterscan (commit

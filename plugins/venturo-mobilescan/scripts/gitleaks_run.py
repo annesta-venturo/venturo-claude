@@ -41,6 +41,7 @@ NOT_SCANNED = ("file biner (classes.dex, resources.arsc, library .so selain kode
                "arsip di dalam app (zip, jar, aar)",
                "file yang dilewati gitleaks bawaan (gambar, svg, pdf, font, node_modules)",
                "file teks UTF-16 (mis. disimpan Notepad Windows)")
+NOT_SCANNED_IPA = ("file biner (Mach-O dan framework iOS)", "arsip di dalam aplikasi (mis. zip)", *NOT_SCANNED[2:])
 NOT_SCANNED_REPO = NOT_SCANNED[2:] + (
     "git stash, submodule, dan repo git lain di dalam folder ini",
     "pesan commit, dan secret yang hanya ada di merge commit",

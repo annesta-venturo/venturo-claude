@@ -12,11 +12,13 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 from cvss_map import rate
-from mobilescan import _sensitivity
-from rules_dart import MUST_CHECK_FIREBASE_DB, MUST_CHECK_FIREBASE_STORAGE
-from findings import SEV_PENALTY, Findings, compute_score  # noqa: E402
+from firebase_guidance import MUST_CHECK_FIREBASE_DB, MUST_CHECK_FIREBASE_STORAGE
+from findings import HIGH_FLOOR, SEV_PENALTY, Findings, compute_score  # noqa: E402
 from ios._tools import StepProgress  # noqa: E402
-from ios.common import ATS_SCOPED_KEYS, Finding, ScanSummary, ats_global_loads_ignored, load_patterns, redact_secret  # noqa: E402
+from ios.common import (  # noqa: E402
+    ATS_SCOPED_KEYS, FLUTTER_ENV_RULE, IOS_ENV_RULE, IOS_PLATFORM_LABEL, Finding, ScanSummary, ats_global_loads_ignored,
+    load_patterns, redact_secret,
+)
 from ios.ios_scanner import scan_ipa  # noqa: E402
 from ios.report_coverage import report_coverage  # noqa: E402
 
@@ -26,7 +28,7 @@ from ios.report_coverage import report_coverage  # noqa: E402
 CONFIRMED_IOS_RULES = frozenset({
     "IOS-GET-TASK-ALLOW", "IOS-MINOS-OLD", "IOS-ATS-ARBITRARY-LOADS",
     "IOS-ATS-WEB-ARBITRARY-LOADS", "IOS-ATS-EXCEPTIONS", "IOS-FILE-SHARING-ENABLED",
-    "IOS-URL-SCHEMES", "FLUTTER-ENV-FILE", "IOS-NO-PIE",
+    "IOS-URL-SCHEMES", IOS_ENV_RULE, FLUTTER_ENV_RULE, "IOS-NO-PIE",
 })
 
 
@@ -85,7 +87,8 @@ IOS_CVSS = {
     "IOS-ATS-ARBITRARY-LOADS": "CLEARTEXT",
     "IOS-ATS-WEB-ARBITRARY-LOADS": "CLEARTEXT",
     "IOS-NATIVE-SSL-BYPASS": "IOS_TLS_BYPASS",
-    "FLUTTER-ENV-FILE": "IOS_PACKAGED_ENV",
+    IOS_ENV_RULE: "IOS_PACKAGED_ENV",
+    FLUTTER_ENV_RULE: "IOS_PACKAGED_ENV",
 }
 IOS_WHY = {
     "IOS_DEBUGGABLE": ("Severity medium: debugger dapat membaca dan mengubah memori aplikasi. "
@@ -254,8 +257,7 @@ def _to_findings(summary: ScanSummary) -> Findings:
     return F
 
 
-def _controls(meta: dict) -> list[dict]:
-    ats = meta.get("ats")
+def _ats_control(ats: dict | None) -> dict:
     ats_note = "Berlaku pada API yang menerapkan ATS."
     relaxed = False
     if isinstance(ats, dict):
@@ -265,12 +267,16 @@ def _controls(meta: dict) -> list[dict]:
                    or bool(active_keys) or _has_insecure_ats_domains(ats))
         if active_keys:
             ats_note += " Pengecualian aktif: " + ", ".join(active_keys) + "."
+    return {"id": "ats", "label": "App Transport Security",
+            "state": "unknown" if ats is None else "absent" if relaxed else "present",
+            "note": ats_note}
+
+
+def _controls(meta: dict, code_facts: dict) -> list[dict]:
     return [
-        {"id": "ats", "label": "App Transport Security",
-         "state": "unknown" if ats is None else "absent" if relaxed else "present",
-         "note": ats_note},
+        _ats_control(meta.get("ats")),
         {"id": "keychain", "label": "Keychain", "state": "unknown",
-         "note": "Ada sinyal pustaka secure storage." if meta.get("dart_facts", {}).get("secure_storage")
+         "note": "Ada sinyal pustaka secure storage." if code_facts.get("secure_storage")
          else "Periksa penyimpanan kredensial di source."},
         {"id": "jailbreak", "label": "Deteksi jailbreak", "state": "unknown",
          "note": "Efektivitas tidak dinilai dari IPA."},
@@ -284,18 +290,27 @@ def _controls(meta: dict) -> list[dict]:
 NON_BACKEND_DOMAINS = ("llvm.org", "tensorflow.org", "apple.com", "goo.gl")   # muncul di string bawaan toolchain
 
 
-def _backend_hosts(dart: dict) -> list:
-    return [h for h in dart.get("hosts", []) if not any(h == d or h.endswith("." + d) for d in NON_BACKEND_DOMAINS)]
+def _backend_hosts(code_facts: dict) -> list:
+    return [h for h in code_facts.get("hosts", [])
+            if not any(h == d or h.endswith("." + d) for d in NON_BACKEND_DOMAINS)]
 
 
-def _target(summary: ScanSummary, in_scope: bool, min_os) -> dict:
+def _code_context(code_facts: dict) -> dict:
+    if not code_facts:
+        return {"level": "unknown", "signals": []}
+    from mobilescan import _sensitivity
+    return _sensitivity({}, code_facts)
+
+
+def _target(summary: ScanSummary) -> dict:
+    min_os = summary.metadata.get("MinimumOSVersion")
     return {
         "app_name": summary.app_name or summary.package_name or "IPA",
         "package": summary.package_name or None,
         "version_name": summary.version or None,
-        "flutter": in_scope,
+        "flutter": summary.is_flutter,
         "platform": "ios",
-        "platform_label": "Flutter (iOS IPA)" if in_scope else "iOS (bukan Flutter)",
+        "platform_label": IOS_PLATFORM_LABEL,
         "sdk_label": f"MinimumOSVersion {min_os}" if min_os else "iOS",
     }
 
@@ -303,18 +318,13 @@ def _target(summary: ScanSummary, in_scope: bool, min_os) -> dict:
 def _report(summary: ScanSummary, *, use_gitleaks: bool = True) -> dict:
     """Laporan berbentuk sama dengan build() APK supaya render.render() memakainya apa adanya."""
     F = _to_findings(summary)
-    in_scope = bool(summary.is_flutter)   # IPA bukan Flutter → di luar cakupan (tak diberi skor)
+    in_scope = summary.platform == "ios"  # Flutter hanya menentukan pemeriksaan khusus Dart.
     score = compute_score(F.items, in_scope)
     counts = {s: sum(1 for x in F.items if x["severity"] == s and not x.get("positive"))
               for s in SEV_PENALTY}
-    meta = summary.metadata or {}
-    min_os = meta.get("MinimumOSVersion")
-    dart = meta.get("dart_facts", {})
-    hosts = _backend_hosts(dart)
-    context = _sensitivity({}, dart) if dart else {"level": "unknown", "signals": []}
     return {
         "tool": "mobilescan", "schema": "0.1-ios",
-        "target": _target(summary, in_scope, min_os),
+        "target": _target(summary),
         "scan": {
             "static_tools": summary.tools_used,
             "timestamp": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
@@ -322,9 +332,9 @@ def _report(summary: ScanSummary, *, use_gitleaks: bool = True) -> dict:
         "summary": {"score": score, "in_scope": in_scope, "counts": counts,
                     "good": 0, "rasp": False, "rasp_signals": []},
         # host backend saja; jalur sengaja tak ditulis (searah laporan APK: jangan jadi peta serangan)
-        "endpoints": {"hosts": hosts, "path_count": 0},
-        "context": context,
-        "controls": _controls(meta),
+        "endpoints": {"hosts": _backend_hosts(summary.code_facts), "path_count": 0},
+        "context": _code_context(summary.code_facts),
+        "controls": _controls(summary.metadata, summary.code_facts),
         "findings": F.items,
         "must_check": [{"id": f["id"], "title": f["title"], "steps": f["must_check"],
                         "cvss_if_open": f["cvss"]["score"]} for f in F.items if f.get("must_check")],
@@ -338,7 +348,7 @@ def _gitleaks_status(summary: ScanSummary, *, use_gitleaks: bool) -> dict:
         return {"requested": False, "ran": False, "reason": "dinonaktifkan (--no-gitleaks)"}
     if "gitleaks" in summary.tools_used:
         import gitleaks_run
-        return {"requested": True, "ran": True, "reason": None, "not_scanned": list(gitleaks_run.NOT_SCANNED)}
+        return {"requested": True, "ran": True, "reason": None, "not_scanned": list(gitleaks_run.NOT_SCANNED_IPA)}
     if "gitleaks" in summary.tools_missing:
         return {"requested": True, "ran": False,
                 "reason": summary.metadata.get("gitleaks_reason") or "gitleaks tak ditemukan atau gagal"}
@@ -412,14 +422,11 @@ def _selfcheck_ios_posture() -> None:
     assert "NET-CLEARTEXT-URL" not in by_rule
 
 
-def _selfcheck() -> None:
-    """Tanpa IPA: ScanSummary sintetik → pemetaan → skor → render. Membuktikan jembatan jalan."""
-    import render as rnd
-
+def _ios_fixture() -> ScanSummary:
     s = ScanSummary(platform="ios", target_path="x.ipa", package_name="com.x.app",
                     app_name="Contoh App", version="1.2.0 (5)", is_flutter=True,
                     tools_used=["plistlib (built-in)", "macho-python (built-in)"],
-                    metadata={"MinimumOSVersion": "12.0", "dart_facts": {"hosts": ["api.contoh.id"]}},
+                    metadata={"MinimumOSVersion": "12.0"}, code_facts={"hosts": ["api.contoh.id"]},
                     discovered_urls=["https://api.contoh.id/v1/login"])
     s.findings = [
         Finding("IOS-ATS-ARBITRARY-LOADS", "ATS dinonaktifkan", "HIGH", "MASVS-NETWORK",
@@ -437,10 +444,10 @@ def _selfcheck() -> None:
         Finding("FLUTTER-ENV-FILE", "File konfigurasi terbundel", "MEDIUM", "MASVS-STORAGE",
                 "flutter_assets/.env", "File ikut terdistribusi."),
     ]
-    import json as _json
-    rep = _report(s)
+    return s
 
-    # pemetaan severity + keyakinan
+
+def _check_ios_ratings(rep: dict) -> None:
     sev = {x["rule_id"]: x["severity"] for x in rep["findings"]}
     assert sev == {"IOS-ATS-ARBITRARY-LOADS": "high", "IOS-NATIVE-SSL-BYPASS": "high",
                    "IOS-MINOS-OLD": "low", "IOS-URL-SCHEMES": "info", "FLUTTER-ENV-FILE": "medium"}, sev
@@ -452,7 +459,10 @@ def _selfcheck() -> None:
     assert rep["findings"][1]["cvss"]["score"] == rate("CLEARTEXT")["score"]
     assert rep["findings"][-1]["cvss"]["band"] == "medium" and conf["FLUTTER-ENV-FILE"] == "confirmed"
 
-    # secret iOS: severity dari CVSS yang sama dgn Android, bukan angka tetap mesin iOS
+
+def _check_ios_secrets() -> None:
+    import json
+
     def _sec(rid):
         sx = ScanSummary(platform="ios", target_path="s.ipa", is_flutter=True)
         sx.findings = [Finding(rid, "t", "HIGH", "MASVS-STORAGE", "App", "d", evidence="redacted")]
@@ -469,22 +479,26 @@ def _selfcheck() -> None:
     aws, gkey = "AKIA" + "Z7Q3LPKW4RHN2XVD", "AIza" + "S" * 35
     sl = ScanSummary(platform="ios", target_path="l.ipa", is_flutter=True)
     scan_text_with_rules(f"{aws} {gkey}", "App", load_patterns(), sl.findings, set(), is_binary_strings=True)
-    dumped = _json.dumps(_report(sl))
+    dumped = json.dumps(_report(sl))
     assert len(sl.findings) == 2 and aws not in dumped and gkey not in dumped, "NILAI SECRET iOS BOCOR"
 
-    # skor: ada HIGH confirmed → floor <= 70; in_scope; counts konsisten
+
+def _check_ios_report(rep: dict) -> None:
+    import json
+    import render as rnd
+
     assert rep["summary"]["in_scope"] is True
-    assert rep["summary"]["score"] is not None and rep["summary"]["score"] <= 70, rep["summary"]
+    assert rep["summary"]["score"] is not None and rep["summary"]["score"] <= HIGH_FLOOR, rep["summary"]
     assert rep["summary"]["counts"] == {"critical": 0, "high": 2, "medium": 1, "low": 1, "info": 1}
 
     # render: satu format, meta jujur iOS, tanpa jejak Android
     page = rnd.render(rep)
     assert "<!doctype html>" in page and "Contoh App" in page
-    assert "MinimumOSVersion 12.0" in page and "Flutter (iOS IPA)" in page, "meta iOS harus tampil"
+    assert "MinimumOSVersion 12.0" in page and "iOS (IPA)" in page, "meta iOS harus tampil"
     assert "SDK</span>" not in page or "min ?" not in page, "jangan tampilkan SDK min/target ala Android"
     assert "Kode Dart tidak terbaca" not in page and "Pindai APK build rilis" not in page, "catatan Android jangan muncul"
     assert "NSAllowsArbitraryLoads" in page and "Universal Links" in page
-    assert "/v1/login" not in _json.dumps(rep["endpoints"]), "jalur API jangan bocor (host saja)"
+    assert "/v1/login" not in json.dumps(rep["endpoints"]), "jalur API jangan bocor (host saja)"
     assert rep["endpoints"]["hosts"] == ["api.contoh.id"], rep["endpoints"]
     # host dari URL ber-userinfo (DSN Sentry): potongan key tak boleh jadi host
     sd = ScanSummary(platform="ios", target_path="d.ipa", is_flutter=True,
@@ -497,10 +511,19 @@ def _selfcheck() -> None:
     assert _report(ScanSummary(platform="ios", target_path="o.ipa", tools_used=["gitleaks"]))[
         "scan_meta"]["gitleaks"]["ran"] is True
 
-    # IPA bukan Flutter → di luar cakupan (tak diberi skor)
-    s2 = ScanSummary(platform="ios", target_path="n.ipa", is_flutter=False)
-    rep2 = _report(s2)
-    assert rep2["summary"]["score"] is None and rep2["summary"]["in_scope"] is False, "non-Flutter IPA = tanpa skor"
+
+def _selfcheck() -> None:
+    s = _ios_fixture()
+    rep = _report(s)
+    _check_ios_ratings(rep)
+    _check_ios_secrets()
+    _check_ios_report(rep)
+
+    # Bukti iOS yang sama harus menghasilkan skor yang sama pada kedua jenis IPA.
+    native = ScanSummary(platform="ios", target_path="n.ipa", findings=s.findings[:1])
+    rep2 = _report(native)
+    assert rep2["target"]["flutter"] is False and rep2["summary"]["in_scope"] is True
+    assert rep2["summary"]["score"] == compute_score(rep["findings"][:1], True)
     _selfcheck_ios_posture()
     print("ios_bridge selfcheck OK")
 
