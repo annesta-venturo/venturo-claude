@@ -392,9 +392,10 @@ def _scope_uncertain(paths: tuple[str, str], prefix: str, tops: set[str], now: s
     return top not in tops or (path not in now and top in APP_LAYOUT)
 
 
-def _add_gitleaks_notes(report: dict, root: Path) -> None:
+def _add_gitleaks_notes(report: dict, root: Path, native: bool = False) -> None:
     """Catatan di bagian gitleaks: yang tak dipindai, aturan atribut buta-diff, celah scan, file ignore repo."""
-    report["gitleaks"]["not_scanned"] = list(gitleaks_run.NOT_SCANNED_REPO)
+    report["gitleaks"]["not_scanned"] = list(gitleaks_run.NOT_SCANNED_REPO_NATIVE if native
+                                             else gitleaks_run.NOT_SCANNED_REPO)
     if blind := history_blind(root):
         report["gitleaks"]["history_blind"] = blind
     report["gitleaks"].update(scan_gaps(root))
@@ -454,7 +455,7 @@ def scan(repo: Path, gitleaks: Path | None, use_gitleaks: bool = True, project=N
     except gitleaks_run.Unavailable as e:   # versi lama / garam gagal: tidak dicek, BUKAN 0 secret
         report["gitleaks"] = {"ran": False, "reason": str(e)}
         return _split_outside_app(report, prefix)
-    _add_gitleaks_notes(report, root)
+    _add_gitleaks_notes(report, root, native=project is not None)
     report["history"] = _tag(_place_history(history, root, prefix, tracked), layout, prefix)
     report["working_tree"] = _tag(tree, layout, prefix)
     return _split_outside_app(report, prefix)

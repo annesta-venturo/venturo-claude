@@ -246,6 +246,8 @@ def _selfcheck_scan(gitleaks: Path | None) -> None:
         assert ships == {"mobile/src/main/java/x/K.kt": True, "mobile/src/test/java/x/T.kt": False,
                          "README.md": False}, ships
         assert fake not in str(rep), "nilai secret tak boleh keluar"
+        assert not any("src/<flavor>" in x for x in rep["gitleaks"]["not_scanned"]), \
+            "repo native: varian di-gitignore tetap dipindai, jangan disebut tak terbaca"
     print("gradle_project scan OK")
 
 
