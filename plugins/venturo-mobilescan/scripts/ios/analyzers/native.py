@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from itertools import chain
 from urllib.parse import urlsplit
 
@@ -13,6 +14,9 @@ from ..macho_analyzer import MachOInfo
 _TOOL_DOMAINS = ("llvm.org", "tensorflow.org", "apple.com", "goo.gl")
 _SDK_DOMAINS = ("swift.org", "github.com", "example.com", "example.org", "example.net", "w3.org",
                 "ietf.org", "apache.org", "google.com", "googleapis.com", "gstatic.com", "sentry.io",
+                "facebook.com", "facebook.net", "mixpanel.com", "app-measurement.com",
+                "google-analytics.com", "googletagmanager.com", "crashlytics.com",
+                "pub.dev", "pub.dartlang.org", "android.com", "jsdelivr.net", "unpkg.com",
                 "flutter.dev", "dart.dev", "reactnative.dev", "cocoapods.org", "localhost")
 _KEYCHAIN = {"SecItemAdd", "SecItemUpdate", "SecItemCopyMatching", "SecItemDelete"}
 _PAYMENT = "OBJC_CLASS_$_PKPaymentRequest"
@@ -32,10 +36,8 @@ def _candidate(host: str) -> bool:
             and not _is_placeholder_host(host))
 
 
-def _network(strings: list[str]) -> tuple[list[str], bool]:
-    """Retain only host names and a boolean, never URL paths, credentials or parameters."""
-    hosts = set()
-    auth = False
+def backend_urls(strings: list[str]) -> Iterator[tuple[str, str]]:
+    """Filter by host before using the URL path as evidence of authentication."""
     for url in extract_urls(strings):
         try:
             parsed = urlsplit(url)
@@ -45,10 +47,17 @@ def _network(strings: list[str]) -> tuple[list[str], bool]:
             host = (parsed.hostname or "").rstrip(".")
         except ValueError:
             continue
-        if not _candidate(host):
-            continue
+        if _candidate(host):
+            yield host, parsed.path
+
+
+def _network(strings: list[str]) -> tuple[list[str], bool]:
+    """Retain only host names and a boolean, never URL paths, credentials or parameters."""
+    hosts = set()
+    auth = False
+    for host, path in backend_urls(strings):
         hosts.add(host)
-        if _AUTH.search(parsed.path):
+        if _AUTH.search(path):
             auth = True
     return sorted(hosts)[:MAX_HOSTS], auth
 

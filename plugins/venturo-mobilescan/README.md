@@ -74,9 +74,16 @@ Swift/Objective-C, logika khusus setiap framework, perilaku runtime, atau sisi s
 - `scan_meta.detection_only` mencantumkan teknologi yang baru dikenali dari artefak
   paket, seperti React Native, Capacitor, dan Cordova. Logika JavaScript, bytecode
   Hermes, dan alur WebView belum dianalisis secara khusus.
+- `scan_meta.plist_warnings` adalah daftar pesan yang muncul hanya jika ada entri
+  `CFBundleURLTypes` atau `CFBundleURLSchemes` dengan format yang salah. Pemindaian
+  tetap berjalan untuk entri valid. Bagian **Cakupan dan batasan** di HTML menampilkan
+  nama field yang bermasalah tanpa nilainya. Peringatan ini tidak mengurangi skor.
+  Info.plist yang hilang atau tidak dapat dibaca tetap menghasilkan exit `2`.
 - Bila Mach-O utama terbaca dan tidak terenkripsi, laporan menggabungkan kandidat
   host dari biner utama dan Dart bila tersedia. Daftar host tidak memuat kredensial,
-  jalur, atau parameter URL. Referensi autentikasi, pembayaran, serta deklarasi akses
+  jalur, atau parameter URL. Host SDK yang dikenal seperti Facebook dan Mixpanel
+  dikecualikan dari daftar backend dan sinyal autentikasi berbasis URL.
+  Referensi autentikasi, pembayaran, serta deklarasi akses
   lokasi, kontak, dan kesehatan menjadi dasar perkiraan sensitivitas. Referensi
   Keychain dicatat sebagai indikasi. Atribut penyimpanan aktual tetap perlu diperiksa.
   Informasi ini tidak menambah atau mengurangi skor.

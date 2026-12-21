@@ -320,6 +320,8 @@ def _footer(has_score):
 
 def _ios_coverage_items(scan_meta):
     items = []
+    for warning in scan_meta.get("plist_warnings", []):
+        items.append(f"<li><b>Info.plist</b> · {esc(warning)}</li>")
     for key, label in (("dart", "String Dart"), ("macho", "Parser Mach-O utama"),
                        ("entitlements", "Entitlements dari signature"), ("gitleaks", "Gitleaks pada aset IPA")):
         check = scan_meta.get(key)

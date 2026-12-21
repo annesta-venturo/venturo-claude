@@ -163,6 +163,9 @@ baca dan laporkan dengan cara yang sama (Langkah 3). Yang perlu kamu sampaikan j
   Satu IPA bisa memuat beberapa teknologi. Sebutkan batas pemeriksaan untuk
   komponen di `scan_meta.detection_only`. Jika `scan_meta.dart.applicable=false`,
   lewati pembahasan Dart.
+- Jika `scan_meta.plist_warnings` tersedia, sampaikan pesan tentang entri
+  `CFBundleURLTypes` atau `CFBundleURLSchemes` yang dilewati. Entri valid tetap
+  diperiksa. Jangan menyimpulkan aplikasi bebas URL scheme dari hasil yang parsial.
 - Perlakukan host sebagai kandidat, sensitivitas sebagai perkiraan, dan referensi
   Keychain sebagai indikasi. Akses data dan perlindungan aktual perlu diverifikasi.
 - Bila `scan_meta.code_limited=true`, sebutkan alasannya dari `macho` atau `dart`

@@ -39,5 +39,6 @@ def report_coverage(summary: ScanSummary, *, gitleaks: dict) -> dict:
         "entitlements": {"ran": entitlements_read, "source": meta.get("entitlements_source"),
                          "reason": None if entitlements_read else "Entitlements dari signature tidak terbaca."},
         "gitleaks": gitleaks,
+        **({"plist_warnings": meta["plist_warnings"]} if meta.get("plist_warnings") else {}),
         **({"encrypted_binaries": encrypted} if encrypted else {}),
     }

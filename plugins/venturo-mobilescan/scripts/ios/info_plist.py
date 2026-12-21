@@ -169,22 +169,36 @@ def _check_file_sharing(info: dict, summary: ScanSummary) -> None:
         )
 
 
-def _url_schemes(info: dict) -> list[str]:
+def _url_schemes(info: dict) -> tuple[list[str], list[str]]:
+    """Keep valid schemes and report malformed field names without their values."""
     types = info.get("CFBundleURLTypes", [])
-    if not isinstance(types, list) or not all(isinstance(item, dict) for item in types):
-        raise ValueError("CFBundleURLTypes harus berupa daftar dictionary di Info.plist.")
+    if not isinstance(types, list):
+        return [], ["CFBundleURLTypes"]
     schemes = set()
+    invalid = set()
     for item in types:
+        if not isinstance(item, dict):
+            invalid.add("CFBundleURLTypes")
+            continue
         values = item.get("CFBundleURLSchemes", [])
-        if not isinstance(values, list) or not all(isinstance(s, str) for s in values):
-            raise ValueError("CFBundleURLSchemes harus berupa daftar string di Info.plist.")
-        schemes.update(safe_scheme(s) for s in values)
-    return sorted(schemes)
+        if not isinstance(values, list):
+            invalid.add("CFBundleURLSchemes")
+            continue
+        for value in values:
+            if isinstance(value, str):
+                schemes.add(safe_scheme(value))
+            else:
+                invalid.add("CFBundleURLSchemes")
+    return sorted(schemes), sorted(invalid)
 
 
 def _check_url_schemes(info: dict, summary: ScanSummary) -> None:
-    schemes = _url_schemes(info)
+    schemes, invalid = _url_schemes(info)
     summary.metadata["url_schemes"] = schemes
+    if invalid:
+        summary.metadata["plist_warnings"] = [
+            f"Entri {key} dengan format tidak valid dilewati." for key in invalid
+        ]
     if schemes:
         preview = schemes[:_MAX_EVIDENCE_ITEMS]
         scheme_lines = "\n".join(f"      <string>{s}</string>" for s in preview)

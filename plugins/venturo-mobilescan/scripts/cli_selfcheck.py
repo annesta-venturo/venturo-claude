@@ -412,14 +412,38 @@ def _check_ios_archive_errors(ipa: Path) -> None:
         assert code == 2 and not out and "Pastikan file .ipa utuh" in err, err
 
 
+def _check_ios_url_schemes(ipa: Path) -> None:
+    types, schemes = "CFBundleURLTypes", "CFBundleURLSchemes"
+    main = _ios_binaries()["clear_main"]
+    for value, invalid, expected in (
+        (1, [types], []),
+        ([{schemes: "InvalidFixtureValue"}], [schemes], []),
+        ([1, {schemes: ["demo", 2, "demo"]}, {schemes: ["other"]}], [types, schemes], ["demo", "other"]),
+        ([{schemes: ["demo"]}], [], ["demo"]),
+    ):
+        info = {**IOS_INFO, types: value, "NSAppTransportSecurity": IOS_ATS}
+        _write_ios_fixture(ipa, plistlib.dumps(info), main_bytes=main, flutter=False)
+        code, out, err = _ios_invoke(ipa, "--no-gitleaks", "--fail-under", "0")
+        assert code == 0, err
+        report = json.loads(out)
+        warnings = report["scan_meta"].get("plist_warnings", [])
+        html = cli.rnd.render(report)
+        assert len(warnings) == len(invalid) and all(w in html for w in warnings)
+        assert all(any(key in w for w in warnings) for key in invalid)
+        assert "InvalidFixtureValue" not in out + html
+        findings = {f["rule_id"]: f for f in report["findings"]}
+        assert "IOS-ATS-ARBITRARY-LOADS" in findings
+        assert ("IOS-URL-SCHEMES" in findings) == bool(expected)
+        if expected:
+            assert findings["IOS-URL-SCHEMES"]["evidence"] == ", ".join(expected)
+
+
 def _check_ios_bad_input(ipa: Path, tmp: str) -> None:
     code, out, err = _ios_invoke(ipa, "--source", tmp)
     assert code == 2 and not out and "--source" in err, (code, err)
     for plist, message in (
         (None, "Info.plist tidak ditemukan"),
         (plistlib.dumps(["fixture"]), "Info.plist harus berisi dictionary"),
-        (plistlib.dumps({**IOS_INFO, "CFBundleURLTypes": 1}), "CFBundleURLTypes"),
-        (plistlib.dumps({**IOS_INFO, "CFBundleURLTypes": [{"CFBundleURLSchemes": "demo"}]}), "CFBundleURLSchemes"),
         (b'<?xml version="1.0"?><plist>', "Info.plist tidak bisa dibaca"),
     ):
         _write_ios_fixture(ipa, plist)
@@ -589,6 +613,37 @@ def _check_ios_app_framework(ipa: Path) -> None:
         assert ("Analisis kode terbatas karena enkripsi FairPlay" in cli.rnd.render(report)) == flutter
 
 
+def _check_ios_sdk_urls(ipa: Path) -> None:
+    main = _ios_binaries()["clear_main"]
+    sdk = b"https://M.Facebook.com/dialog/oauth"
+    analytics = b"https://api.mixpanel.com/login\0https://app-measurement.com/auth"
+    app = b"https://api.fixture.dev"
+    for flutter in (False, True):
+        for urls, hosts, auth in (
+            (sdk + b"\0" + analytics, [], False),
+            (b"https://pub.dev/packages\0https://cdn.jsdelivr.net\0https://developer.android.com", [], False),
+            (app + b"/status," + sdk, ["api.fixture.dev"], False),
+            (sdk + b"," + app + b"/login", ["api.fixture.dev"], True),
+            (b"https://myfacebook.com/dialog/oauth", ["myfacebook.com"], True),
+        ):
+            binary = main + b"\0" + urls
+            _write_ios_fixture(ipa, plistlib.dumps(IOS_INFO), main_bytes=main if flutter else binary,
+                               dart_bytes=binary if flutter else None, flutter=flutter)
+            code, out, err = _ios_invoke(ipa, "--no-gitleaks")
+            assert code == 0, err
+            report = json.loads(out)
+            assert report["endpoints"]["hosts"] == hosts, report["endpoints"]
+            assert (report["context"]["level"] == "high") == auth, report["context"]
+
+    storage = b"\0https://firebasestorage.googleapis.com/v0/b/fixture.appspot.com/o"
+    _write_ios_fixture(ipa, plistlib.dumps(IOS_INFO), main_bytes=main, dart_bytes=main + storage)
+    code, out, err = _ios_invoke(ipa, "--no-gitleaks")
+    assert code == 0, err
+    report = json.loads(out)
+    assert not report["endpoints"]["hosts"] and report["context"]["level"] == "medium"
+    assert any("Firebase" in signal for signal in report["context"]["signals"])
+
+
 def _check_ios_mixed_bundle(ipa: Path) -> None:
     """Kode utama dan Dart dapat hidup bersama. Jangan bocorkan isi URL ke laporan."""
     bins = _ios_binaries()
@@ -638,6 +693,8 @@ def _check_ios_component_evidence(ipa: Path) -> None:
 def check_ios_cli() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         ipa = Path(tmp) / "fixture.ipa"
+        _check_ios_sdk_urls(ipa)
+        _check_ios_url_schemes(ipa)
         _check_ios_mixed_bundle(ipa)
         _check_ios_component_evidence(ipa)
         _check_ios_without_flutter(ipa)
