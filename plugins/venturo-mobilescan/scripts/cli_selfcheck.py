@@ -665,6 +665,22 @@ def _check_ios_dart_relative_paths(ipa: Path) -> None:
     assert all(path not in out + html for path in relative_paths)
 
 
+def _check_ios_dart_template_urls(ipa: Path) -> None:
+    main = _ios_binaries()["clear_main"]
+    sdk = (b"https://api.mixpanel.com/{project}/auth/login"
+           b"\0https://{tenant}.mixpanel.com/oauth/token")
+    for app, auth in ((b"https://api.fixture.dev/status", False),
+                      (b"https://api.fixture.dev/{tenant}/auth/login", True)):
+        # A comma without whitespace can separate templated SDK and app URLs.
+        dart = main + b"\0" + sdk + b"," + app
+        _write_ios_fixture(ipa, plistlib.dumps(IOS_INFO), main_bytes=main, dart_bytes=dart)
+        code, out, err = _ios_invoke(ipa, "--no-gitleaks")
+        assert code == 0, err
+        report = json.loads(out)
+        assert report["endpoints"]["hosts"] == ["api.fixture.dev"]
+        assert (report["context"]["level"] == "high") == auth, report["context"]
+
+
 def _check_ios_mixed_bundle(ipa: Path) -> None:
     """Kode utama dan Dart dapat hidup bersama. Jangan bocorkan isi URL ke laporan."""
     bins = _ios_binaries()
@@ -716,6 +732,7 @@ def check_ios_cli() -> None:
         ipa = Path(tmp) / "fixture.ipa"
         _check_ios_sdk_urls(ipa)
         _check_ios_dart_relative_paths(ipa)
+        _check_ios_dart_template_urls(ipa)
         _check_ios_url_schemes(ipa)
         _check_ios_mixed_bundle(ipa)
         _check_ios_component_evidence(ipa)

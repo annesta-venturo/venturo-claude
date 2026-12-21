@@ -220,7 +220,10 @@ def extract_ascii_strings(data: bytes, min_len: int = 6) -> List[str]:
     return [m.group(0).decode("ascii", errors="ignore") for m in pattern.finditer(data)]
 
 
-HTTP_URL_RE = re.compile(r"https?://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+", re.I | re.ASCII)
+HTTP_URL_RE = re.compile(
+    r"https?://(?:[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]|\{[A-Za-z0-9_.-]+\})+",
+    re.I | re.ASCII,
+)
 
 
 def extract_urls(strings: Iterable[str], ignore_prefixes: Sequence[str] = ()) -> List[str]:
