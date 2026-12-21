@@ -8,7 +8,8 @@ from __future__ import annotations
 # kunci -> (nama, letak kode utama, path penuh penanda, basename .so penanda)
 FRAMEWORKS = {
     "react-native": ("React Native", "file JavaScript (assets/index.android.bundle)",
-                     {"assets/index.android.bundle"}, {"libreactnativejni.so", "libreactnative.so"}),
+                     {"assets/index.android.bundle"},
+                     {"libreactnativejni.so", "libreactnative.so", "libhermes.so", "libhermesvm.so", "libjscexecutor.so"}),
     "cordova": ("Cordova/Ionic/Capacitor", "file HTML/JavaScript di folder assets/www atau assets/public",
                 {"assets/www/cordova.js", "assets/public/cordova.js", "assets/capacitor.config.json"}, set()),
     "xamarin": ("Xamarin/.NET MAUI", "assembly C# (.dll) yang dijalankan runtime Mono",
@@ -40,6 +41,7 @@ def unscored_reason(keys: list[str], flutter: bool) -> str:
 def _selfcheck() -> None:
     assert detect(["assets/index.android.bundle", "classes.dex"]) == ["react-native"]
     assert detect(["lib/arm64-v8a/libreactnative.so"]) == ["react-native"], "RN 0.76+"
+    assert detect(["lib/arm64-v8a/libhermes.so"]) == ["react-native"], "bundle bernama lain (Expo/kustom) + Hermes"
     assert detect(["assets/public/cordova.js"]) == ["cordova"], "Capacitor"
     assert detect(["lib/x86/libmonodroid.so"]) == ["xamarin"]
     assert detect(["lib/arm64-v8a/libil2cpp.so", "lib/arm64-v8a/libunity.so"]) == ["unity"]

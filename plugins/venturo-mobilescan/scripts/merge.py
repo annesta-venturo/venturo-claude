@@ -208,12 +208,18 @@ def _merge_summary(apk_rep: dict, merged: list) -> dict:
             "by_origin": {o: sum(1 for x in merged if x["origin"] == o) for o in ORIGIN_ORDER}}
 
 
-def package_match(app_id: str | None, suffixes: list[str], pkg: str | None) -> bool | None:
-    """Paket APK = applicationId repo, boleh ditambah applicationIdSuffix flavor dan/atau build type."""
+MAX_SUFFIXES = 3   # dua dimensi flavor + build type
+
+
+def package_match(app_id: str | None, suffixes: list[str], pkg: str | None,
+                  alt_ids: list[str] | None = None) -> bool | None:
+    """Paket APK = applicationId repo (atau override per flavor) + applicationIdSuffix flavor dan/atau build type,
+    masing-masing paling banyak sekali."""
     if not app_id or not pkg:
         return None
-    ends = {""} | set(suffixes) | {a + b for a in suffixes for b in suffixes if a != b}
-    return any(pkg == app_id + e for e in ends)
+    from itertools import permutations
+    ends = {"".join(p) for n in range(MAX_SUFFIXES + 1) for p in permutations(suffixes, n)}
+    return any(pkg == base + e for base in (alt_ids or [app_id]) for e in ends)
 
 
 def merge(apk_rep: dict, src_rep: dict) -> dict:
@@ -222,7 +228,8 @@ def merge(apk_rep: dict, src_rep: dict) -> dict:
     app_id, pkg = cfg.get("application_id"), (apk_rep.get("target") or {}).get("package")
     return {
         "tool": "mobilescan", "schema": "0.2-combined",
-        "package_match": package_match(app_id, cfg.get("application_id_suffixes") or [], pkg),
+        "package_match": package_match(app_id, cfg.get("application_id_suffixes") or [], pkg,
+                                       cfg.get("application_ids")),
         "package": pkg, "application_id": app_id,
         "summary": _merge_summary(apk_rep, merged),
         "merged": merged,
@@ -333,6 +340,9 @@ def _selfcheck_package_match() -> None:
     for pkg in ("com.x.prod", "com.xy"):
         assert package_match("com.x", sfx, pkg) is False, pkg
     assert package_match("com.x", [], "com.x.debug") is False and package_match(None, sfx, "com.x") is None
+    three = [".free", ".eu", ".debug"]
+    assert package_match("com.x", three, "com.x.free.eu.debug"), "dua dimensi flavor + build type"
+    assert package_match("com.x", sfx, "com.y.pro.debug", ["com.x", "com.y.pro"]), "applicationId override flavor"
 
 
 def _selfcheck_secret_ids() -> None:

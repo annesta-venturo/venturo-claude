@@ -20,7 +20,7 @@ import shutil
 from pathlib import Path
 
 from facts import nsc_facts, parse_components
-from findings import HIDDEN, Findings, looks_random
+from findings import HIDDEN, Findings, looks_random, safe_version
 from rules import apply_rules
 
 NS = "{http://schemas.android.com/apk/res/android}"
@@ -36,7 +36,9 @@ MERGER_NOTE = ("Komponen dan izin dari plugin Flutter baru digabung saat build (
                "jadi hanya terlihat di scan APK.")
 MERGER_NOTE_NATIVE = ("Komponen dan izin dari library baru digabung saat build (manifest merger), "
                       "jadi hanya terlihat di scan APK.")
-CATALOG_RX = re.compile(r"libs\.versions\.([\w.]+?)(?:\.get\(\))?(?:\.toInt\(\))?")
+CATALOG_RX = re.compile(r"libs\.versions\.([\w.]+?)(?:\.get\(\))?(?:\.toInt(?:eger)?\(\))?")
+ID_PART_RX = r"\.[A-Za-z][\w.]{0,63}"   # bentuk applicationIdSuffix yang boleh tampil (identifier Java)
+SOURCE_SET_RX = re.compile(r"^[A-Za-z]\w{0,63}$")   # nama flavor / build type yang boleh tampil
 
 
 def manifest_path(mod: str) -> str:
@@ -71,6 +73,11 @@ def _flutter_sdk(app: Path) -> tuple[Path | None, str]:
     return None, "Flutter SDK tidak ditemukan"
 
 
+def _ascii_digits(text: str) -> bool:
+    """Angka 0-9 saja: isdigit() juga menerima digit Unicode (mis. "²") yang membuat int() gagal."""
+    return text.isascii() and text.isdigit()
+
+
 def _raw_sdk(text: str, name: str) -> str | None:
     """Nilai mentah `minSdk` / `targetSdk` (juga `...Version`) di gradle, tanpa komentar."""
     m = re.search(rf"^\s*{name}Sdk(?:Version)?\s*=?\s*(.+?)\s*$", text, re.M)
@@ -79,10 +86,10 @@ def _raw_sdk(text: str, name: str) -> str | None:
 
 def _sdk_value(raw: str | None, ctx: dict, flutter_key: str) -> tuple[int | None, str]:
     """(angka, asal angka) dari nilai mentah: literal, version catalog, atau `flutter.*` (repo Flutter saja)."""
-    if raw and raw.isdigit():
+    if raw and _ascii_digits(raw):
         return int(raw), f"{ctx['gradle']}: {raw}"
     cm = CATALOG_RX.fullmatch(raw) if raw else None
-    if cm and ctx["catalog"].get(cm.group(1), "").isdigit():
+    if cm and _ascii_digits(ctx["catalog"].get(cm.group(1), "")):
         val = int(ctx["catalog"][cm.group(1)])
         return val, f"{CATALOG_PATH}: {cm.group(1)} = {val}"
     if raw and ctx["flutter"] and raw.startswith("flutter."):
@@ -107,7 +114,7 @@ def _gradle_sdk(app: Path, mod: str = FLUTTER_MODULE) -> dict:
 
 
 # bentuk nilai config yang boleh tampil apa adanya; selain ini (komentar, teks bebas) tidak ditampilkan
-SHOWN_FORMS = (r"\d+", r"flutter\.\w+", r"libs\.versions\.[\w.]+?(\.get\(\))?(\.toInt\(\))?", r"\$\{\w+\}", r"@xml/(\w+|\$\{\w+\})", r"[\w.]+\s*\?\s*\d+\s*:\s*\d+")
+SHOWN_FORMS = (r"\d+", r"flutter\.\w+", r"libs\.versions\.[\w.]+?(\.get\(\))?(\.toInt(eger)?\(\))?", r"\$\{\w+\}", r"@xml/(\w+|\$\{\w+\})", r"[\w.]+\s*\?\s*\d+\s*:\s*\d+")
 
 
 def _shown(text: str) -> str:
@@ -144,7 +151,8 @@ def _read_nsc(app: Path, ref: str | None, mod: str = FLUTTER_MODULE) -> tuple[di
 def _variant_manifests(app: Path, mod: str) -> list[dict]:
     """Manifest flavor/build type (src/<varian>/AndroidManifest.xml): digabung saat build varian itu, tak dinilai."""
     src = app / mod / "src"
-    found = sorted(p for p in src.glob("*/AndroidManifest.xml") if p.parent.name not in NON_SHIPPED_SETS) \
+    found = sorted(p for p in src.glob("*/AndroidManifest.xml")
+                   if p.parent.name not in NON_SHIPPED_SETS and SOURCE_SET_RX.match(p.parent.name)) \
         if src.is_dir() else []
     return [{"what": p.relative_to(app).as_posix(), "value": "manifest varian", "kind": "variant_manifest",
              "why": f"digabung ke manifest utama saat build varian {p.parent.name}; isinya tidak dinilai di sini, "
@@ -220,6 +228,7 @@ def scan(app: Path, mod: str = FLUTTER_MODULE) -> dict:
             "notes": [MERGER_NOTE if mod == FLUTTER_MODULE else MERGER_NOTE_NATIVE],
             # hanya bila ada, supaya JSON repo Flutter lama tidak berubah
             **({"application_id_suffixes": sfx} if (sfx := _suffixes(app, mod)) else {}),
+            **({"application_ids": ids} if len(ids := _application_ids(app, mod)) > 1 else {}),
             **({} if mod == FLUTTER_MODULE else {"version_name": _version_name(app, mod)})}
 
 
@@ -252,13 +261,19 @@ def _gradle_text(app: Path, mod: str) -> str:
 
 def _suffixes(app: Path, mod: str) -> list[str]:
     """applicationIdSuffix literal (build type / flavor): paket APK = applicationId + suffix."""
-    return sorted(set(re.findall(r'applicationIdSuffix\s*=?\s*["\'](\.[\w.]+)["\']', _gradle_text(app, mod))))
+    return sorted(set(re.findall(rf'applicationIdSuffix\s*=?\s*["\']({ID_PART_RX})["\']', _gradle_text(app, mod))))
 
 
 def _version_name(app: Path, mod: str) -> str | None:
     """versionName literal pertama (defaultConfig). Variabel / dari CI = None."""
     m = re.search(r'versionName\s*=?\s*["\']([\w.\-+]+)["\']', _gradle_text(app, mod))
-    return m.group(1) if m else None
+    return safe_version(m.group(1)) if m else None
+
+
+def _application_ids(app: Path, mod: str) -> list[str]:
+    """Semua applicationId literal (defaultConfig + override per flavor), urut kemunculan."""
+    ids = re.findall(r'applicationId\s*=?\s*["\']([A-Za-z][\w.]{0,127})["\']', _gradle_text(app, mod))
+    return list(dict.fromkeys(ids))
 
 
 def _application_id(app: Path, mod: str = FLUTTER_MODULE) -> str | None:
@@ -371,6 +386,19 @@ def _check_native() -> None:
         assert rep["version_name"] == "2.1.0" and rep["application_id_suffixes"] == [".debug", ".staging"], rep
         (root / "mobile/build.gradle.kts").write_text("android {\n  minSdk = flutter.minSdkVersion\n}\n")
         assert scan(root, "mobile")["sdk"]["min"] is None, "flutter.* di repo native: tak dibaca dari SDK Flutter"
+        _check_native_hostile(root)
+
+
+def _check_native_hostile(root: Path) -> None:
+    """Isi repo tak tepercaya: digit Unicode tak membuat crash, nama varian aneh tak tampil, bentuk Groovy terbaca."""
+    (root / "mobile/build.gradle").write_text("android {\n  minSdkVersion libs.versions.minSdk.get().toInteger()\n"
+                                              "  targetSdkVersion ²\n}\n")
+    (root / "mobile/build.gradle.kts").unlink()
+    (root / "mobile/src/x y").mkdir()
+    (root / "mobile/src/x y/AndroidManifest.xml").write_text("<manifest/>")
+    rep = scan(root, "mobile")
+    assert rep["sdk"]["min"] == NATIVE_FIXTURE_SDK[0] and rep["sdk"]["target"] is None, rep["sdk"]
+    assert not any("x y" in u["what"] for u in rep["uncertain"]), "nama folder varian aneh tidak masuk laporan"
 
 
 if __name__ == "__main__":

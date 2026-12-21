@@ -23,10 +23,10 @@ FLUTTER_WORDS = {"key": "pubspec", "label": "pubspec", "build_hint": "--build-na
 NATIVE_WORDS = {"key": "version_name", "label": "versionName gradle", "build_hint": "CI / properti Gradle"}
 
 
-def _source_version(repo: Path, gradle_version: str | None) -> tuple[str | None, dict]:
-    """(versi di source, kata-kata catatan). Repo tanpa pubspec.yaml = native: pakai `gradle_version`."""
+def _source_version(repo: Path, gradle_version: str | None, native: bool) -> tuple[str | None, dict]:
+    """(versi di source, kata-kata catatan). Native: `gradle_version` (pubspec di root git monorepo diabaikan)."""
     pub = repo / "pubspec.yaml"
-    if not pub.is_file():
+    if native or not pub.is_file():
         return (safe_version(gradle_version) if gradle_version else None), NATIVE_WORDS
     m = re.search(r"^version:\s*([^\s#]+)", pub.read_text(errors="replace"), re.M)
     return (safe_version(m.group(1).strip("'\"").split("+")[0]) if m else None), FLUTTER_WORDS
@@ -41,9 +41,11 @@ def _status(tag: str | None, ahead: int | None, behind: int | None, apk: str | N
     return "tidak_diketahui"
 
 
-def version_check(repo: Path, apk_version: str | None, gradle_version: str | None = None) -> dict:
-    """`repo` = folder app Flutter (berisi pubspec.yaml) atau root repo native (`gradle_version` = versionName)."""
-    source, words = _source_version(repo, gradle_version)
+def version_check(repo: Path, apk_version: str | None, gradle_version: str | None = None,
+                  native: bool = False) -> dict:
+    """`repo` = folder app Flutter (berisi pubspec.yaml) atau root repo native (`native`, `gradle_version` =
+    versionName)."""
+    source, words = _source_version(repo, gradle_version, native)
     try:
         tag, ahead, behind = _tag_distance(repo, apk_version)
     except (OSError, subprocess.CalledProcessError):   # git tak ada / repo tanpa commit: jangan buang hasil scan
@@ -94,3 +96,5 @@ def _check_native() -> None:
         beda = version_check(Path(t), "2.2.0", "2.1.0")
         assert beda["status"] == "versi_beda" and "versionName gradle (2.1.0)" in beda["note"], beda
         assert version_check(Path(t), "2.1.0")["status"] == "tidak_diketahui"
+        (Path(t) / "pubspec.yaml").write_text("version: 9.9.9\n")   # monorepo: pubspec di root git
+        assert version_check(Path(t), "2.1.0", "2.1.0", native=True)["status"] == "sama", "native abaikan pubspec"

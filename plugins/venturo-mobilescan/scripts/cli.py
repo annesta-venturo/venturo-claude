@@ -332,11 +332,17 @@ LIBRARY_REPO_REASON = ("repo library Android (tanpa modul com.android.applicatio
 GRADLE_LIBS_REASON = "celah library Gradle belum dicek (dukungan dependensi Gradle menyusul)"
 
 
+def _git_toplevel(repo: Path) -> Path | None:
+    """Root git repo (batas atas mencari settings.gradle); None = bukan repo git."""
+    r = subprocess.run(["git", "-C", str(repo), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    return Path(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
+
+
 def _gradle_project(repo: Path):
     """Project Gradle untuk --source repo native. None = sudah dilaporkan ke stderr (bukan repo / perlu pilih)."""
     import gradle_project
     try:
-        project = gradle_project.detect(repo)
+        project = gradle_project.detect(repo, _git_toplevel(repo))
     except gradle_project.ChooseModule as e:
         print(str(e), file=sys.stderr)
         return None
@@ -404,9 +410,10 @@ def run_combined(apk_report: dict, apk: Path, repo: Path, a: argparse.Namespace)
     if src is None:
         return 2
     comb = merge.merge(apk_report, src)
-    comb["version"] = version_match.version_check(Path(src["repo"]) if src.get("gradle") else repo,
+    native = bool(src.get("gradle"))
+    comb["version"] = version_match.version_check(Path(src["repo"]) if native else repo,
                                                  (apk_report.get("target") or {}).get("version_name"),
-                                                 (src.get("config") or {}).get("version_name"))
+                                                 (src.get("config") or {}).get("version_name"), native)
     fmt = a.format or SOURCE_DEFAULT_FORMAT
     out_dir = Path(a.out_dir).expanduser() if a.out_dir else apk.parent
     remember("gabungan", comb, comb["merged"], (comb["package"] or comb["application_id"],

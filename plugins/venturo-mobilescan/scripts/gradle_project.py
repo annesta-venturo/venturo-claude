@@ -13,6 +13,7 @@ from pathlib import Path
 
 APP_PLUGIN = "com.android.application"
 LIB_PLUGIN = "com.android.library"
+CONVENTION_APP, CONVENTION_LIB = ".android.application", ".android.library"
 BUILD_FILES = ("build.gradle.kts", "build.gradle")
 SETTINGS_FILES = ("settings.gradle.kts", "settings.gradle")
 CATALOG = "gradle/libs.versions.toml"
@@ -55,7 +56,10 @@ def module_kind(build_text: str, aliases: dict[str, str]) -> str | None:
     text = _COMMENT.sub("", build_text)
     ids = set(re.findall(r"""(?:id\s*\(?\s*|apply\s+plugin\s*:\s*)["']([\w.\-]+)["']""", text))
     ids |= {aliases.get(a, "") for a in re.findall(r"alias\s*\(\s*libs\.plugins\.([\w.]+)", text)}
-    return "app" if APP_PLUGIN in ids else "library" if LIB_PLUGIN in ids else None
+    # convention plugin build-logic (mis. `nowinandroid.android.application`) membungkus plugin AGP yang sama
+    if any(i == APP_PLUGIN or i.endswith(CONVENTION_APP) for i in ids):
+        return "app"
+    return "library" if any(i == LIB_PLUGIN or i.endswith(CONVENTION_LIB) for i in ids) else None
 
 
 def _build_file(d: Path) -> Path | None:
@@ -145,6 +149,9 @@ def _selfcheck() -> None:
     assert module_kind("apply plugin: 'com.android.application'", {}) == "app"
     assert module_kind("plugins { alias(libs.plugins.android.application) }", al) == "app", "alias catalog"
     assert module_kind("plugins { id 'com.android.library' }", {}) == "library"
+    assert module_kind('plugins { alias(libs.plugins.nia.android.application) }',
+                       {"nia.android.application": "nowinandroid.android.application"}) == "app", "convention plugin"
+    assert module_kind('plugins { id("nowinandroid.android.library") }', {}) == "library"
     assert module_kind('// id("com.android.application")\nplugins { id("kotlin") }', {}) is None, "komentar"
     with tempfile.TemporaryDirectory() as t:
         r = Path(t)
