@@ -155,7 +155,7 @@ class IosDevice:
         try:
             out = run([*SIMCTL, "list", "devices", "booted", "--json"], timeout=MATI_TIMEOUT).decode("utf-8", "replace")
             return all(r[0] != self.serial for r in simulator_menyala(out))
-        except (Gagal, ValueError, KeyError, AttributeError):  # daftar tidak terbaca: pesan error asli yang tampil
+        except (Gagal, ValueError, KeyError, AttributeError, TypeError):  # daftar tidak terbaca: pesan error asli yang tampil
             return False
 
     def ui(self, aksi, *args):

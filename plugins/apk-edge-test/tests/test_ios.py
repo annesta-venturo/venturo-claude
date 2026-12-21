@@ -208,6 +208,10 @@ class Simulator(unittest.TestCase):
         with mock.patch.object(ios, "run", side_effect=simctl("bukan json")), self.assertRaises(common.Gagal) as ctx:
             ios.IosDevice("U1").screenshot("x.png")  # daftar tidak terbaca: error asli tetap tampil
         self.assertNotIsInstance(ctx.exception, common.Terputus)
+        aneh = json.dumps({"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-27-2": None}})
+        with mock.patch.object(ios, "run", side_effect=simctl(aneh)), self.assertRaises(common.Gagal) as ctx:
+            ios.IosDevice("U1").screenshot("x.png")  # bentuk JSON aneh: error asli, bukan traceback TypeError
+        self.assertIn("screen surfaces", str(ctx.exception))
 
 
 class DaftarElemen(unittest.TestCase):
