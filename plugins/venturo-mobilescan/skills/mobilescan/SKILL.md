@@ -87,8 +87,10 @@ Repo hampir selalu ada; APK rilis belum tentu sudah di-build. Aturannya:
   `"$PY" "${CLAUDE_PLUGIN_ROOT}/scripts/cli.py" "<path.apk>" --source "<folder app>" -o "$OUT"`
 - **Hanya repo** -> Langkah 2 saja (tanpa skor).
 - **Hanya APK** -> Langkah 1, lalu Langkah 1b mencari repo-nya.
-- **APK Android native** (`target.flutter=false`) -> Langkah 1 saja. `--source` masih khusus repo Flutter
-  (butuh `pubspec.yaml`); jangan mencari atau men-scan repo Gradle-nya. Temuan kode bersumber
+- **APK Android native** (`target.flutter=false`) -> sama seperti di atas; `--source` menunjuk root repo
+  Gradle (folder `settings.gradle(.kts)`) atau folder modul app. Pesan "lebih dari satu modul app" -> tanya
+  user modul mana, lalu `--source <repo>/<modul>`. `source.gradle.app_module=null` = repo library: hanya
+  secret dan file kredensial yang dicek. Celah library Gradle belum dicek (`libraries.ran=false`). Temuan kode bersumber
   `dex-strings`, lokasinya "DEX (kode Kotlin/Java)": petakan ke kelas Kotlin/Java dengan mencari string
   atau API yang disebut di bukti, karena nama kelas di APK rilis sudah diacak R8.
 - **Cek repo dulu sebelum scan apa pun**: kalau folder kerja (atau induknya sampai root git) berisi
@@ -189,10 +191,11 @@ baca dan laporkan dengan cara yang sama (Langkah 3). Yang perlu kamu sampaikan j
 Kebocoran secret di repo bisa critical dan tidak terlihat dari APK, jadi setelah scan APK
 **selalu** cari repo app itu:
 1. User menyebut folder repo? Pakai itu.
-2. Kalau tidak, cek folder kerja dan folder induknya (sampai root git) untuk `pubspec.yaml`.
-   Cocokkan `applicationId` di `android/app/build.gradle(.kts)` dengan `target.package` di
-   JSON APK. Ambil nilainya saja, jangan mencetak baris gradle utuh (gradle bisa berisi password):
-   `grep -ohE "applicationId[[:space:]=]*[\"'][A-Za-z0-9_.]+[\"']" android/app/build.gradle*`.
+2. Kalau tidak, cek folder kerja dan folder induknya (sampai root git) untuk `pubspec.yaml`, atau untuk
+   app native `settings.gradle(.kts)`. Cocokkan `applicationId` di `android/app/build.gradle(.kts)` (Flutter)
+   atau di `build.gradle(.kts)` modul app (native) dengan `target.package` di JSON APK; paket APK boleh
+   berakhiran `applicationIdSuffix`. Ambil nilainya saja, jangan mencetak baris gradle utuh (gradle bisa
+   berisi password): `grep -ohE "applicationId(Suffix)?[[:space:]=]*[\"'][A-Za-z0-9_.]+[\"']" <file gradle>`.
    - Cocok: jalankan **perintah gabungan** (APK + `--source`) tanpa bertanya. Repo yang baru ketemu
      setelah scan APK (di luar folder kerja) memang perlu menjalankan ulang sebagai perintah gabungan.
    - Ketemu tapi beda / `applicationId` berupa variabel: tanya "Ini repo app tersebut?"

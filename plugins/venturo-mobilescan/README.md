@@ -112,7 +112,7 @@ Di Claude Code: `/mobilescan` atau minta "cek keamanan APK ini". Skill akan:
 
 1. cek prasyarat (`--selfcheck`),
 2. scan APK yang kamu tunjuk, baca JSON-nya,
-3. kalau repo Flutter-nya ada, scan kebocoran secret di file dan riwayat git
+3. kalau repo-nya ada (Flutter atau Android Gradle), scan kebocoran secret di file dan riwayat git
    (nilai secret tidak pernah dibaca Claude: gitleaks hanya mengeluarkan hash bergaram, bukan nilainya),
 4. melaporkan temuan, memetakan ke file source, dan menyusun draft tiket untuk temuan
    yang menjadi urusan backend.
@@ -141,7 +141,21 @@ kelas yang bukan library dikenal. Dari situ dicek secret ber-prefiks khas, key S
 transformasi Cipher lemah (DES, RC4, AES/ECB) dan RSA PKCS#1, WebView dengan JavaScript, obfuscation R8, serta
 postur baik (AES-GCM, Android Keystore, pin `sha256/` OkHttp). Belum dicek di app native: MD5/SHA-1, `"AES"` tanpa
 mode, Sentry setUser, pelacakan lokasi, dan log. Kode C/C++ di library `.so` milik app (NDK) belum dibaca,
-hanya namanya yang dicocokkan dengan lib keamanan yang dikenal. Scan source (`--source`) masih khusus repo Flutter.
+hanya namanya yang dicocokkan dengan lib keamanan yang dikenal.
+
+`--source` menerima repo Flutter (folder berisi `pubspec.yaml`) atau repo Android Gradle. Di repo Gradle,
+modul app dikenali dari plugin `com.android.application` (termasuk alias version catalog), bukan dari nama
+folder `app`. Kalau ada lebih dari satu modul app, scan berhenti dan menyebut daftarnya; jalankan ulang dengan
+`--source <repo>/<modul>`. Repo library murni (hanya `com.android.library`) cukup dicek secret dan file
+kredensialnya. Yang dianggap ikut ke APK: `src/<varian>/` semua modul Android kecuali source set tes,
+`build.gradle(.kts)` modul app (nilai `buildConfigField` / `resValue` masuk APK), `google-services.json`,
+dan `secrets.properties` / `local.defaults.properties` plugin Secrets Gradle (`secrets.properties` juga masuk
+daftar file kredensial). Library di repo yang sama dianggap dipakai app (arah aman). Konfigurasi dibaca dari
+manifest dan gradle modul app: minSdk/targetSdk berupa angka atau `libs.versions.*` dari
+`gradle/libs.versions.toml`; ekspresi lain ditandai tak pasti. Manifest per flavor / build type dicatat
+"cek di APK varian itu". Kode Kotlin/Java dari source tidak dibaca, dan celah library Gradle belum dicek.
+Di laporan gabungan, paket APK dicocokkan dengan `applicationId` plus `applicationIdSuffix`, dan versi dicek
+dari git tag lalu `versionName`.
 
 App lintas platform dikenali dari nama file di APK: React Native (`assets/index.android.bundle`,
 `libreactnativejni.so`/`libreactnative.so`), Cordova/Ionic/Capacitor (`cordova.js` di `assets/www` atau

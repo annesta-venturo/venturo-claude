@@ -199,9 +199,12 @@ def _selfcheck_scan(gitleaks: Path | None) -> None:
         (r / "mobile/src/main/java/x/K.kt").write_text(f'val k = "{fake}"\n')
         (r / "mobile/src/test/java/x/T.kt").write_text(f'val k = "{fake}"\n')
         (r / "README.md").write_text(f"contoh {fake}\n")
+        (r / "secrets.properties").write_text("MAPS_API_KEY=palsu\n")   # file palsu plugin Secrets Gradle
         source_scan._git_commit_all(r)
         rep = source_scan.scan(r / "mobile", gitleaks, True, detect(r / "mobile"))
         assert rep["gradle"]["app_module"] == "mobile" and rep["app_dir"] == ".", rep.get("gradle")
+        cred = [(c["path"], c["ships_in_apk"]) for c in rep["credential_files"]]
+        assert cred == [("secrets.properties", True)], f"file plugin Secrets Gradle = file kredensial ikut APK: {cred}"
         if not rep["gitleaks"]["ran"]:
             print("gradle_project scan OK (gitleaks tidak jalan: secret tidak dicek)")
             return
