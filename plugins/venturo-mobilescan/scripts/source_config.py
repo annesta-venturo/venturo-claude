@@ -196,7 +196,10 @@ def scan(app: Path, mod: str = FLUTTER_MODULE) -> dict:
     return {"found": True, "manifest": manifest, "application_id": _application_id(app, mod),
             "app_label": app_label(app, mod), "nsc": facts["nsc_path"], "sdk": facts["sdk"],
             "findings": findings, "uncertain": facts["uncertain"],
-            "notes": [MERGER_NOTE if mod == FLUTTER_MODULE else MERGER_NOTE_NATIVE]}
+            "notes": [MERGER_NOTE if mod == FLUTTER_MODULE else MERGER_NOTE_NATIVE],
+            # hanya bila ada, supaya JSON repo Flutter lama tidak berubah
+            **({"application_id_suffixes": sfx} if (sfx := _suffixes(app, mod)) else {}),
+            **({} if mod == FLUTTER_MODULE else {"version_name": _version_name(app, mod)})}
 
 
 def app_label(app: Path, mod: str = FLUTTER_MODULE) -> str | None:
@@ -218,6 +221,22 @@ def app_label(app: Path, mod: str = FLUTTER_MODULE) -> str | None:
         return label
     pub = app / "pubspec.yaml"
     m = re.search(r"^name:\s*(\S+)", pub.read_text(errors="replace"), re.M) if pub.is_file() else None
+    return m.group(1) if m else None
+
+
+def _gradle_text(app: Path, mod: str) -> str:
+    gradle = next((app / g for g in gradle_files(mod) if (app / g).is_file()), None)
+    return gradle.read_text(errors="replace") if gradle else ""
+
+
+def _suffixes(app: Path, mod: str) -> list[str]:
+    """applicationIdSuffix literal (build type / flavor): paket APK = applicationId + suffix."""
+    return sorted(set(re.findall(r'applicationIdSuffix\s*=?\s*["\'](\.[\w.]+)["\']', _gradle_text(app, mod))))
+
+
+def _version_name(app: Path, mod: str) -> str | None:
+    """versionName literal pertama (defaultConfig). Variabel / dari CI = None."""
+    m = re.search(r'versionName\s*=?\s*["\']([\w.\-+]+)["\']', _gradle_text(app, mod))
     return m.group(1) if m else None
 
 
@@ -313,7 +332,13 @@ def _check_native() -> None:
         assert [u["what"] for u in rep["uncertain"]] == ["mobile/src/prod/AndroidManifest.xml"], rep["uncertain"]
         assert any(x["category"] == "MSTG-STORAGE-8" and x["location"].startswith("mobile/src/main")
                    for x in rep["findings"]), "allowBackup ditunjuk ke manifest modul"
-        assert rep["notes"] == [MERGER_NOTE_NATIVE]
+        assert rep["notes"] == [MERGER_NOTE_NATIVE] and rep["version_name"] is None
+        (root / "mobile/build.gradle.kts").write_text(
+            'android {\n  defaultConfig {\n    versionName = "2.1.0"\n  }\n  buildTypes {\n'
+            '    getByName("debug") { applicationIdSuffix = ".debug" }\n  }\n'
+            '  productFlavors { create("staging") { applicationIdSuffix = ".staging" } }\n}\n')
+        rep = scan(root, "mobile")
+        assert rep["version_name"] == "2.1.0" and rep["application_id_suffixes"] == [".debug", ".staging"], rep
         (root / "mobile/build.gradle.kts").write_text("android {\n  minSdk = flutter.minSdkVersion\n}\n")
         assert scan(root, "mobile")["sdk"]["min"] is None, "flutter.* di repo native: tak dibaca dari SDK Flutter"
 

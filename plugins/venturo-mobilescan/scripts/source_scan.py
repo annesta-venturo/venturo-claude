@@ -110,18 +110,24 @@ VERSION_NOTE = {
                        "diperbaiki di repo, dan temuan 'source saja' bisa belum ada di APK yang dirilis.",
     "repo_lebih_lama": "Repo {behind} commit di belakang tag {tag} (versi APK): perbarui checkout repo dulu.",
     "bercabang": "Repo dan tag {tag} (versi APK) berbeda cabang ({ahead} maju, {behind} mundur): cek checkout repo.",
-    "versi_beda": "Versi pubspec ({pubspec}) beda dengan APK ({apk}) dan tak ada git tag versi APK. Bisa karena APK "
-                  "versi lain, atau versi diisi saat build (--build-name / CI). Pastikan sebelum memakai temuan gabungan.",
-    "tidak_diketahui": "Versi APK atau pubspec tidak terbaca, kecocokan versi tidak bisa dicek.",
+    "versi_beda": "Versi {label} ({source}) beda dengan APK ({apk}) dan tak ada git tag versi APK. Bisa karena APK "
+                  "versi lain, atau versi diisi saat build ({build_hint}). Pastikan sebelum memakai temuan gabungan.",
+    "tidak_diketahui": "Versi APK atau {label} tidak terbaca, kecocokan versi tidak bisa dicek.",
 }
 
 
-def version_check(repo: Path, apk_version: str | None) -> dict:
-    """Apakah repo = versi APK? Git tag versi APK (kuat) lalu `version:` pubspec (lemah). Hanya baca git lokal."""
-    pub = repo / "pubspec.yaml"
-    m = re.search(r"^version:\s*([^\s#]+)", pub.read_text(errors="replace"), re.M) if pub.is_file() else None
-    pub_name = safe_version(m.group(1).strip("'\"").split("+")[0]) if m else None
-    out = {"apk": apk_version, "pubspec": pub_name, "tag": None, "ahead": None, "behind": None}
+def version_check(repo: Path, apk_version: str | None, gradle_version: str | None = None) -> dict:
+    """Apakah repo = versi APK? Git tag versi APK (kuat) lalu `version:` pubspec / `versionName` gradle (lemah,
+    `gradle_version` diisi untuk repo native). Hanya baca git lokal."""
+    native = not (repo / "pubspec.yaml").is_file()
+    if native:
+        pub_name = safe_version(gradle_version) if gradle_version else None
+        out = {"apk": apk_version, "version_name": pub_name, "tag": None, "ahead": None, "behind": None}
+    else:
+        pub = repo / "pubspec.yaml"
+        m = re.search(r"^version:\s*([^\s#]+)", pub.read_text(errors="replace"), re.M)
+        pub_name = safe_version(m.group(1).strip("'\"").split("+")[0]) if m else None
+        out = {"apk": apk_version, "pubspec": pub_name, "tag": None, "ahead": None, "behind": None}
     try:
         tag, ahead, behind = _tag_distance(repo, apk_version)
     except (OSError, subprocess.CalledProcessError):   # git tak ada / repo tanpa commit: jangan buang hasil scan
@@ -134,7 +140,10 @@ def version_check(repo: Path, apk_version: str | None) -> dict:
         status = "sama" if apk_version == pub_name else "versi_beda"
     else:
         status = "tidak_diketahui"
-    return {**out, "status": status, "note": VERSION_NOTE[status].format(**{**out, "tag": tag})}
+    words = ({"label": "versionName gradle", "build_hint": "CI / properti Gradle"} if native
+             else {"label": "pubspec", "build_hint": "--build-name / CI"})
+    note = VERSION_NOTE[status].format(**{**out, "tag": tag, "source": pub_name, **words})
+    return {**out, "status": status, "note": note}
 
 
 def _tag_distance(repo: Path, apk_version: str | None) -> tuple[str | None, int | None, int | None]:

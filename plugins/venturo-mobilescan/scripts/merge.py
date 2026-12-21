@@ -136,6 +136,8 @@ def _resolve_uncertain(uncertain: list[dict], apk_target: dict) -> list[dict]:
             val = mani.get(MANIFEST_FLAGS[u["what"]], "?")
             answer = ("ada (file NSC terpasang)" if val is True else "tidak ada") if isinstance(val, bool) else (
                 "absen (default platform)" if val is None else val)
+        elif u.get("kind") == "variant_manifest":   # manifest APK = hasil gabung varian yang di-build
+            answer = "lihat temuan APK (manifest hasil gabung varian yang dirilis)"
         elif u["what"] in ("minSdk", "targetSdk"):
             answer = apk_target.get("min_sdk" if u["what"] == "minSdk" else "target_sdk")
         else:
@@ -144,7 +146,7 @@ def _resolve_uncertain(uncertain: list[dict], apk_target: dict) -> list[dict]:
     return out
 
 
-def _link_placeholders(merged: list[dict], uncertain: list[dict]) -> None:
+def _link_placeholders(merged: list[dict], uncertain: list[dict], manifest: str = MANIFEST) -> None:
     """Temuan APK saja yang nilainya datang dari placeholder `${...}` di source: tunjuk tempat memperbaikinya."""
     for u in uncertain:
         rule = PLACEHOLDER_RULES.get(u["what"])
@@ -153,7 +155,7 @@ def _link_placeholders(merged: list[dict], uncertain: list[dict]) -> None:
         cat, loc_prefix = rule
         for x in merged:
             if x["origin"] == "apk" and x["location"].startswith(loc_prefix) and cat in (None, x["category"]):
-                x["fix_in"] = f"{MANIFEST} ({u['what']}={u['value']}, nilainya diisi manifestPlaceholders di gradle)"
+                x["fix_in"] = f"{manifest} ({u['what']}={u['value']}, nilainya diisi manifestPlaceholders di gradle)"
 
 
 def _is_secret(x: dict) -> bool:
@@ -191,7 +193,7 @@ def _merged_items(apk_rep: dict, src_rep: dict, cfg: dict) -> tuple[list, list]:
     """(temuan gabungan berurutan dengan ID M, hal tak pasti dari config)."""
     merged = _collect(apk_rep, src_rep, cfg)
     uncertain = _resolve_uncertain(cfg.get("uncertain") or [], apk_rep.get("target") or {})
-    _link_placeholders(merged, uncertain)
+    _link_placeholders(merged, uncertain, cfg.get("manifest") or MANIFEST)
     _point_signing_to_gradle(merged, cfg)
     merged.sort(key=lambda x: (SEV_ORDER.get(x["severity"], 9), ORIGIN_ORDER[x["origin"]], x["title"], x["location"]))
     _assign_merged_ids(merged)
@@ -206,13 +208,21 @@ def _merge_summary(apk_rep: dict, merged: list) -> dict:
             "by_origin": {o: sum(1 for x in merged if x["origin"] == o) for o in ORIGIN_ORDER}}
 
 
+def package_match(app_id: str | None, suffixes: list[str], pkg: str | None) -> bool | None:
+    """Paket APK = applicationId repo, boleh ditambah applicationIdSuffix flavor dan/atau build type."""
+    if not app_id or not pkg:
+        return None
+    ends = {""} | set(suffixes) | {a + b for a in suffixes for b in suffixes if a != b}
+    return any(pkg == app_id + e for e in ends)
+
+
 def merge(apk_rep: dict, src_rep: dict) -> dict:
     cfg = src_rep.get("config") or {}
     merged, uncertain = _merged_items(apk_rep, src_rep, cfg)
     app_id, pkg = cfg.get("application_id"), (apk_rep.get("target") or {}).get("package")
     return {
         "tool": "mobilescan", "schema": "0.2-combined",
-        "package_match": None if not app_id or not pkg else app_id == pkg,
+        "package_match": package_match(app_id, cfg.get("application_id_suffixes") or [], pkg),
         "package": pkg, "application_id": app_id,
         "summary": _merge_summary(apk_rep, merged),
         "merged": merged,
@@ -286,6 +296,9 @@ def _selfcheck() -> None:
     m3 = merge({**apk, "findings": apk["findings"] + [dbg]}, {**src, "config": {**src["config"], "sdk": {"gradle": "android/app/build.gradle"}}})
     assert [x["fix_in"] for x in m3["merged"] if x["title"] == "Debug"] == ["android/app/build.gradle (signingConfigs.release)"]
     assert merge({**apk, "target": {**apk["target"], "package": "com.y"}}, src)["package_match"] is False
+    sfx = [".staging", ".debug"]
+    assert package_match("com.x", sfx, "com.x.staging.debug") and package_match("com.x", sfx, "com.x.debug")
+    assert package_match("com.x", sfx, "com.x.prod") is False and package_match("com.x", [], "com.x.debug") is False
     # laporan gabungan: `id` = M-ID (yang dicatat riwayat), ID asal tetap ada
     assert all(x["id"] == x["mid"] for x in m["merged"]), "id gabungan harus sama dengan yang dicatat riwayat"
     assert {x["origin_id"] for x in m["merged"] if x["origin"] == "apk"} <= {f["id"] for f in apk["findings"]}
