@@ -148,7 +148,8 @@ modul app dikenali dari plugin `com.android.application` (termasuk alias version
 folder `app`. Kalau ada lebih dari satu modul app, scan berhenti dan menyebut daftarnya; jalankan ulang dengan
 `--source <repo>/<modul>`. Repo library murni (hanya `com.android.library`) cukup dicek secret dan file
 kredensialnya. Yang dianggap ikut ke APK: `src/<varian>/` semua modul Android kecuali source set tes,
-`build.gradle(.kts)` modul app (nilai `buildConfigField` / `resValue` masuk APK), `google-services.json`,
+`build.gradle(.kts)` semua modul Android, termasuk library (nilai `buildConfigField` / `resValue` masuk APK),
+`google-services.json` modul app,
 dan `secrets.properties` / `local.defaults.properties` plugin Secrets Gradle (`secrets.properties` juga masuk
 daftar file kredensial). Library di repo yang sama dianggap dipakai app (arah aman). Konfigurasi dibaca dari
 manifest dan gradle modul app: minSdk/targetSdk berupa angka atau `libs.versions.*` dari

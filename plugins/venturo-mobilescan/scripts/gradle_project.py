@@ -98,8 +98,8 @@ class Project:
 
     def ships(self, rel: str) -> bool:
         """File (relatif ke root) ikut APK: source set non-tes semua modul Android (library di repo yang sama
-        dianggap dipakai app, arah aman), build file modul app (buildConfigField/resValue), google-services.json,
-        dan file properties plugin Secrets Gradle."""
+        dianggap dipakai app, arah aman), build file semua modul Android (buildConfigField/resValue library juga
+        terkompilasi ke APK), google-services.json modul app, dan file properties plugin Secrets Gradle."""
         if rel in SECRETS_PLUGIN_FILES:
             return True
         for m in self.modules:
@@ -109,7 +109,7 @@ class Project:
             if sub.startswith("src/"):
                 parts = sub.split("/")
                 return len(parts) > 2 and not TEST_SOURCE_SETS.match(parts[1])
-            if m == self.app_module and (sub in BUILD_FILES or sub == "google-services.json"):
+            if sub in BUILD_FILES or (m == self.app_module and sub == "google-services.json"):
                 return True
         return False
 
@@ -168,9 +168,10 @@ def _selfcheck() -> None:
         assert catalog_versions(r) == {"min.sdk": "24"}
         assert detect(r / "mobile").app_module == "mobile", "--source ke folder modul"
         shipped = ("mobile/src/main/res/values/strings.xml", "mobile/src/prod/java/A.kt", "core/src/main/kotlin/K.kt",
-                   "mobile/build.gradle.kts", "mobile/google-services.json", *SECRETS_PLUGIN_FILES)
-        not_shipped = ("mobile/src/test/java/T.kt", "mobile/src/androidTest/java/T.kt", "core/build.gradle.kts",
-                       "server/src/main/A.java", "build.gradle.kts", "mobile/src/main")
+                   "mobile/build.gradle.kts", "core/build.gradle.kts", "mobile/google-services.json",
+                   *SECRETS_PLUGIN_FILES)
+        not_shipped = ("mobile/src/test/java/T.kt", "mobile/src/androidTest/java/T.kt", "core/google-services.json",
+                       "server/src/main/A.java", "server/build.gradle.kts", "build.gradle.kts", "mobile/src/main")
         assert all(p.ships(x) for x in shipped) and not any(p.ships(x) for x in not_shipped), \
             {x: p.ships(x) for x in shipped + not_shipped}
         (r / "wear").mkdir()
@@ -184,7 +185,8 @@ def _selfcheck() -> None:
         (r / "mobile" / "build.gradle.kts").write_text("plugins { id(\"com.android.library\") }")
         (r / "wear" / "build.gradle").unlink()
         lib = detect(r)
-        assert lib.app_module is None and not lib.ships("mobile/build.gradle.kts"), "repo library murni"
+        assert lib.app_module is None and lib.ships("mobile/build.gradle.kts"), "repo library: build file ikut APK pemakai"
+        assert not lib.ships("mobile/google-services.json"), "repo library: tanpa modul app"
     with tempfile.TemporaryDirectory() as t:
         assert detect(Path(t)) is None, "bukan repo Gradle"
     print("gradle_project selfcheck OK")
