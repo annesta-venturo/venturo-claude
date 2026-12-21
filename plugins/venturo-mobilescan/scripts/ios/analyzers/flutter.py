@@ -6,7 +6,7 @@ from itertools import chain
 from pathlib import Path
 
 from ..binary_text import binary_strings, scan_binary_text
-from ..common import ScanSummary, detect_pii_logging_signals
+from ..common import HTTP_URL_RE, ScanSummary, detect_pii_logging_signals
 from ..macho_analyzer import analyze_macho_binary
 from ..technologies import APP_BINARY
 from .native import backend_urls
@@ -28,7 +28,9 @@ def _dart_facts(text: str, lines: list[str]) -> dict:
             continue
         hosts.add(host)
         paths.append(path)
-    network = _network_facts("\n".join(paths))
+    # Keep standalone Dart paths and add back only paths from accepted hosts.
+    relative_text = HTTP_URL_RE.sub(" ", text)
+    network = _network_facts("\n".join([relative_text, *paths]))
     facts.update(hosts=sorted(hosts)[:MAX_HOSTS], endpoints=network["endpoints"],
                  endpoint_count=network["endpoint_count"])
     return facts

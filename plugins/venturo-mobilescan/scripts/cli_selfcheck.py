@@ -644,6 +644,27 @@ def _check_ios_sdk_urls(ipa: Path) -> None:
     assert any("Firebase" in signal for signal in report["context"]["signals"])
 
 
+def _check_ios_dart_relative_paths(ipa: Path) -> None:
+    from ios.analyzers.flutter import _dart_facts
+
+    main = _ios_binaries()["clear_main"]
+    relative_paths = ["/api/v1/users", "/auth/login"]
+    lines = ["https://api.app.id", *relative_paths, "https://m.facebook.com/dialog/oauth"]
+    facts = _dart_facts("\n".join(lines), lines)
+    assert facts["endpoints"] == relative_paths
+    assert facts["endpoint_count"] == len(relative_paths)
+    dart = main + b"\0" + "\0".join(lines).encode()
+    _write_ios_fixture(ipa, plistlib.dumps(IOS_INFO), main_bytes=main, dart_bytes=dart)
+    code, out, err = _ios_invoke(ipa, "--no-gitleaks")
+    assert code == 0, err
+    report = json.loads(out)
+    assert report["endpoints"]["hosts"] == ["api.app.id"]
+    assert report["context"]["level"] == "high", report["context"]
+    html = cli.rnd.render(report)
+    assert "pinning &amp; secure storage DIHARAPKAN" in html
+    assert all(path not in out + html for path in relative_paths)
+
+
 def _check_ios_mixed_bundle(ipa: Path) -> None:
     """Kode utama dan Dart dapat hidup bersama. Jangan bocorkan isi URL ke laporan."""
     bins = _ios_binaries()
@@ -694,6 +715,7 @@ def check_ios_cli() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         ipa = Path(tmp) / "fixture.ipa"
         _check_ios_sdk_urls(ipa)
+        _check_ios_dart_relative_paths(ipa)
         _check_ios_url_schemes(ipa)
         _check_ios_mixed_bundle(ipa)
         _check_ios_component_evidence(ipa)
