@@ -65,8 +65,10 @@ untuk memasangnya. Exit 1 = yang wajib kurang, berhenti di sini.
 |---|---|---|
 | Scan APK statik | python + androguard + cvss (wajib) | berhenti, beri baris `cara:` dari doctor |
 | Secret di APK | gitleaks | dilewati; `scan_meta.gitleaks.ran=false` + alasannya. **Bukan berarti bersih** |
-| Kode Dart | `libapp.so` di APK (build rilis) | build debug: temuan kode Dart (kripto, pinning, host, obfuscation) dilewati, laporan memberi tahu |
-| Kode Kotlin/Java (APK native) | `classes.dex` di APK, total maks 128 MB | DEX tak ada/terlalu besar/rusak: temuan kode native dilewati, laporan memberi tahu |
+| Kode Dart | `libapp.so` di APK (build rilis) | build debug: temuan kode Dart (kripto, pinning, host, obfuscation) dilewati, tanpa skor, laporan memberi tahu |
+| Kode Kotlin/Java (APK native) | `classes.dex` di APK, total maks 128 MB | DEX tak ada/terlalu besar/rusak: temuan kode native dilewati, tanpa skor, laporan memberi tahu |
+| App lintas platform | (tidak didukung) | React Native, Cordova/Ionic/Capacitor, Xamarin/MAUI, Unity: kode JS/C# tak dibaca, tanpa skor; `target.cross_platform` + `summary.unscored_reason` menyebut framework dan alasannya. Sampaikan alasan itu ke user apa adanya, jangan sebut app aman |
+| Kode C/C++ (NDK `.so`) | (tidak didukung) | tidak dibaca, hanya nama `.so` dicocokkan dengan lib keamanan dikenal |
 | Scan source | gitleaks + git + repo | lewati bagian source |
 | Scan IPA iOS | file `.ipa` + lib `cvss` (venv yang sama) | tanpa `cvss`: berhenti dengan baris `cara:`; `lief` opsional (lebih teliti) |
 
@@ -152,7 +154,8 @@ Jalankan scan langsung pada file IPA tanpa `--source`.
 
 Untuk IPA, exit `2` berarti input tidak valid atau scan gagal (misalnya memori atau disk habis).
 Dengan `--fail-under N`, exit `1` jika skor di bawah N, termasuk saat cakupan terbatas.
-Jika skor memenuhi ambang tetapi cakupan kode iOS terbatas, exit `3`.
+Jika skor memenuhi ambang tetapi cakupan kode iOS terbatas, exit `3`. App tanpa skor
+(`summary.unscored_reason` terisi) juga exit `3`.
 Laporan tetap tersedia untuk exit `1` dan `3`. Tanpa ambang, scan yang selesai menghasilkan
 exit `0` meskipun cakupan terbatas. Periksa `scan_meta.code_limited` dan alasan di laporan.
 

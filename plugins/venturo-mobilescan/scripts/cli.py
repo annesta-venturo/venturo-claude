@@ -34,6 +34,7 @@ from doctor import check_python, doctor, ios_ready  # noqa: E402  (cek tool di m
 
 VERSION = "0.3"
 EXIT_IOS_LIMITED = 3
+EXIT_CODE_LIMITED = 3   # --fail-under: target tak diberi skor (kode app tak terbaca / lintas platform)
 # gitleaks: env eksplisit menang, selain itu cari di PATH (instalasi normal brew/distro)
 GITLEAKS = Path(os.environ.get("MOBILESCAN_GITLEAKS") or shutil.which("gitleaks") or "gitleaks")
 
@@ -446,12 +447,12 @@ def unscored_reason(summary: dict) -> str:
 
 
 def fail_under_gate(score: int | None, threshold: int | None, name: str, reason: str | None = None) -> int:
-    """Kembalikan 1 bila skor di bawah ambang. Lewati target tanpa skor dengan pesan."""
+    """1 bila skor di bawah ambang, EXIT_CODE_LIMITED bila target tak diberi skor (tak bisa dibuktikan lolos)."""
     if threshold is None:
         return 0
     if score is None:
-        print(f"[mobilescan] --fail-under dilewati: {name} tak diberi skor ({reason or UNSCORED_DEFAULT})", file=sys.stderr)
-        return 0
+        print(f"GAGAL: {name} tak diberi skor ({reason or UNSCORED_DEFAULT})", file=sys.stderr)
+        return EXIT_CODE_LIMITED
     if score < threshold:
         print(f"GAGAL: skor {score} < ambang {threshold}", file=sys.stderr)
         return 1
@@ -599,7 +600,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--stdout", action="store_true",
                     help="cetak hasil ke stdout (bukan file) untuk pipeline; --format json|html (default json)")
     ap.add_argument("--fail-under", type=int, metavar="N",
-                    help="exit 1 bila skor < N, exit 3 bila skor lolos tetapi cakupan kode iOS terbatas")
+                    help="exit 1 bila skor < N, exit 3 bila app tak diberi skor atau cakupan kode iOS terbatas")
     ap.add_argument("-q", "--quiet", action="store_true", help="output minimal (ringkasan ke stderr)")
     ap.add_argument("--open", action="store_true", help="buka laporan HTML di browser setelah selesai")
     ap.add_argument("--source", metavar="REPO",

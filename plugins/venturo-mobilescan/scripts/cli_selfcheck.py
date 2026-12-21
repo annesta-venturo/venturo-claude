@@ -141,9 +141,9 @@ def _check_cli_helpers(ap: argparse.ArgumentParser) -> None:
             cli.write_report({}, "<p>", Path(td) / "combined-app-1.2.0", "both", False)
         assert sorted(p.name for p in Path(td).iterdir()) == ["combined-app-1.2.0.html", "combined-app-1.2.0.json"]
     assert cli._slug({"apk": {"target": {"app_name": "待办"}}, "package": "com.x.todo"}) == "com-x-todo", "non-Latin -> paket"
-    gate = GATE_THRESHOLD   # Tanpa skor atau tanpa ambang, pemeriksaan skor dilewati.
+    gate = GATE_THRESHOLD   # Tanpa ambang: dilewati. Tanpa skor: gagal, kode app tak bisa dibuktikan lolos.
     assert [cli.fail_under_gate(gate - 1, gate, "a"), cli.fail_under_gate(gate + 1, gate, "a"),
-            cli.fail_under_gate(None, gate, "a"), cli.fail_under_gate(gate, None, "a")] == [1, 0, 0, 0], "gate --fail-under"
+            cli.fail_under_gate(None, gate, "a"), cli.fail_under_gate(gate, None, "a")] == [1, 0, cli.EXIT_CODE_LIMITED, 0], "gate --fail-under"
     assert [cli.scan_mode("a.apk", "repo"), cli.scan_mode(None, "repo"), cli.scan_mode("a.apk", None)] == [
         "combined", "source", "apk"], "APK + repo wajib jadi satu laporan"
     assert cli.SOURCE_DEFAULT_FORMAT == "json", "laporan HTML source tidak boleh dibuat tanpa diminta"
