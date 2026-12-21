@@ -7,7 +7,8 @@ gradle/flutter yang dijalankan.
 Batas yang dilaporkan jujur:
 - Nilai placeholder (`${...}`, diisi manifestPlaceholders saat build) = "tak pasti", bukan aman.
 - targetSdk/minSdk `flutter.*` dibaca dari Flutter SDK (local.properties, lalu flutter di PATH);
-  tak ketemu = tidak diketahui.
+  `libs.versions.*` dari version catalog (repo native); tak ketemu = tidak diketahui.
+- Repo native: modul app = `mod` (relatif ke root Gradle); manifest per flavor/build type dicatat tak pasti.
 - Komponen dari plugin baru tergabung saat build (manifest merger): hanya terlihat di scan APK.
 - Kunci penanda tangan TIDAK dinilai dari gradle (3/10 repo OSS memakai signingConfig debug di
   gradle padahal APK rilisnya ter-sign benar); itu dicek dari sertifikat APK.
@@ -23,14 +24,26 @@ from findings import HIDDEN, Findings, looks_random
 from rules import apply_rules
 
 NS = "{http://schemas.android.com/apk/res/android}"
-MANIFEST = "android/app/src/main/AndroidManifest.xml"
-GRADLE_FILES = ("android/app/build.gradle.kts", "android/app/build.gradle")
+FLUTTER_MODULE = "android/app"   # modul app di repo Flutter; repo native: hasil gradle_project.detect
+MANIFEST = f"{FLUTTER_MODULE}/src/main/AndroidManifest.xml"
+NON_SHIPPED_SETS = ("main", "test", "androidTest", "testFixtures")
 FLUTTER_EXT = "packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt"
 PLACEHOLDER_RX = re.compile(r"\$\{[^}]+\}")
 APP_FLAGS = ("usesCleartextTraffic", "allowBackup", "debuggable", "networkSecurityConfig")
 NSC_NAME_RX = re.compile(r"^[A-Za-z0-9_]+$")   # nama resource Android; cegah @xml/../.. keluar dari res/xml
 MERGER_NOTE = ("Komponen dan izin dari plugin Flutter baru digabung saat build (manifest merger), "
                "jadi hanya terlihat di scan APK.")
+MERGER_NOTE_NATIVE = ("Komponen dan izin dari library baru digabung saat build (manifest merger), "
+                      "jadi hanya terlihat di scan APK.")
+CATALOG_RX = re.compile(r"libs\.versions\.([\w.]+?)(?:\.get\(\))?(?:\.toInt\(\))?")
+
+
+def manifest_path(mod: str) -> str:
+    return f"{mod}/src/main/AndroidManifest.xml"
+
+
+def gradle_files(mod: str) -> tuple[str, str]:
+    return (f"{mod}/build.gradle.kts", f"{mod}/build.gradle")
 
 
 def _sdk_from_flutter(sdk_dir: Path | None, key: str) -> int | None:
@@ -57,19 +70,24 @@ def _flutter_sdk(app: Path) -> tuple[Path | None, str]:
     return None, "Flutter SDK tidak ditemukan"
 
 
-def _gradle_sdk(app: Path) -> dict:
-    """minSdk/targetSdk dari gradle app. Angka literal dipakai; `flutter.*` dibaca dari SDK;
-    ekspresi lain (mis. `cond ? 24 : 23`) = tidak diketahui."""
-    gradle = next((app / g for g in GRADLE_FILES if (app / g).is_file()), None)
+def _gradle_sdk(app: Path, mod: str = FLUTTER_MODULE) -> dict:
+    """minSdk/targetSdk dari gradle app. Angka literal dipakai; `flutter.*` dibaca dari SDK, `libs.versions.*`
+    dari version catalog; ekspresi lain (mis. `cond ? 24 : 23`) = tidak diketahui."""
+    gradle = next((app / g for g in gradle_files(mod) if (app / g).is_file()), None)
     text = gradle.read_text(errors="replace") if gradle else ""
-    sdk_dir, sdk_label = _flutter_sdk(app)
+    flutter = mod == FLUTTER_MODULE
+    sdk_dir, sdk_label = _flutter_sdk(app) if flutter else (None, "")
+    catalog = {} if flutter else _catalog(app)
     out = {"gradle": gradle.relative_to(app).as_posix() if gradle else None}
     for name, flutter_key in (("min", "minSdkVersion"), ("target", "targetSdkVersion")):
         m = re.search(rf"^\s*{name}Sdk(?:Version)?\s*=?\s*(.+?)\s*$", text, re.M)
         raw = re.sub(r"\s*(//|/\*).*$", "", m.group(1)) if m else None   # komentar gradle bisa berisi apa saja
         if raw and raw.isdigit():
             out[name], out[name + "_source"] = int(raw), f"{out['gradle']}: {raw}"
-        elif raw and raw.startswith("flutter."):
+        elif raw and (cm := CATALOG_RX.fullmatch(raw)) and catalog.get(cm.group(1), "").isdigit():
+            out[name] = int(catalog[cm.group(1)])
+            out[name + "_source"] = f"{CATALOG_PATH}: {cm.group(1)} = {out[name]}"
+        elif raw and flutter and raw.startswith("flutter."):
             out[name] = _sdk_from_flutter(sdk_dir, flutter_key)
             out[name + "_source"] = f"{_shown(raw)} -> {out[name] or '?'} ({sdk_label})"
         else:
@@ -78,7 +96,7 @@ def _gradle_sdk(app: Path) -> dict:
 
 
 # bentuk nilai config yang boleh tampil apa adanya; selain ini (komentar, teks bebas) tidak ditampilkan
-SHOWN_FORMS = (r"\d+", r"flutter\.\w+", r"\$\{\w+\}", r"@xml/(\w+|\$\{\w+\})", r"[\w.]+\s*\?\s*\d+\s*:\s*\d+")
+SHOWN_FORMS = (r"\d+", r"flutter\.\w+", r"libs\.versions\.[\w.]+?(\.get\(\))?(\.toInt\(\))?", r"\$\{\w+\}", r"@xml/(\w+|\$\{\w+\})", r"[\w.]+\s*\?\s*\d+\s*:\s*\d+")
 
 
 def _shown(text: str) -> str:
@@ -87,26 +105,44 @@ def _shown(text: str) -> str:
     return text if ok else HIDDEN
 
 
-def _parse_manifest(app: Path):
+def _catalog(app: Path) -> dict[str, str]:
+    from gradle_project import catalog_versions
+    return catalog_versions(app)
+
+
+CATALOG_PATH = "gradle/libs.versions.toml"
+
+
+def _parse_manifest(app: Path, mod: str = FLUTTER_MODULE):
     """Parse manifest repo (tak tepercaya) tanpa entity eksternal / jaringan. XMLSyntaxError diteruskan."""
     from lxml import etree
     parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False)
-    return etree.parse(str(app / MANIFEST), parser).getroot()
+    return etree.parse(str(app / manifest_path(mod)), parser).getroot()
 
 
-def _read_nsc(app: Path, ref: str | None) -> tuple[dict, str | None]:
+def _read_nsc(app: Path, ref: str | None, mod: str = FLUTTER_MODULE) -> tuple[dict, str | None]:
     """android:networkSecurityConfig="@xml/nama" -> fakta NSC. Kembalikan (fakta, path atau None)."""
     if not ref or not ref.startswith("@xml/") or not NSC_NAME_RX.match(ref[5:]):
         return {}, None
-    rel = f"android/app/src/main/res/xml/{ref[5:]}.xml"
+    rel = f"{mod}/src/main/res/xml/{ref[5:]}.xml"
     p = app / rel
     return (nsc_facts(p.read_text(errors="replace")), rel) if p.is_file() else ({}, None)
 
 
-def config_facts(app: Path) -> dict:
+def _variant_manifests(app: Path, mod: str) -> list[dict]:
+    """Manifest flavor/build type (src/<varian>/AndroidManifest.xml): digabung saat build varian itu, tak dinilai."""
+    src = app / mod / "src"
+    found = sorted(p for p in src.glob("*/AndroidManifest.xml") if p.parent.name not in NON_SHIPPED_SETS) \
+        if src.is_dir() else []
+    return [{"what": p.relative_to(app).as_posix(), "value": "manifest varian", "kind": "variant_manifest",
+             "why": f"digabung ke manifest utama saat build varian {p.parent.name}; isinya tidak dinilai di sini, "
+                    "cek di APK varian itu"} for p in found]
+
+
+def config_facts(app: Path, mod: str = FLUTTER_MODULE) -> dict:
     """Fakta konfigurasi dari source, kunci sama dengan apk_facts. `uncertain` = nilai yang baru
     ditentukan saat build (placeholder) atau tak terbaca."""
-    mani = _parse_manifest(app)
+    mani = _parse_manifest(app, mod)
     app_el = mani.find("application")
     flags, uncertain = {}, []
     for name in APP_FLAGS:
@@ -116,16 +152,17 @@ def config_facts(app: Path) -> dict:
                               "why": "placeholder diisi saat build (manifestPlaceholders); cek nilainya per varian rilis"})
             val = "?"   # bukan None: None berarti "absen = default platform", itu vonis yang salah
         flags[name] = val
-    nsc, nsc_path = _read_nsc(app, flags["networkSecurityConfig"])
+    nsc, nsc_path = _read_nsc(app, flags["networkSecurityConfig"], mod)
     if flags["networkSecurityConfig"] not in (None, "?") and not nsc_path:
         uncertain.append({"what": "android:networkSecurityConfig", "value": _shown(flags["networkSecurityConfig"]),
                           "why": "file NSC tidak ditemukan di res/xml"})
-    sdk = _gradle_sdk(app)
+    sdk = _gradle_sdk(app, mod)
     for name in ("min", "target"):
         if sdk[name] is None:
             uncertain.append({"what": f"{name}Sdk", "value": sdk[name + "_source"],
                               "why": "aturan yang bergantung versi Android (cleartext default, allowBackup, minSdk) "
                                      "dinilai tanpa angka ini; cek nilainya di APK rilis"})
+    uncertain += [] if mod == FLUTTER_MODULE else _variant_manifests(app, mod)
     comps = parse_components(app_el, NS)
     return {
         **comps,
@@ -139,37 +176,41 @@ def config_facts(app: Path) -> dict:
     }
 
 
-def scan(app: Path) -> dict:
-    """Temuan konfigurasi dari source. Tanpa manifest -> found=False (bukan "aman")."""
-    if not (app / MANIFEST).is_file():
-        return {"found": False, "reason": f"{MANIFEST} tidak ada (bukan app Android, atau folder salah)"}
+def scan(app: Path, mod: str = FLUTTER_MODULE) -> dict:
+    """Temuan konfigurasi dari source. `app` = root repo Flutter / root Gradle, `mod` = modul app di dalamnya.
+    Tanpa manifest -> found=False (bukan "aman")."""
+    manifest = manifest_path(mod)
+    if not (app / manifest).is_file():
+        return {"found": False, "reason": f"{manifest} tidak ada (bukan app Android, atau folder salah)"}
     from lxml import etree
     try:
-        facts = config_facts(app)
+        facts = config_facts(app, mod)
     except etree.XMLSyntaxError as e:   # manifest rusak tak boleh menggagalkan scan secret/library
         # pesan parser bisa memuat potongan isi file: cukup nomor barisnya
-        return {"found": False, "reason": f"{MANIFEST} tidak bisa dibaca (XML rusak di baris {e.lineno}); "
+        return {"found": False, "reason": f"{manifest} tidak bisa dibaca (XML rusak di baris {e.lineno}); "
                                           "konfigurasi tidak dicek"}
     F = Findings()
     apply_rules(facts, {}, [], F)
-    findings = [{**x, "source": "source-config", "location": _location(x, facts), "rule_location": x["location"]}
+    findings = [{**x, "source": "source-config", "location": _location(x, facts, manifest), "rule_location": x["location"]}
                 for x in F.items if not x.get("positive")]
-    return {"found": True, "manifest": MANIFEST, "application_id": _application_id(app), "app_label": app_label(app), "nsc": facts["nsc_path"], "sdk": facts["sdk"],
-            "findings": findings, "uncertain": facts["uncertain"], "notes": [MERGER_NOTE]}
+    return {"found": True, "manifest": manifest, "application_id": _application_id(app, mod),
+            "app_label": app_label(app, mod), "nsc": facts["nsc_path"], "sdk": facts["sdk"],
+            "findings": findings, "uncertain": facts["uncertain"],
+            "notes": [MERGER_NOTE if mod == FLUTTER_MODULE else MERGER_NOTE_NATIVE]}
 
 
-def app_label(app: Path) -> str | None:
+def app_label(app: Path, mod: str = FLUTTER_MODULE) -> str | None:
     """Nama app dari source: android:label literal / @string/... di strings.xml, lalu `name:` pubspec."""
     from lxml import etree
     label = None
-    if (app / MANIFEST).is_file():
+    if (app / manifest_path(mod)).is_file():
         try:
-            el = _parse_manifest(app).find("application")
+            el = _parse_manifest(app, mod).find("application")
         except etree.XMLSyntaxError:
             el = None
         label = el.get(NS + "label") if el is not None else None
     if label and label.startswith("@string/"):
-        strings = app / "android/app/src/main/res/values/strings.xml"
+        strings = app / mod / "src/main/res/values/strings.xml"
         m = re.search(rf'<string name="{re.escape(label[8:])}">([^<]+)</string>',
                       strings.read_text(errors="replace")) if strings.is_file() else None
         label = m.group(1).strip() if m else None
@@ -180,21 +221,21 @@ def app_label(app: Path) -> str | None:
     return m.group(1) if m else None
 
 
-def _application_id(app: Path) -> str | None:
+def _application_id(app: Path, mod: str = FLUTTER_MODULE) -> str | None:
     """applicationId literal di gradle app (dipakai mencocokkan repo dengan APK). Variabel = None."""
-    gradle = next((app / g for g in GRADLE_FILES if (app / g).is_file()), None)
+    gradle = next((app / g for g in gradle_files(mod) if (app / g).is_file()), None)
     m = re.search(r'applicationId\s*=?\s*["\']([\w.]+)["\']', gradle.read_text(errors="replace")) if gradle else None
     return m.group(1) if m else None
 
 
-def _location(f: dict, facts: dict) -> str:
+def _location(f: dict, facts: dict, manifest: str = MANIFEST) -> str:
     """Tunjuk file source tempat perbaikan dilakukan."""
     loc = f.get("location", "")
     if "network_security_config" in loc and facts["nsc_path"]:
         return facts["nsc_path"]
     if f["category"] == "MSTG-RESILIENCE-1" and facts["sdk"]["gradle"]:
         return facts["sdk"]["gradle"]
-    return MANIFEST + ("" if loc in ("AndroidManifest", "") or loc.startswith("AndroidManifest") else f" ({loc})")
+    return manifest + ("" if loc in ("AndroidManifest", "") or loc.startswith("AndroidManifest") else f" ({loc})")
 
 
 def _selfcheck() -> None:
@@ -241,7 +282,40 @@ def _selfcheck() -> None:
         assert scan(app)["found"] is False and "tidak bisa dibaca" in scan(app)["reason"], "manifest rusak/entity -> dilewati"
         (app / MANIFEST).unlink()
         assert scan(app)["found"] is False, "tanpa manifest -> found False"
+    _check_native()
     print("source_config selfcheck OK")
+
+
+def _check_native() -> None:
+    """Repo native: modul bukan `app`, SDK dari version catalog, manifest per flavor dicatat tak pasti."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "mobile/src/main/res/xml").mkdir(parents=True)
+        (root / "mobile/src/prod").mkdir()
+        (root / "mobile/src/androidTest").mkdir()
+        (root / "gradle").mkdir()
+        (root / CATALOG_PATH).write_text('[versions]\nminSdk = "26"\ntarget-sdk = "35"\n')
+        (root / "mobile/build.gradle.kts").write_text(
+            'android {\n  defaultConfig {\n    applicationId = "com.contoh.app"\n'
+            '    minSdk = libs.versions.minSdk.get().toInt()\n    targetSdk = libs.versions.target.sdk.get().toInt()\n'
+            '  }\n}\n')
+        (root / manifest_path("mobile")).write_text(
+            '<manifest xmlns:android="http://schemas.android.com/apk/res/android">'
+            '<application android:label="Contoh" android:allowBackup="true"/></manifest>')
+        (root / "mobile/src/prod/AndroidManifest.xml").write_text("<manifest/>")
+        (root / "mobile/src/androidTest/AndroidManifest.xml").write_text("<manifest/>")
+        rep = scan(root, "mobile")
+        assert rep["found"] and rep["manifest"] == "mobile/src/main/AndroidManifest.xml", rep
+        assert rep["sdk"]["min"] == 26 and rep["sdk"]["target"] == 35, rep["sdk"]
+        assert rep["sdk"]["min_source"] == f"{CATALOG_PATH}: minSdk = 26", rep["sdk"]
+        assert rep["application_id"] == "com.contoh.app" and rep["app_label"] == "Contoh"
+        assert [u["what"] for u in rep["uncertain"]] == ["mobile/src/prod/AndroidManifest.xml"], rep["uncertain"]
+        assert any(x["category"] == "MSTG-STORAGE-8" and x["location"].startswith("mobile/src/main")
+                   for x in rep["findings"]), "allowBackup ditunjuk ke manifest modul"
+        assert rep["notes"] == [MERGER_NOTE_NATIVE]
+        (root / "mobile/build.gradle.kts").write_text("android {\n  minSdk = flutter.minSdkVersion\n}\n")
+        assert scan(root, "mobile")["sdk"]["min"] is None, "flutter.* di repo native: tak dibaca dari SDK Flutter"
 
 
 if __name__ == "__main__":

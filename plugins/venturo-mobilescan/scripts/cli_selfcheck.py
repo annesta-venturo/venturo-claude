@@ -100,6 +100,9 @@ def run_selfcheck(ap: argparse.ArgumentParser) -> int:
     cli.gitleaks_run._selfcheck(str(cli.GITLEAKS) if cli.GITLEAKS.is_file() else None)
     import source_config
     source_config._selfcheck()
+    import gradle_project
+    gradle_project._selfcheck()
+    gradle_project._selfcheck_scan(cli.GITLEAKS if cli.GITLEAKS.is_file() else None)
     import osv
     osv._selfcheck()
     import render_source

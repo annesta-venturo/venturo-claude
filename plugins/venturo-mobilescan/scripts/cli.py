@@ -308,18 +308,45 @@ def scan_source(repo: Path, use_gitleaks: bool = True) -> dict | None:
     import osv
     import source_config
     import source_scan
-    if not (repo / "pubspec.yaml").is_file():
-        print(f"pubspec.yaml tak ada di {repo}; tunjuk folder app Flutter (yang berisi pubspec.yaml)",
-              file=sys.stderr)
+    flutter = (repo / "pubspec.yaml").is_file()
+    project = None if flutter else _gradle_project(repo)
+    if not flutter and project is None:
         return None
     try:
-        rep = source_scan.scan(repo, GITLEAKS, use_gitleaks)
+        rep = source_scan.scan(repo, GITLEAKS, use_gitleaks, project)
     except (OSError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
         print(f"scan source gagal: {e}", file=sys.stderr)
         return None
-    rep["config"] = source_config.scan(repo)   # manifest/NSC/gradle: aturan + CVSS sama dengan scan APK
-    rep["libraries"] = osv.scan(repo)          # pubspec.lock vs DB OSV lokal; tanpa jaringan
+    if flutter:
+        rep["config"] = source_config.scan(repo)   # manifest/NSC/gradle: aturan + CVSS sama dengan scan APK
+        rep["libraries"] = osv.scan(repo)          # pubspec.lock vs DB OSV lokal; tanpa jaringan
+        return rep
+    rep["config"] = (source_config.scan(project.root, project.app_module) if project.app_module
+                     else {"found": False, "reason": LIBRARY_REPO_REASON})
+    rep["libraries"] = {"ran": False, "reason": GRADLE_LIBS_REASON}
     return rep
+
+
+LIBRARY_REPO_REASON = ("repo library Android (tanpa modul com.android.application): yang dicek hanya secret "
+                       "dan file kredensial; konfigurasi app dicek di repo app yang memakainya")
+GRADLE_LIBS_REASON = "celah library Gradle belum dicek (dukungan dependensi Gradle menyusul)"
+
+
+def _gradle_project(repo: Path):
+    """Project Gradle untuk --source repo native. None = sudah dilaporkan ke stderr (bukan repo / perlu pilih)."""
+    import gradle_project
+    try:
+        project = gradle_project.detect(repo)
+    except gradle_project.ChooseModule as e:
+        print(str(e), file=sys.stderr)
+        return None
+    except OSError as e:
+        print(f"repo Gradle tak bisa dibaca: {e}", file=sys.stderr)
+        return None
+    if project is None:
+        print(f"{repo} bukan repo Flutter (pubspec.yaml) atau repo Android Gradle (settings.gradle + modul "
+              "com.android.application / com.android.library)", file=sys.stderr)
+    return project
 
 
 def to_json(data) -> str:
@@ -604,7 +631,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("-q", "--quiet", action="store_true", help="output minimal (ringkasan ke stderr)")
     ap.add_argument("--open", action="store_true", help="buka laporan HTML di browser setelah selesai")
     ap.add_argument("--source", metavar="REPO",
-                    help="scan kebocoran dari repo Flutter (gitleaks riwayat+file tanpa membaca nilai secret, file kredensial ter-commit)")
+                    help="scan kebocoran dari repo Flutter atau Android Gradle (gitleaks riwayat+file tanpa membaca nilai "
+                         "secret, file kredensial ter-commit, konfigurasi Android)")
     ap.add_argument("--update-osv", action="store_true",
                     help="unduh database celah library Dart (OSV, ~25 KB) ke ~/.venturo; hanya bila user setuju")
     ap.add_argument("--selfcheck", action="store_true", help="tes aturan classifier + renderer, tanpa APK")
