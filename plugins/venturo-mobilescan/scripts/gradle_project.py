@@ -13,53 +13,56 @@ from pathlib import Path
 
 APP_PLUGIN = "com.android.application"
 LIB_PLUGIN = "com.android.library"
-CONVENTION_APP, CONVENTION_LIB = ".android.application", ".android.library"
+DYNAMIC_FEATURE = "com.android.dynamic-feature"   # modul fitur, ikut dibundel ke app
+CONVENTION_APP, CONVENTION_ANDROID = ".android.application", ".android."   # convention plugin build-logic
+FIREBASE_CONFIG = "google-services.json"
 BUILD_FILES = ("build.gradle.kts", "build.gradle")
 SETTINGS_FILES = ("settings.gradle.kts", "settings.gradle")
 CATALOG = "gradle/libs.versions.toml"
 SKIP_DIRS = frozenset({"build", ".gradle", ".git", ".idea", "node_modules", "buildSrc", "build-logic"})
 MAX_DEPTH = 3   # modul Gradle biasanya 1-2 tingkat (app/, feature/login/); lebih dalam = bukan modul
 # source set yang tidak ikut APK rilis
-TEST_SOURCE_SETS = re.compile(r"^(test|androidTest|testFixtures|testDebug|testRelease|androidTestDebug)\w*$")
+TEST_SOURCE_SETS = re.compile(r"^(test|androidTest|testFixtures)([A-Z]\w*)?$")   # flavor `testing` tetap ikut APK
 # plugin Secrets Gradle: isi file ini masuk BuildConfig/manifest, jadi ikut APK
 SECRETS_PLUGIN_FILES = ("secrets.properties", "local.defaults.properties")
 _COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
 
 
-def _plugin_aliases(root: Path) -> dict[str, str]:
-    """alias version catalog -> id plugin, mis. `android.application` -> com.android.application."""
+def _catalog_table(root: Path, name: str) -> dict:
+    """Tabel [name] version catalog; rusak / bukan tabel = {} (file repo tak tepercaya, jangan crash)."""
     p = root / CATALOG
     try:
-        plugins = tomllib.loads(p.read_text(errors="replace")).get("plugins", {}) if p.is_file() else {}
-    except tomllib.TOMLDecodeError:
+        table = tomllib.loads(p.read_text(errors="replace")).get(name, {}) if p.is_file() else {}
+    except (tomllib.TOMLDecodeError, OSError):
         return {}
+    return table if isinstance(table, dict) else {}
+
+
+def _plugin_aliases(root: Path) -> dict[str, str]:
+    """alias version catalog -> id plugin, mis. `android.application` -> com.android.application."""
     out = {}
-    for alias, spec in plugins.items():
-        pid = spec.get("id") if isinstance(spec, dict) else str(spec).split(":")[0]
-        if pid:
+    for alias, spec in _catalog_table(root, "plugins").items():
+        pid = spec.get("id") if isinstance(spec, dict) else spec.split(":")[0] if isinstance(spec, str) else None
+        if isinstance(pid, str) and pid:
             out[re.sub(r"[-_]", ".", alias)] = pid
     return out
 
 
 def catalog_versions(root: Path) -> dict[str, str]:
     """[versions] version catalog, kunci dinormalisasi seperti accessor Gradle (minSdk, min-sdk -> min.sdk)."""
-    p = root / CATALOG
-    try:
-        vers = tomllib.loads(p.read_text(errors="replace")).get("versions", {}) if p.is_file() else {}
-    except tomllib.TOMLDecodeError:
-        return {}
-    return {re.sub(r"[-_]", ".", k): str(v) for k, v in vers.items() if isinstance(v, (str, int))}
+    return {re.sub(r"[-_]", ".", k): str(v) for k, v in _catalog_table(root, "versions").items()
+            if isinstance(v, (str, int)) and not isinstance(v, bool)}
 
 
 def module_kind(build_text: str, aliases: dict[str, str]) -> str | None:
     """"app", "library", atau None dari isi build.gradle(.kts) (komentar dibuang dulu)."""
     text = _COMMENT.sub("", build_text)
-    ids = set(re.findall(r"""(?:id\s*\(?\s*|apply\s+plugin\s*:\s*)["']([\w.\-]+)["']""", text))
-    ids |= {aliases.get(a, "") for a in re.findall(r"alias\s*\(\s*libs\.plugins\.([\w.]+)", text)}
+    ids = set(re.findall(r"""(?:\bid\s*\(?\s*|\bapply\s*\(?\s*plugin\s*[:=]\s*)["']([\w.\-]+)["']""", text))
+    ids |= {aliases.get(a, "") for a in re.findall(r"\balias\s*\(\s*libs\.plugins\.([\w.]+)", text)}
     # convention plugin build-logic (mis. `nowinandroid.android.application`) membungkus plugin AGP yang sama
     if any(i == APP_PLUGIN or i.endswith(CONVENTION_APP) for i in ids):
         return "app"
-    return "library" if any(i == LIB_PLUGIN or i.endswith(CONVENTION_LIB) for i in ids) else None
+    return "library" if any(i in (LIB_PLUGIN, DYNAMIC_FEATURE) or CONVENTION_ANDROID in i for i in ids) else None
 
 
 def _build_file(d: Path) -> Path | None:
@@ -83,7 +86,9 @@ def modules(root: Path) -> dict[str, str]:
     for dp, dirs, _ in os.walk(root):
         d = Path(dp)
         depth = len(d.relative_to(root).parts)
-        dirs[:] = [] if depth >= MAX_DEPTH else sorted(x for x in dirs if x not in SKIP_DIRS and not x.startswith("."))
+        # nama folder berkarakter kontrol (mis. escape ANSI) tak boleh sampai ke terminal / laporan
+        dirs[:] = [] if depth >= MAX_DEPTH else sorted(x for x in dirs if x not in SKIP_DIRS
+                                                       and not x.startswith(".") and x.isprintable())
         bf = _build_file(d) if depth else None
         if bf and (kind := module_kind(bf.read_text(errors="replace"), aliases)):
             out[d.relative_to(root).as_posix()] = kind
@@ -109,13 +114,15 @@ class Project:
             if sub.startswith("src/"):
                 parts = sub.split("/")
                 return len(parts) > 2 and not TEST_SOURCE_SETS.match(parts[1])
-            if sub in BUILD_FILES or (m == self.app_module and sub == "google-services.json"):
+            if sub in BUILD_FILES or (m == self.app_module and sub == FIREBASE_CONFIG):
                 return True
         return False
 
     def ignored_roots(self) -> list[str]:
-        """Folder yang boleh dibuka saat mencari file di-gitignore yang tetap ikut APK."""
-        return [f"{m}/src/" for m in self.modules] + [f"{self.app_module}/"] * bool(self.app_module)
+        """Folder / file yang boleh dibuka saat mencari file di-gitignore yang tetap ikut APK. Bukan folder modul
+        utuh: build/ modul bisa berukuran GB."""
+        return ([f"{m}/src/" for m in self.modules] + [f"{m}/{b}" for m in self.modules for b in BUILD_FILES]
+                + [f"{self.app_module}/{FIREBASE_CONFIG}"] * bool(self.app_module) + list(SECRETS_PLUGIN_FILES))
 
 
 class ChooseModule(ValueError):
@@ -142,6 +149,25 @@ def detect(repo: Path, stop: Path | None = None) -> Project | None:
     return Project(root, apps[0] if apps else None, mods)
 
 
+def _check_plugin_forms() -> None:
+    """Bentuk pemasangan plugin lain, source set mirip tes, dan version catalog rusak (review independen)."""
+    import tempfile
+    assert module_kind('apply(plugin = "com.android.application")', {}) == "app", "Kotlin DSL apply()"
+    assert module_kind('plugins { id("com.android.dynamic-feature") }', {}) == "library", "dynamic feature"
+    assert module_kind('plugins { id("nowinandroid.android.feature") }', {}) == "library", "convention feature"
+    assert module_kind('fooId("com.android.application")', {}) is None, "bukan pemanggilan id()"
+    assert not TEST_SOURCE_SETS.match("testing") and not TEST_SOURCE_SETS.match("testnet"), "flavor test*"
+    assert TEST_SOURCE_SETS.match("testDebug") and TEST_SOURCE_SETS.match("androidTestStagingDebug")
+    with tempfile.TemporaryDirectory() as t:
+        (Path(t) / "gradle").mkdir()
+        for bad in ('plugins = 3\nversions = "x"\n', '[plugins]\na = { id = 5 }\nb = 7\n[versions]\nok = true\n'):
+            (Path(t) / CATALOG).write_text(bad)
+            assert _plugin_aliases(Path(t)) == {} and catalog_versions(Path(t)) == {}, bad
+    p = Project(Path("/x"), "app", {"app": "app"})
+    assert "app/" not in p.ignored_roots() and not any(r.startswith("app/build/") for r in p.ignored_roots()), \
+        "folder build/ modul jangan dijelajahi"
+
+
 def _selfcheck() -> None:
     import tempfile
     al = {"android.application": APP_PLUGIN}
@@ -153,6 +179,7 @@ def _selfcheck() -> None:
                        {"nia.android.application": "nowinandroid.android.application"}) == "app", "convention plugin"
     assert module_kind('plugins { id("nowinandroid.android.library") }', {}) == "library"
     assert module_kind('// id("com.android.application")\nplugins { id("kotlin") }', {}) is None, "komentar"
+    _check_plugin_forms()
     with tempfile.TemporaryDirectory() as t:
         r = Path(t)
         (r / "settings.gradle.kts").write_text('include(":mobile", ":core", ":wear")\n')

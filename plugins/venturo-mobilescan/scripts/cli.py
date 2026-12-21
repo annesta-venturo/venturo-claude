@@ -353,7 +353,8 @@ def _gradle_project(repo: Path):
     """Project Gradle untuk --source repo native. None = sudah dilaporkan ke stderr (bukan repo / perlu pilih)."""
     import gradle_project
     try:
-        project = gradle_project.detect(repo, _git_toplevel(repo))
+        # batas atas: root git; bukan repo git = folder yang ditunjuk saja (jangan naik ke ~ atau /)
+        project = gradle_project.detect(repo, _git_toplevel(repo) or repo)
     except gradle_project.ChooseModule as e:
         print(str(e), file=sys.stderr)
         return None
