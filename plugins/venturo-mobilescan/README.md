@@ -213,6 +213,8 @@ Secret dan file kredensial di luar folder itu tetap dilaporkan, tapi di bagian t
   (rakit laporan), `render.py` (HTML, dipakai APK & iOS), `render_source.py` (HTML scan source / gabungan, hanya bila diminta), `merge.py`
   (gabung APK + source jadi satu laporan, deterministik), `history.py` (ID temuan tetap,
   riwayat scan lokal, perbandingan, status; hanya stdlib), `source_scan.py` (scan repo),
+  `gradle_project.py` (repo Android Gradle: modul app dan file yang ikut APK), `version_match.py` (versi APK
+  vs repo), `cross_platform.py` (deteksi app React Native/Cordova/Xamarin/Unity),
   `ios_bridge.py` (jembatan: petakan temuan iOS ke skema `Findings` + skor di sini),
   `ios/` (alur pemeriksaan IPA dan modul analisis di bawah).
   `firebase_guidance.py` menyimpan panduan verifikasi Firebase untuk kedua platform. Cek mandiri:

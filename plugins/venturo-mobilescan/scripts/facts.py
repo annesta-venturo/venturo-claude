@@ -12,6 +12,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+import cross_platform
 import gitleaks_run
 from findings import host_only, looks_random, safe_scheme, safe_version
 
@@ -225,7 +226,7 @@ def apk_facts(apk_path: str) -> dict:
         "nsc": _active_nsc(a, _app_attr(app, "networkSecurityConfig")),
         "deeplinks": comps["deeplinks"],
         "is_flutter": any("libflutter.so" in n for n in a.get_files()),
-        "cross_platform": detect_cross_platform(a.get_files()),
+        "cross_platform": cross_platform.detect(a.get_files()),
         "libapp_too_large": _libapp_too_large(apk_path),
         "android_plugins": android_plugins(a.get_all_dex()),
         "security_libs": detect_security_libs(
@@ -285,27 +286,6 @@ def detect_security_libs(so_names: set[str]) -> list[dict]:
     """Cocokkan basename .so dgn tabel lib keamanan. Deterministik, tanpa RE."""
     return [{"so": so, "label": label, "cls": cls}
             for so, label, cls in _SEC_LIBS if so in so_names]
-
-
-# App lintas platform: logika utamanya TIDAK di DEX/libapp.so, jadi skor dari bagian yang terbaca menyesatkan.
-# Dikenali dari nama file di APK yang khas framework itu (path penuh atau basename .so).
-CROSS_PLATFORM = {
-    "react-native": ("React Native", "file JavaScript (assets/index.android.bundle)",
-                     {"assets/index.android.bundle"}, {"libreactnativejni.so", "libreactnative.so"}),
-    "cordova": ("Cordova/Ionic/Capacitor", "file HTML/JavaScript di folder assets/www atau assets/public",
-                {"assets/www/cordova.js", "assets/public/cordova.js", "assets/capacitor.config.json"}, set()),
-    "xamarin": ("Xamarin/.NET MAUI", "assembly C# (.dll) yang dijalankan runtime Mono",
-                set(), {"libmonodroid.so", "libmonosgen-2.0.so", "libxamarin-app.so"}),
-    "unity": ("Unity", "kode C# game yang dikompilasi ke libil2cpp.so atau .dll Mono",
-              set(), {"libunity.so", "libil2cpp.so"}),
-}
-
-
-def detect_cross_platform(names: list[str]) -> list[str]:
-    """Kunci CROSS_PLATFORM yang penandanya ada di daftar file APK, urut tetap."""
-    paths = set(names)
-    so = {n.rsplit("/", 1)[-1] for n in names if n.endswith(".so")}
-    return [k for k, (_, _, files, libs) in CROSS_PLATFORM.items() if paths & files or so & libs]
 
 
 # Secret berketepatan-TINGGI yang bisa terkubur di snapshot Dart (libapp.so). gitleaks

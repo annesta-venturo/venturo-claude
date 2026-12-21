@@ -272,16 +272,7 @@ def _selfcheck() -> None:
                    ("medium", "keduanya", "android/app/src/main/AndroidManifest.xml (.Pay)"),
                    ("medium", "apk", None),
                    ("low", "source", "android/app/build.gradle")], got
-    mids = [x["mid"] for x in m["merged"]]
-    assert len(set(mids)) == len(mids) and all(i.startswith("M-") for i in mids), mids
-    extra = {"id": "F011", "severity": "high", "category": "MSTG-CODE-9", "title": "Baru", "location": "x"}
-    assert set(mids) <= {x["mid"] for x in merge({**apk, "findings": [extra] + apk["findings"]}, src)["merged"]}, \
-        "ID tetap: temuan baru tidak menggeser ID temuan lain"
     assert m["merged"][3]["location"] == "io.plugin.Receiver", "komponen plugin hanya di APK"
-    bk = {"id": "F009", "severity": "medium", "category": "MSTG-STORAGE-8", "title": "Backup", "location": "AndroidManifest"}
-    m2 = merge({**apk, "findings": apk["findings"] + [bk]}, src)
-    assert [x["fix_in"] for x in m2["merged"] if x["title"] == "Backup"] == [
-        "android/app/src/main/AndroidManifest.xml (android:allowBackup=${allowBackup}, nilainya diisi manifestPlaceholders di gradle)"]
     assert m["package_match"] is True and m["summary"]["score"] == 61, "skor = skor APK"
     assert [u["apk_value"] for u in m["uncertain"]] == ["absen (default platform)", 24], m["uncertain"]
     assert len(m["good"]) == 1 and not any(x.get("positive") for x in m["merged"]), "positif dipisah"
@@ -291,19 +282,57 @@ def _selfcheck() -> None:
     mp = merge({**apk, "findings": [plug] + apk["findings"]}, src)
     assert [x["location"] for x in mp["merged"] if x["origin"] == "keduanya" and x["title"] == "Exported"] == ["com.x.Pay"], \
         "komponen app harus menang atas komponen plugin bernama sama"
-    dbg = {"id": "F010", "severity": "high", "category": "MSTG-CODE-1", "title": "Debug", "location": "META-INF",
-           "cvss": {"id": "DEBUG_SIGNED"}}
-    m3 = merge({**apk, "findings": apk["findings"] + [dbg]}, {**src, "config": {**src["config"], "sdk": {"gradle": "android/app/build.gradle"}}})
-    assert [x["fix_in"] for x in m3["merged"] if x["title"] == "Debug"] == ["android/app/build.gradle (signingConfigs.release)"]
     assert merge({**apk, "target": {**apk["target"], "package": "com.y"}}, src)["package_match"] is False
-    sfx = [".staging", ".debug"]
-    assert package_match("com.x", sfx, "com.x.staging.debug") and package_match("com.x", sfx, "com.x.debug")
-    assert package_match("com.x", sfx, "com.x.prod") is False and package_match("com.x", [], "com.x.debug") is False
+    _selfcheck_ids(apk, src, m)
+    _selfcheck_fix_in(apk, src)
+    _selfcheck_secret_ids()
+    _selfcheck_package_match()
+    print("merge selfcheck OK")
+
+
+def _selfcheck_ids(apk: dict, src: dict, m: dict) -> None:
+    """M-ID unik dan tetap (temuan baru tak menggeser ID lain); `id` = M-ID, ID asal tetap ada."""
+    mids = [x["mid"] for x in m["merged"]]
+    assert len(set(mids)) == len(mids) and all(i.startswith("M-") for i in mids), mids
+    extra = {"id": "F011", "severity": "high", "category": "MSTG-CODE-9", "title": "Baru", "location": "x"}
+    assert set(mids) <= {x["mid"] for x in merge({**apk, "findings": [extra] + apk["findings"]}, src)["merged"]}, \
+        "ID tetap: temuan baru tidak menggeser ID temuan lain"
     # laporan gabungan: `id` = M-ID (yang dicatat riwayat), ID asal tetap ada
     assert all(x["id"] == x["mid"] for x in m["merged"]), "id gabungan harus sama dengan yang dicatat riwayat"
     assert {x["origin_id"] for x in m["merged"] if x["origin"] == "apk"} <= {f["id"] for f in apk["findings"]}
-    _selfcheck_secret_ids()
-    print("merge selfcheck OK")
+
+
+def _selfcheck_fix_in(apk: dict, src: dict) -> None:
+    """Tempat memperbaiki temuan APK saja: placeholder manifest (modul Flutter / native) dan signing gradle."""
+    bk = {"id": "F009", "severity": "medium", "category": "MSTG-STORAGE-8", "title": "Backup", "location": "AndroidManifest"}
+    with_bk = {**apk, "findings": apk["findings"] + [bk]}
+    note = "(android:allowBackup=${allowBackup}, nilainya diisi manifestPlaceholders di gradle)"
+    m2 = merge(with_bk, src)
+    assert [x["fix_in"] for x in m2["merged"] if x["title"] == "Backup"] == [f"{MANIFEST} {note}"]
+    native_manifest = "mobile/src/main/AndroidManifest.xml"
+    variant = {"what": "mobile/src/prod/AndroidManifest.xml", "value": "manifest varian", "why": "w",
+               "kind": "variant_manifest"}
+    nat_src = {**src, "config": {**src["config"], "manifest": native_manifest,
+                                 "uncertain": src["config"]["uncertain"] + [variant]}}
+    mn = merge(with_bk, nat_src)
+    assert [x["fix_in"] for x in mn["merged"] if x["title"] == "Backup"] == [f"{native_manifest} {note}"], \
+        "repo native: perbaikan placeholder di manifest modul app"
+    assert mn["uncertain"][-1]["apk_value"].startswith("lihat temuan APK"), "manifest varian dijawab manifest APK"
+    dbg = {"id": "F010", "severity": "high", "category": "MSTG-CODE-1", "title": "Debug", "location": "META-INF",
+           "cvss": {"id": "DEBUG_SIGNED"}}
+    m3 = merge({**apk, "findings": apk["findings"] + [dbg]},
+               {**src, "config": {**src["config"], "sdk": {"gradle": "android/app/build.gradle"}}})
+    assert [x["fix_in"] for x in m3["merged"] if x["title"] == "Debug"] == ["android/app/build.gradle (signingConfigs.release)"]
+
+
+def _selfcheck_package_match() -> None:
+    """Paket APK = applicationId + suffix flavor dan/atau build type (FEI-143)."""
+    sfx = [".staging", ".debug"]
+    for pkg in ("com.x", "com.x.debug", "com.x.staging.debug"):
+        assert package_match("com.x", sfx, pkg), pkg
+    for pkg in ("com.x.prod", "com.xy"):
+        assert package_match("com.x", sfx, pkg) is False, pkg
+    assert package_match("com.x", [], "com.x.debug") is False and package_match(None, sfx, "com.x") is None
 
 
 def _selfcheck_secret_ids() -> None:

@@ -11,13 +11,14 @@ import json
 import re
 from datetime import datetime, timezone
 
-from facts import (_facts_from_text, nsc_facts, android_plugins, _loc_stream, _nsc_cleartext_domains, apk_facts, detect_security_libs, mine_strings, CROSS_PLATFORM,
+from facts import (_facts_from_text, nsc_facts, android_plugins, _loc_stream, _nsc_cleartext_domains, apk_facts, detect_security_libs, mine_strings,
                    parse_components, run_gitleaks, GitleaksSkipped, scan_backend_keys, scan_embedded_secrets)
 from findings import safe_version, MAX_SCORE, CONF_FACTOR, DANGEROUS, HIGH_FLOOR, HIGH_SOFT_CAP, SEV_PENALTY, Findings, compute_score
 from rules import apply_rules, rasp_view
 from rules_dart import NOT_OBF_TITLE, _backend_key_findings
 from dex_strings import SRC_DEX, mine_dex
 from controls import apk_controls as _controls, is_native
+import cross_platform
 
 UNSCORED_DEX_BLIND = "kode Kotlin/Java (DEX) tak terbaca"
 UNSCORED_DART_BLIND = ("kode Dart tak terbaca (tak ada libapp.so, biasanya build debug, atau libapp.so melebihi "
@@ -77,7 +78,7 @@ def _apk_target(facts: dict) -> dict:
                      "allowBackup": facts.get("allow_backup_attr"),
                      "networkSecurityConfig": bool((facts.get("nsc") or {}).get("found"))},
         # hanya bila ada, supaya JSON app biasa tidak berubah
-        **({"cross_platform": [CROSS_PLATFORM[k][0] for k in facts["cross_platform"]]}
+        **({"cross_platform": cross_platform.labels(facts["cross_platform"])}
            if facts.get("cross_platform") else {}),
     }
 
@@ -88,18 +89,10 @@ def _static_tools(re_facts: dict, F) -> list:
             + ([code] if re_facts else []))
 
 
-def _cross_platform_reason(keys: list[str], flutter: bool) -> str:
-    labels = " + ".join(CROSS_PLATFORM[k][0] for k in keys)
-    where = "; ".join(CROSS_PLATFORM[k][1] for k in keys)
-    reader = "kode Dart (libapp.so)" if flutter else "kode Kotlin/Java (DEX)"
-    return (f"app dibuat dengan {labels}: logika utamanya ada di {where}, sedangkan scanner hanya membaca "
-            f"{reader}; skor dari bagian yang terbaca bisa terlihat aman padahal sebagian besar app belum diperiksa")
-
-
 def _unscored_reason(facts: dict, re_facts: dict) -> str | None:
     """Alasan APK tak diberi skor, None = dinilai. Lintas platform dicek dulu karena alasannya paling spesifik."""
     if facts.get("cross_platform"):
-        return _cross_platform_reason(facts["cross_platform"], bool(facts.get("is_flutter")))
+        return cross_platform.unscored_reason(facts["cross_platform"], bool(facts.get("is_flutter")))
     if re_facts:
         return None
     return UNSCORED_DEX_BLIND if is_native(facts) else UNSCORED_DART_BLIND
@@ -584,14 +577,6 @@ def _check_report_summary(facts, re_facts, F, goods) -> dict:
 
 def _check_cross_platform(facts) -> None:
     """App lintas platform tak diberi skor walau DEX/libapp.so terbaca; alasan menyebut framework + letak kode."""
-    from facts import detect_cross_platform
-    assert detect_cross_platform(["assets/index.android.bundle", "classes.dex"]) == ["react-native"]
-    assert detect_cross_platform(["lib/arm64-v8a/libreactnative.so"]) == ["react-native"], "RN 0.76+"
-    assert detect_cross_platform(["assets/public/cordova.js"]) == ["cordova"], "Capacitor"
-    assert detect_cross_platform(["lib/x86/libmonodroid.so"]) == ["xamarin"]
-    assert detect_cross_platform(["lib/arm64-v8a/libil2cpp.so", "lib/arm64-v8a/libunity.so"]) == ["unity"]
-    assert detect_cross_platform(["lib/arm64-v8a/libflutter.so", "lib/arm64-v8a/libapp.so",
-                                  "assets/www/index.html", "classes.dex"]) == [], "Flutter/native biasa"
     rn = build("r.apk", {**facts, "is_flutter": False, "cross_platform": ["react-native"]},
                {"re_source": "dex-strings", "app_classes": 3}, Findings())
     reason = rn["summary"]["unscored_reason"]

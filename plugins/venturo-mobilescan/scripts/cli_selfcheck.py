@@ -80,6 +80,15 @@ def _check_remember() -> None:
         assert [f["id"] for f in diff["fixed"]] == ["S-1"] and cli.history_line(diff).endswith("0 baru, 1 beres, 0 masih ada")
 
 
+def _check_native_source_modules() -> None:
+    """Modul FEI-143: deteksi app lintas platform dan repo Android Gradle (+ scan ujung ke ujung)."""
+    import cross_platform
+    import gradle_project
+    cross_platform._selfcheck()
+    gradle_project._selfcheck()
+    gradle_project._selfcheck_scan(cli.GITLEAKS if cli.GITLEAKS.is_file() else None)
+
+
 def run_selfcheck(ap: argparse.ArgumentParser) -> int:
     """--selfcheck: tes aturan, renderer, dan modul lain tanpa APK, lalu tampilkan doctor."""
     if not cli.check_python()[0]:   # tes aturan butuh lib wajib (cvss); tanpa itu tampilkan `cara:` saja
@@ -100,9 +109,7 @@ def run_selfcheck(ap: argparse.ArgumentParser) -> int:
     cli.gitleaks_run._selfcheck(str(cli.GITLEAKS) if cli.GITLEAKS.is_file() else None)
     import source_config
     source_config._selfcheck()
-    import gradle_project
-    gradle_project._selfcheck()
-    gradle_project._selfcheck_scan(cli.GITLEAKS if cli.GITLEAKS.is_file() else None)
+    _check_native_source_modules()
     import osv
     osv._selfcheck()
     import render_source

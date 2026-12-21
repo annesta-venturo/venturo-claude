@@ -160,14 +160,12 @@ def _selfcheck() -> None:
         assert p.app_module == "mobile" and p.modules == {"core": "library", "mobile": "app"}, p
         assert catalog_versions(r) == {"min.sdk": "24"}
         assert detect(r / "mobile").app_module == "mobile", "--source ke folder modul"
-        ships = {x: p.ships(x) for x in ("mobile/src/main/res/values/strings.xml", "mobile/src/prod/java/A.kt",
-                                         "core/src/main/kotlin/K.kt", "mobile/build.gradle.kts",
-                                         "mobile/google-services.json", "secrets.properties",
-                                         "local.defaults.properties",
-                                         "mobile/src/test/java/T.kt", "mobile/src/androidTest/java/T.kt",
-                                         "core/build.gradle.kts", "server/src/main/A.java", "build.gradle.kts",
-                                         "mobile/src/main")}
-        assert [k for k, v in ships.items() if v] == list(ships)[:7], ships
+        shipped = ("mobile/src/main/res/values/strings.xml", "mobile/src/prod/java/A.kt", "core/src/main/kotlin/K.kt",
+                   "mobile/build.gradle.kts", "mobile/google-services.json", *SECRETS_PLUGIN_FILES)
+        not_shipped = ("mobile/src/test/java/T.kt", "mobile/src/androidTest/java/T.kt", "core/build.gradle.kts",
+                       "server/src/main/A.java", "build.gradle.kts", "mobile/src/main")
+        assert all(p.ships(x) for x in shipped) and not any(p.ships(x) for x in not_shipped), \
+            {x: p.ships(x) for x in shipped + not_shipped}
         (r / "wear").mkdir()
         (r / "wear" / "build.gradle").write_text("apply plugin: 'com.android.application'\n")
         try:

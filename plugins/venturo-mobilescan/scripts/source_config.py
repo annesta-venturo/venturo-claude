@@ -30,6 +30,7 @@ NON_SHIPPED_SETS = ("main", "test", "androidTest", "testFixtures")
 FLUTTER_EXT = "packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt"
 PLACEHOLDER_RX = re.compile(r"\$\{[^}]+\}")
 APP_FLAGS = ("usesCleartextTraffic", "allowBackup", "debuggable", "networkSecurityConfig")
+XML_REF = "@xml/"
 NSC_NAME_RX = re.compile(r"^[A-Za-z0-9_]+$")   # nama resource Android; cegah @xml/../.. keluar dari res/xml
 MERGER_NOTE = ("Komponen dan izin dari plugin Flutter baru digabung saat build (manifest merger), "
                "jadi hanya terlihat di scan APK.")
@@ -70,6 +71,26 @@ def _flutter_sdk(app: Path) -> tuple[Path | None, str]:
     return None, "Flutter SDK tidak ditemukan"
 
 
+def _raw_sdk(text: str, name: str) -> str | None:
+    """Nilai mentah `minSdk` / `targetSdk` (juga `...Version`) di gradle, tanpa komentar."""
+    m = re.search(rf"^\s*{name}Sdk(?:Version)?\s*=?\s*(.+?)\s*$", text, re.M)
+    return re.sub(r"\s*(//|/\*).*$", "", m.group(1)) if m else None   # komentar gradle bisa berisi apa saja
+
+
+def _sdk_value(raw: str | None, ctx: dict, flutter_key: str) -> tuple[int | None, str]:
+    """(angka, asal angka) dari nilai mentah: literal, version catalog, atau `flutter.*` (repo Flutter saja)."""
+    if raw and raw.isdigit():
+        return int(raw), f"{ctx['gradle']}: {raw}"
+    cm = CATALOG_RX.fullmatch(raw) if raw else None
+    if cm and ctx["catalog"].get(cm.group(1), "").isdigit():
+        val = int(ctx["catalog"][cm.group(1)])
+        return val, f"{CATALOG_PATH}: {cm.group(1)} = {val}"
+    if raw and ctx["flutter"] and raw.startswith("flutter."):
+        val = _sdk_from_flutter(ctx["sdk_dir"], flutter_key)
+        return val, f"{_shown(raw)} -> {val or '?'} ({ctx['sdk_label']})"
+    return None, f"tidak terbaca ({_shown(raw) if raw else 'tidak ada'})"
+
+
 def _gradle_sdk(app: Path, mod: str = FLUTTER_MODULE) -> dict:
     """minSdk/targetSdk dari gradle app. Angka literal dipakai; `flutter.*` dibaca dari SDK, `libs.versions.*`
     dari version catalog; ekspresi lain (mis. `cond ? 24 : 23`) = tidak diketahui."""
@@ -77,21 +98,11 @@ def _gradle_sdk(app: Path, mod: str = FLUTTER_MODULE) -> dict:
     text = gradle.read_text(errors="replace") if gradle else ""
     flutter = mod == FLUTTER_MODULE
     sdk_dir, sdk_label = _flutter_sdk(app) if flutter else (None, "")
-    catalog = {} if flutter else _catalog(app)
-    out = {"gradle": gradle.relative_to(app).as_posix() if gradle else None}
+    ctx = {"gradle": gradle.relative_to(app).as_posix() if gradle else None, "flutter": flutter,
+           "sdk_dir": sdk_dir, "sdk_label": sdk_label, "catalog": {} if flutter else _catalog(app)}
+    out = {"gradle": ctx["gradle"]}
     for name, flutter_key in (("min", "minSdkVersion"), ("target", "targetSdkVersion")):
-        m = re.search(rf"^\s*{name}Sdk(?:Version)?\s*=?\s*(.+?)\s*$", text, re.M)
-        raw = re.sub(r"\s*(//|/\*).*$", "", m.group(1)) if m else None   # komentar gradle bisa berisi apa saja
-        if raw and raw.isdigit():
-            out[name], out[name + "_source"] = int(raw), f"{out['gradle']}: {raw}"
-        elif raw and (cm := CATALOG_RX.fullmatch(raw)) and catalog.get(cm.group(1), "").isdigit():
-            out[name] = int(catalog[cm.group(1)])
-            out[name + "_source"] = f"{CATALOG_PATH}: {cm.group(1)} = {out[name]}"
-        elif raw and flutter and raw.startswith("flutter."):
-            out[name] = _sdk_from_flutter(sdk_dir, flutter_key)
-            out[name + "_source"] = f"{_shown(raw)} -> {out[name] or '?'} ({sdk_label})"
-        else:
-            out[name], out[name + "_source"] = None, f"tidak terbaca ({_shown(raw) if raw else 'tidak ada'})"
+        out[name], out[name + "_source"] = _sdk_value(_raw_sdk(text, name), ctx, flutter_key)
     return out
 
 
@@ -122,9 +133,10 @@ def _parse_manifest(app: Path, mod: str = FLUTTER_MODULE):
 
 def _read_nsc(app: Path, ref: str | None, mod: str = FLUTTER_MODULE) -> tuple[dict, str | None]:
     """android:networkSecurityConfig="@xml/nama" -> fakta NSC. Kembalikan (fakta, path atau None)."""
-    if not ref or not ref.startswith("@xml/") or not NSC_NAME_RX.match(ref[5:]):
+    name = ref[len(XML_REF):] if ref and ref.startswith(XML_REF) else ""
+    if not NSC_NAME_RX.match(name):
         return {}, None
-    rel = f"{mod}/src/main/res/xml/{ref[5:]}.xml"
+    rel = f"{mod}/src/main/res/xml/{name}.xml"
     p = app / rel
     return (nsc_facts(p.read_text(errors="replace")), rel) if p.is_file() else ({}, None)
 
@@ -139,11 +151,8 @@ def _variant_manifests(app: Path, mod: str) -> list[dict]:
                     "cek di APK varian itu"} for p in found]
 
 
-def config_facts(app: Path, mod: str = FLUTTER_MODULE) -> dict:
-    """Fakta konfigurasi dari source, kunci sama dengan apk_facts. `uncertain` = nilai yang baru
-    ditentukan saat build (placeholder) atau tak terbaca."""
-    mani = _parse_manifest(app, mod)
-    app_el = mani.find("application")
+def _app_flags(app_el) -> tuple[dict, list[dict]]:
+    """Atribut <application> yang dinilai; placeholder `${...}` = "?" + dicatat tak pasti."""
     flags, uncertain = {}, []
     for name in APP_FLAGS:
         val = app_el.get(NS + name) if app_el is not None else None
@@ -152,16 +161,28 @@ def config_facts(app: Path, mod: str = FLUTTER_MODULE) -> dict:
                               "why": "placeholder diisi saat build (manifestPlaceholders); cek nilainya per varian rilis"})
             val = "?"   # bukan None: None berarti "absen = default platform", itu vonis yang salah
         flags[name] = val
+    return flags, uncertain
+
+
+def _sdk_uncertain(sdk: dict) -> list[dict]:
+    return [{"what": f"{name}Sdk", "value": sdk[name + "_source"],
+             "why": "aturan yang bergantung versi Android (cleartext default, allowBackup, minSdk) "
+                    "dinilai tanpa angka ini; cek nilainya di APK rilis"}
+            for name in ("min", "target") if sdk[name] is None]
+
+
+def config_facts(app: Path, mod: str = FLUTTER_MODULE) -> dict:
+    """Fakta konfigurasi dari source, kunci sama dengan apk_facts. `uncertain` = nilai yang baru
+    ditentukan saat build (placeholder) atau tak terbaca."""
+    mani = _parse_manifest(app, mod)
+    app_el = mani.find("application")
+    flags, uncertain = _app_flags(app_el)
     nsc, nsc_path = _read_nsc(app, flags["networkSecurityConfig"], mod)
     if flags["networkSecurityConfig"] not in (None, "?") and not nsc_path:
         uncertain.append({"what": "android:networkSecurityConfig", "value": _shown(flags["networkSecurityConfig"]),
                           "why": "file NSC tidak ditemukan di res/xml"})
     sdk = _gradle_sdk(app, mod)
-    for name in ("min", "target"):
-        if sdk[name] is None:
-            uncertain.append({"what": f"{name}Sdk", "value": sdk[name + "_source"],
-                              "why": "aturan yang bergantung versi Android (cleartext default, allowBackup, minSdk) "
-                                     "dinilai tanpa angka ini; cek nilainya di APK rilis"})
+    uncertain += _sdk_uncertain(sdk)
     uncertain += [] if mod == FLUTTER_MODULE else _variant_manifests(app, mod)
     comps = parse_components(app_el, NS)
     return {
@@ -288,21 +309,29 @@ def _selfcheck() -> None:
         assert any(x["location"].endswith("(.Pay)") for x in rep["findings"]), "komponen ter-ekspor ditunjuk"
         assert rep["sdk"]["target"] == 35 and rep["sdk"]["min"] == 24, rep["sdk"]
         assert all(x["source"] == "source-config" and not x.get("positive") for x in rep["findings"])
-        # gradle flutter.* tanpa SDK terbaca -> tidak diketahui (bukan angka karangan)
-        (app / "android/app/build.gradle.kts").write_text("android {\n  targetSdk = flutter.targetSdkVersion\n}\n")
-        assert _gradle_sdk(app)["target_source"].startswith("flutter.targetSdkVersion ->"), _gradle_sdk(app)
-        (app / "android/app/build.gradle.kts").write_text("android {\n  minSdk = a ? 24 : 23\n  targetSdk = 35\n}\n")
-        assert [u["what"] for u in scan(app)["uncertain"]] == ["android:allowBackup", "minSdk"], scan(app)["uncertain"]
-        (app / "android/app/src/main/res/xml/luar.xml").write_text('<network-security-config><base-config '
-                                                                  'cleartextTrafficPermitted="true"/></network-security-config>')
-        assert _read_nsc(app, "@xml/../xml/luar") == ({}, None), "@xml/.. tak boleh keluar dari res/xml"
-        (app / MANIFEST).write_text('<?xml version="1.0"?><!DOCTYPE m [<!ENTITY x SYSTEM "file:///etc/hostname">]>'
-                                    '<manifest><application android:label="&x;"/></manifest>')
-        assert scan(app)["found"] is False and "tidak bisa dibaca" in scan(app)["reason"], "manifest rusak/entity -> dilewati"
-        (app / MANIFEST).unlink()
-        assert scan(app)["found"] is False, "tanpa manifest -> found False"
+        _check_edge_cases(app)
     _check_native()
     print("source_config selfcheck OK")
+
+
+def _check_edge_cases(app: Path) -> None:
+    """SDK tak terbaca, NSC di luar res/xml, manifest rusak / ber-entity, manifest tidak ada."""
+    # gradle flutter.* tanpa SDK terbaca -> tidak diketahui (bukan angka karangan)
+    (app / "android/app/build.gradle.kts").write_text("android {\n  targetSdk = flutter.targetSdkVersion\n}\n")
+    assert _gradle_sdk(app)["target_source"].startswith("flutter.targetSdkVersion ->"), _gradle_sdk(app)
+    (app / "android/app/build.gradle.kts").write_text("android {\n  minSdk = a ? 24 : 23\n  targetSdk = 35\n}\n")
+    assert [u["what"] for u in scan(app)["uncertain"]] == ["android:allowBackup", "minSdk"], scan(app)["uncertain"]
+    (app / "android/app/src/main/res/xml/luar.xml").write_text('<network-security-config><base-config '
+                                                              'cleartextTrafficPermitted="true"/></network-security-config>')
+    assert _read_nsc(app, "@xml/../xml/luar") == ({}, None), "@xml/.. tak boleh keluar dari res/xml"
+    (app / MANIFEST).write_text('<?xml version="1.0"?><!DOCTYPE m [<!ENTITY x SYSTEM "file:///etc/hostname">]>'
+                                '<manifest><application android:label="&x;"/></manifest>')
+    assert scan(app)["found"] is False and "tidak bisa dibaca" in scan(app)["reason"], "manifest rusak/entity -> dilewati"
+    (app / MANIFEST).unlink()
+    assert scan(app)["found"] is False, "tanpa manifest -> found False"
+
+
+NATIVE_FIXTURE_SDK = (26, 35)   # minSdk, targetSdk di version catalog repo uji
 
 
 def _check_native() -> None:
@@ -314,7 +343,8 @@ def _check_native() -> None:
         (root / "mobile/src/prod").mkdir()
         (root / "mobile/src/androidTest").mkdir()
         (root / "gradle").mkdir()
-        (root / CATALOG_PATH).write_text('[versions]\nminSdk = "26"\ntarget-sdk = "35"\n')
+        min_sdk, target_sdk = NATIVE_FIXTURE_SDK
+        (root / CATALOG_PATH).write_text(f'[versions]\nminSdk = "{min_sdk}"\ntarget-sdk = "{target_sdk}"\n')
         (root / "mobile/build.gradle.kts").write_text(
             'android {\n  defaultConfig {\n    applicationId = "com.contoh.app"\n'
             '    minSdk = libs.versions.minSdk.get().toInt()\n    targetSdk = libs.versions.target.sdk.get().toInt()\n'
@@ -326,8 +356,8 @@ def _check_native() -> None:
         (root / "mobile/src/androidTest/AndroidManifest.xml").write_text("<manifest/>")
         rep = scan(root, "mobile")
         assert rep["found"] and rep["manifest"] == "mobile/src/main/AndroidManifest.xml", rep
-        assert rep["sdk"]["min"] == 26 and rep["sdk"]["target"] == 35, rep["sdk"]
-        assert rep["sdk"]["min_source"] == f"{CATALOG_PATH}: minSdk = 26", rep["sdk"]
+        assert (rep["sdk"]["min"], rep["sdk"]["target"]) == (min_sdk, target_sdk), rep["sdk"]
+        assert rep["sdk"]["min_source"] == f"{CATALOG_PATH}: minSdk = {min_sdk}", rep["sdk"]
         assert rep["application_id"] == "com.contoh.app" and rep["app_label"] == "Contoh"
         assert [u["what"] for u in rep["uncertain"]] == ["mobile/src/prod/AndroidManifest.xml"], rep["uncertain"]
         assert any(x["category"] == "MSTG-STORAGE-8" and x["location"].startswith("mobile/src/main")
