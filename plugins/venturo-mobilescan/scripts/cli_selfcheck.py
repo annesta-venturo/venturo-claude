@@ -146,6 +146,7 @@ def _check_cli_helpers(ap: argparse.ArgumentParser) -> None:
     assert sorted(rs) == ["apk", "gabungan", "source"] and all("<html" in h for h in rs.values()), "3 laporan"
     assert "lib/k.dart" not in rs["apk"] and "lib/k.dart" in rs["gabungan"], "laporan APK tak boleh memuat isi repo"
     assert cli._slug({"apk": {"target": {"app_name": "Todo App!"}}}) == "todo-app"
+    assert re.fullmatch(r"\d+\.\d+\.\d+", cli.VERSION), f"-V harus versi plugin.json, bukan {cli.VERSION}"
     with tempfile.TemporaryDirectory() as td:   # review: nama berversi tak boleh terpotong
         with redirect_stdout(io.StringIO()):
             cli.write_report({}, "<p>", Path(td) / "combined-app-1.2.0", "both", False)

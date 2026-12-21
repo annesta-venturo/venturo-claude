@@ -32,7 +32,18 @@ from ios.common import public  # noqa: E402
 import render as rnd         # noqa: E402  (renderer)
 from doctor import check_python, doctor, ios_ready  # noqa: E402  (cek tool di mesin)
 
-VERSION = "0.3"
+PLUGIN_JSON = HERE.parent / ".claude-plugin" / "plugin.json"
+
+
+def plugin_version() -> str:
+    """Versi dari plugin.json (satu sumber, ikut naik bersama rilis plugin). Tak terbaca = "?"."""
+    try:
+        return str(json.loads(PLUGIN_JSON.read_text(encoding="utf-8"))["version"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return "?"
+
+
+VERSION = plugin_version()
 EXIT_IOS_LIMITED = 3
 EXIT_CODE_LIMITED = 3   # --fail-under: target tak diberi skor (kode app tak terbaca / lintas platform)
 # gitleaks: env eksplisit menang, selain itu cari di PATH (instalasi normal brew/distro)
