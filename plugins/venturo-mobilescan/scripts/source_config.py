@@ -15,6 +15,7 @@ Batas yang dilaporkan jujur:
 """
 from __future__ import annotations
 
+import posixpath
 import re
 import shutil
 from pathlib import Path
@@ -42,11 +43,11 @@ SOURCE_SET_RX = re.compile(r"^[A-Za-z]\w{0,63}$")   # nama flavor / build type y
 
 
 def manifest_path(mod: str) -> str:
-    return f"{mod}/src/main/AndroidManifest.xml"
+    return posixpath.normpath(f"{mod}/src/main/AndroidManifest.xml")   # modul root "." -> src/main/...
 
 
 def gradle_files(mod: str) -> tuple[str, str]:
-    return (f"{mod}/build.gradle.kts", f"{mod}/build.gradle")
+    return (posixpath.normpath(f"{mod}/build.gradle.kts"), posixpath.normpath(f"{mod}/build.gradle"))
 
 
 def _sdk_from_flutter(sdk_dir: Path | None, key: str) -> int | None:
@@ -143,7 +144,7 @@ def _read_nsc(app: Path, ref: str | None, mod: str = FLUTTER_MODULE) -> tuple[di
     name = ref[len(XML_REF):] if ref and ref.startswith(XML_REF) else ""
     if not NSC_NAME_RX.match(name):
         return {}, None
-    rel = f"{mod}/src/main/res/xml/{name}.xml"
+    rel = posixpath.normpath(f"{mod}/src/main/res/xml/{name}.xml")
     p = app / rel
     return (nsc_facts(p.read_text(errors="replace")), rel) if p.is_file() else ({}, None)
 
@@ -347,6 +348,7 @@ def _check_edge_cases(app: Path) -> None:
 
 
 NATIVE_FIXTURE_SDK = (26, 35)   # minSdk, targetSdk di version catalog repo uji
+ROOT_FIXTURE_SDK = (23, 34)   # minSdk / targetSdk fixture project satu modul
 
 
 def _check_native() -> None:
@@ -387,6 +389,27 @@ def _check_native() -> None:
         (root / "mobile/build.gradle.kts").write_text("android {\n  minSdk = flutter.minSdkVersion\n}\n")
         assert scan(root, "mobile")["sdk"]["min"] is None, "flutter.* di repo native: tak dibaca dari SDK Flutter"
         _check_native_hostile(root)
+    _check_native_root()
+
+
+def _check_native_root() -> None:
+    """Project satu modul: modul app di root ("."), path laporan tanpa awalan "./"."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "src/main").mkdir(parents=True)
+        (root / "src/prod").mkdir()
+        min_sdk, target_sdk = ROOT_FIXTURE_SDK
+        (root / "build.gradle").write_text("android {\n  defaultConfig {\n    applicationId 'com.contoh.satu'\n"
+                                           f"    minSdkVersion {min_sdk}\n    targetSdkVersion {target_sdk}\n  }}\n}}\n")
+        (root / "src/main/AndroidManifest.xml").write_text(
+            '<manifest xmlns:android="http://schemas.android.com/apk/res/android">'
+            '<application android:allowBackup="true"/></manifest>')
+        (root / "src/prod/AndroidManifest.xml").write_text("<manifest/>")
+        rep = scan(root, ".")
+        assert rep["manifest"] == "src/main/AndroidManifest.xml" and rep["application_id"] == "com.contoh.satu", rep
+        assert rep["sdk"]["min"] == min_sdk and [u["what"] for u in rep["uncertain"]] == ["src/prod/AndroidManifest.xml"]
+        assert any(x["location"].startswith("src/main/") for x in rep["findings"]), rep["findings"]
 
 
 def _check_native_hostile(root: Path) -> None:

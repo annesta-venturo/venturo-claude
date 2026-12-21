@@ -146,7 +146,11 @@ hanya namanya yang dicocokkan dengan lib keamanan yang dikenal.
 `--source` menerima repo Flutter (folder berisi `pubspec.yaml`) atau repo Android Gradle. Di repo Gradle,
 modul app dikenali dari plugin `com.android.application` (termasuk alias version catalog), bukan dari nama
 folder `app`. Kalau ada lebih dari satu modul app, scan berhenti dan menyebut daftarnya; jalankan ulang dengan
-`--source <repo>/<modul>`. Repo library murni (hanya `com.android.library`) cukup dicek secret dan file
+`--source <repo>/<modul>`. Project satu modul (plugin app di `build.gradle(.kts)` root, di sebelah
+`settings.gradle`) juga dikenali. Folder `android/` milik repo Flutter, React Native, atau Cordova/Capacitor
+ditolak, karena kode Dart/JavaScript di folder induknya ikut APK: untuk Flutter jalankan `--source` ke root
+repo Flutter; repo React Native / Cordova / Capacitor belum didukung lewat `--source` (scan APK-nya saja).
+Repo library murni (hanya `com.android.library`) cukup dicek secret dan file
 kredensialnya. Yang dianggap ikut ke APK: `src/<varian>/` semua modul Android kecuali source set tes,
 `build.gradle(.kts)` semua modul Android, termasuk library (nilai `buildConfigField` / `resValue` masuk APK),
 `google-services.json` modul app,

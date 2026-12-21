@@ -89,7 +89,9 @@ Repo hampir selalu ada; APK rilis belum tentu sudah di-build. Aturannya:
 - **Hanya APK** -> Langkah 1, lalu Langkah 1b mencari repo-nya.
 - **APK Android native** (`target.flutter=false`) -> sama seperti di atas; `--source` menunjuk root repo
   Gradle (folder `settings.gradle(.kts)`) atau folder modul app. Pesan "lebih dari satu modul app" -> tanya
-  user modul mana, lalu `--source <repo>/<modul>`. `source.gradle.app_module=null` = repo library: hanya
+  user modul mana, lalu `--source <repo>/<modul>`. Pesan "folder Android dari repo Flutter" -> jalankan ulang
+  ke root repo Flutter yang disebut; "dari app React Native / Cordova/Ionic/Capacitor" -> repo itu belum
+  didukung `--source`, scan APK saja. `source.gradle.app_module=null` = repo library: hanya
   secret dan file kredensial yang dicek. Celah library Gradle belum dicek (`libraries.ran=false`). Temuan kode bersumber
   `dex-strings`, lokasinya "DEX (kode Kotlin/Java)": petakan ke kelas Kotlin/Java dengan mencari string
   atau API yang disebut di bukti, karena nama kelas di APK rilis sudah diacak R8.
