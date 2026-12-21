@@ -4,25 +4,18 @@ from __future__ import annotations
 
 import json
 import plistlib
-import re
 import shutil
 import tempfile
 import zipfile
 from pathlib import Path
-from typing import List, Optional, Set, Tuple
-from xml.parsers.expat import ExpatError
+from typing import Optional, Set, Tuple
 
-from . import flutter
-from .binary_text import binary_strings, scan_binary_text
+from . import analyzers, info_plist, technologies
 from .common import (
-    safe_scheme,
-    safe_version,
     Finding,
     FLUTTER_ENV_RULE,
     IOS_ENV_RULE,
     ScanSummary,
-    ats_global_loads_ignored,
-    format_app_version,
     load_patterns,
     redact_env_preview,
     scan_firebase_endpoints,
@@ -57,11 +50,6 @@ _VENDOR_SDK_PREFIXES = (
     "grpc",
     "leveldb",
 )
-
-
-def _parse_version_tuple(raw_ver: object) -> Tuple[int, ...]:
-    """Parse iOS MinimumOSVersion string like '13.0' or '12.4.1' into an integer tuple."""
-    return tuple(int(tok) for tok in re.findall(r"\d+", str(raw_ver or "")))
 
 
 def _plist_bytes_to_text(raw: bytes) -> str:
@@ -195,164 +183,6 @@ def _check_entitlements(
         ]
 
 
-def _read_info_plist(path: Path) -> dict:
-    if not path.is_file():
-        raise ValueError("Info.plist tidak ditemukan dalam bundle aplikasi.")
-    try:
-        info = plistlib.loads(path.read_bytes())
-    except (ValueError, ExpatError) as exc:
-        raise ValueError("Info.plist tidak bisa dibaca sebagai property list.") from exc
-    if not isinstance(info, dict):
-        raise ValueError("Info.plist harus berisi dictionary.")
-    return info
-
-
-def _analyze_info_plist(info: dict, summary: ScanSummary) -> None:
-    ver = safe_version(info.get("CFBundleShortVersionString", ""))
-    build = safe_version(info.get("CFBundleVersion", ""))
-    summary.package_name = info["CFBundleIdentifier"]
-    summary.app_name = str(
-        info.get("CFBundleDisplayName") or info.get("CFBundleName") or ""
-    ).strip()
-    summary.version = format_app_version(ver, build)
-    min_os = safe_version(info.get("MinimumOSVersion")) or None
-    summary.metadata["MinimumOSVersion"] = min_os
-    summary.metadata["CFBundleExecutable"] = info.get("CFBundleExecutable")
-
-    min_os_tuple = _parse_version_tuple(min_os)
-    if min_os_tuple and min_os_tuple < (13,):
-        summary.findings.append(
-            Finding(
-                rule_id="IOS-MINOS-OLD",
-                title=f"MinimumOSVersion Rendah ({min_os})",
-                severity="LOW",
-                masvs="MASVS-PLATFORM",
-                location="Info.plist",
-                description=f"Aplikasi mengizinkan instalasi pada iOS lama ({min_os}) yang tidak lagi menerima pembaruan keamanan Apple.",
-                evidence=f"MinimumOSVersion={min_os}",
-                recommendation="Pertimbangkan menaikkan MinimumOSVersion minimal ke iOS 13.0+ atau 14.0+ bila basis pengguna memungkinkan.",
-                code_snippet=f"<key>MinimumOSVersion</key>\n<string>{min_os}</string>",
-            )
-        )
-
-    ats = info.get("NSAppTransportSecurity")
-    summary.metadata["ats"] = ats if isinstance(ats, dict) else {}
-    if isinstance(ats, dict):
-        if ats.get("NSAllowsArbitraryLoads") is True:
-            ignored = ats_global_loads_ignored(ats)
-            summary.findings.append(
-                Finding(
-                    rule_id="IOS-ATS-ARBITRARY-LOADS",
-                    title=("Flag global ATS diabaikan pada iOS 10+"
-                           if ignored else "ATS dilonggarkan secara global (NSAllowsArbitraryLoads=true)"),
-                    severity="INFO" if ignored else "HIGH",
-                    masvs="MASVS-NETWORK",
-                    location="Info.plist",
-                    description=(
-                        "iOS 10 ke atas menggunakan konfigurasi ATS yang lebih spesifik. "
-                        "Versi iOS yang lebih lama masih mengikuti flag global."
-                        if ignored else "ATS mengizinkan HTTP untuk domain di luar NSExceptionDomains."
-                    ),
-                    evidence="NSAllowsArbitraryLoads = true",
-                    recommendation="Set NSAllowsArbitraryLoads = false dan gunakan HTTPS TLS 1.2+.",
-                    code_snippet="<key>NSAppTransportSecurity</key>\n<dict>\n  <key>NSAllowsArbitraryLoads</key>\n  <true/>\n</dict>",
-                )
-            )
-        if ats.get("NSAllowsArbitraryLoadsInWebContent") is True:
-            summary.findings.append(
-                Finding(
-                    rule_id="IOS-ATS-WEB-ARBITRARY-LOADS",
-                    title="WebView Mengizinkan HTTP Tidak Terenkripsi (NSAllowsArbitraryLoadsInWebContent=true)",
-                    severity="MEDIUM",
-                    masvs="MASVS-NETWORK",
-                    location="Info.plist",
-                    description="Konten WebView diizinkan memuat URL HTTP biasa tanpa enkripsi TLS.",
-                    evidence="NSAllowsArbitraryLoadsInWebContent = true",
-                    recommendation="Set NSAllowsArbitraryLoadsInWebContent = false dan wajibkan HTTPS pada seluruh URL WebView.",
-                    code_snippet="<key>NSAppTransportSecurity</key>\n<dict>\n  <key>NSAllowsArbitraryLoadsInWebContent</key>\n  <true/>\n</dict>",
-                )
-            )
-        exc_domains = ats.get("NSExceptionDomains")
-        if isinstance(exc_domains, dict) and exc_domains:
-            summary.metadata["ATSExceptionDomains"] = list(exc_domains.keys())
-            insecure_domains = [
-                dom
-                for dom, cfg in exc_domains.items()
-                if isinstance(cfg, dict)
-                and (
-                    cfg.get("NSExceptionAllowsInsecureHTTPLoads") is True
-                    or cfg.get("NSTemporaryExceptionAllowsInsecureHTTPLoads") is True
-                )
-            ]
-            sev = "MEDIUM" if insecure_domains else "LOW"
-            domain_lines = "\n".join(
-                f"  <key>{d}</key><dict>...</dict>" for d in list(exc_domains.keys())[:6]
-            )
-            summary.findings.append(
-                Finding(
-                    rule_id="IOS-ATS-EXCEPTIONS",
-                    title=f"Konfigurasi NSExceptionDomains Ditemukan ({len(exc_domains)} domain)",
-                    severity=sev,
-                    masvs="MASVS-NETWORK",
-                    location="Info.plist",
-                    description=(
-                        f"Domain berikut mengecualikan proteksi HTTP ATS: {', '.join(insecure_domains[:5])}."
-                        if insecure_domains
-                        else "Ada pengecualian kebijakan ATS untuk domain tertentu."
-                    ),
-                    evidence=", ".join(list(exc_domains.keys())[:8]),
-                    recommendation="Pastikan pengecualian ATS benar-benar diperlukan dan tidak mengizinkan HTTP plaintext.",
-                    code_snippet=f"<key>NSExceptionDomains</key>\n<dict>\n{domain_lines}\n</dict>",
-                )
-            )
-
-    if info.get("UIFileSharingEnabled") is True or info.get("LSSupportsOpeningDocumentsInPlace") is True:
-        enabled_keys = [
-            k
-            for k in ("UIFileSharingEnabled", "LSSupportsOpeningDocumentsInPlace")
-            if info.get(k) is True
-        ]
-        xml_lines = "\n".join(f"<key>{k}</key>\n<true/>" for k in enabled_keys)
-        summary.findings.append(
-            Finding(
-                rule_id="IOS-FILE-SHARING-ENABLED",
-                title="Berbagi File Aplikasi Diaktifkan (UIFileSharingEnabled)",
-                severity="MEDIUM",
-                masvs="MASVS-STORAGE",
-                location="Info.plist",
-                description="Folder Documents aplikasi dapat diakses lewat Finder / iTunes / app Files jika menyimpan data pengguna.",
-                evidence=", ".join(f"{k}=true" for k in enabled_keys),
-                recommendation="Nonaktifkan UIFileSharingEnabled jika aplikasi tidak memang berfungsi sebagai pengelola file publik.",
-                code_snippet=xml_lines,
-            )
-        )
-
-    url_schemes: List[str] = []
-    for url_type in info.get("CFBundleURLTypes", []):
-        if isinstance(url_type, dict):
-            url_schemes.extend(url_type.get("CFBundleURLSchemes", []))
-    url_schemes = [safe_scheme(s) for s in url_schemes]
-    summary.metadata["url_schemes"] = sorted(set(url_schemes))
-    if url_schemes:
-        scheme_lines = "\n".join(f"      <string>{s}</string>" for s in sorted(set(url_schemes))[:8])
-        summary.findings.append(
-            Finding(
-                rule_id="IOS-URL-SCHEMES",
-                title=f"Terdeteksi {len(set(url_schemes))} Custom URL Schemes",
-                severity="INFO",
-                masvs="MASVS-PLATFORM",
-                location="Info.plist",
-                description="Custom URL scheme rentan dibajak aplikasi lain (URL scheme hijacking) jika tidak divalidasi.",
-                evidence=", ".join(sorted(set(url_schemes))[:8]),
-                recommendation="Gunakan Universal Links (Associated Domains) untuk alur sensitif seperti OAuth/reset password.",
-                code_snippet=f"<key>CFBundleURLSchemes</key>\n<array>\n{scheme_lines}\n</array>",
-            )
-        )
-
-    usage_keys = [k for k in info.keys() if str(k).startswith("NS") and str(k).endswith("UsageDescription")]
-    summary.metadata["privacy_usage_keys"] = sorted(usage_keys)
-
-
 class _IPAScan:
     """State shared by the ordered stages of a single IPA scan."""
 
@@ -377,19 +207,17 @@ class _IPAScan:
             raise ValueError("Target scan ambigu: ditemukan lebih dari satu bundle Payload/*.app.")
         self.app_dir = app_dirs[0]
         self.assets_stage_dir = unpack_dir / "extracted_assets"
-        self.inspect_frameworks()
 
     def inspect_frameworks(self) -> None:
         fw_dir = self.app_dir / "Frameworks"
-        flutter.inspect_bundle(self.app_dir, self.summary)
-        excluded = flutter.FRAMEWORKS if self.summary.is_flutter else set()
+        excluded = analyzers.handled_frameworks(self.summary.technologies)
         self.embedded_fw_dirs = (
             sorted(
                 p
                 for p in fw_dir.iterdir()
                 if p.is_dir() and p.suffix == ".framework" and p.name not in excluded
             )
-            if fw_dir.exists()
+            if fw_dir.is_dir()
             else []
         )
         embedded_frameworks = [p.name for p in self.embedded_fw_dirs]
@@ -397,7 +225,7 @@ class _IPAScan:
             self.summary.metadata["embedded_frameworks"] = embedded_frameworks
 
     def read_info(self) -> dict:
-        info = _read_info_plist(self.app_dir / "Info.plist")
+        info = info_plist.read(self.app_dir / "Info.plist")
         bundle_id = info.get("CFBundleIdentifier")
         if not isinstance(bundle_id, str) or not bundle_id.strip():
             raise ValueError("CFBundleIdentifier tidak valid di Info.plist.")
@@ -412,7 +240,7 @@ class _IPAScan:
     def audit_native(self) -> None:
         info = self.read_info()
         self.summary.tools_used.append("plistlib (built-in)")
-        _analyze_info_plist(info, self.summary)
+        info_plist.analyze(info, self.summary)
         self.main_macho = audit_macho_binary(
             self.main_exec_bin,
             self.exec_name,
@@ -424,6 +252,9 @@ class _IPAScan:
             _check_macho_otool_fallback(self.main_exec_bin, self.exec_name, self.summary)
         else:
             self.summary.metadata["main_macho_parser"] = self.main_macho.engine
+        self.summary.technologies = technologies.detect(self.app_dir, self.main_macho)
+        self.summary.is_flutter = "flutter" in self.summary.technologies
+        self.inspect_frameworks()
         self.audit_frameworks()
         _check_entitlements(self.app_dir, self.main_macho, self.summary)
 
@@ -497,15 +328,7 @@ class _IPAScan:
                 self.scan_asset(fpath)
 
     def scan_code(self) -> None:
-        dart = []
-        if self.summary.is_flutter:
-            dart = flutter.scan_dart(self.app_dir, self.summary, self.rules, self.seen_keys)
-        native = []
-        if not self.summary.metadata.get("macho_encrypted"):
-            native = binary_strings(self.main_exec_bin.read_bytes(), self.main_macho)
-            scan_binary_text("\n".join(native), self.exec_name, self.rules, self.summary, self.seen_keys)
-        if self.summary.is_flutter:
-            flutter.record_signals(self.summary, self.rules, dart, native)
+        analyzers.analyze(self.main_exec_bin, self.main_macho, self.summary, self.rules, self.seen_keys)
 
     def scan_secrets(self) -> None:
         gl_ok, gl_findings, reason = run_gitleaks(self.assets_stage_dir)
