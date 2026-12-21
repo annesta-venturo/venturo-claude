@@ -62,6 +62,8 @@ class ScanSummary:
     flutter_signals: List[str] = field(default_factory=list)
     findings: List[Finding] = field(default_factory=list)
     code_facts: dict = field(default_factory=dict)
+    technologies: dict[str, dict] = field(default_factory=dict)
+    native_facts: dict = field(default_factory=dict)
 
     def sorted_findings(self) -> List[Finding]:
         return sorted(
@@ -219,8 +221,8 @@ def extract_ascii_strings(data: bytes, min_len: int = 6) -> List[str]:
 
 
 def extract_urls(strings: Iterable[str], ignore_prefixes: Sequence[str] = ()) -> List[str]:
-    """Extract unique HTTP/HTTPS/WS URLs excluding noisy schema boilerplate."""
-    url_re = re.compile(r"https?://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+")
+    """Extract unique HTTP(S) URLs regardless of scheme capitalization."""
+    url_re = re.compile(r"https?://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+", re.I | re.ASCII)
     seen: set[str] = set()
     results: List[str] = []
     for line in strings:

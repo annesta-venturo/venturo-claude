@@ -15,6 +15,7 @@ from cvss_map import rate
 from firebase_guidance import MUST_CHECK_FIREBASE_DB, MUST_CHECK_FIREBASE_STORAGE
 from findings import HIGH_FLOOR, SEV_PENALTY, Findings, compute_score  # noqa: E402
 from ios._tools import StepProgress  # noqa: E402
+from ios.analyzers import native as native_ios
 from ios.common import (  # noqa: E402
     ATS_SCOPED_KEYS, FLUTTER_ENV_RULE, IOS_ENV_RULE, IOS_PLATFORM_LABEL, Finding, ScanSummary, ats_global_loads_ignored,
     load_patterns, redact_secret,
@@ -272,12 +273,20 @@ def _ats_control(ats: dict | None) -> dict:
             "note": ats_note}
 
 
-def _controls(meta: dict, code_facts: dict) -> list[dict]:
+def _keychain_note(summary: ScanSummary) -> str:
+    if summary.native_facts.get("keychain_api"):
+        return "Referensi API Keychain terdeteksi. Verifikasi data dan atribut akses yang digunakan."
+    if summary.code_facts.get("secure_storage"):
+        return "Ada sinyal pustaka secure storage."
+    return "Periksa penyimpanan kredensial di source."
+
+
+def _controls(summary: ScanSummary) -> list[dict]:
+    meta = summary.metadata
     return [
         _ats_control(meta.get("ats")),
         {"id": "keychain", "label": "Keychain", "state": "unknown",
-         "note": "Ada sinyal pustaka secure storage." if code_facts.get("secure_storage")
-         else "Periksa penyimpanan kredensial di source."},
+         "note": _keychain_note(summary)},
         {"id": "jailbreak", "label": "Deteksi jailbreak", "state": "unknown",
          "note": "Efektivitas tidak dinilai dari IPA."},
         {"id": "debugging", "label": "Debugging dinonaktifkan", "state":
@@ -287,19 +296,23 @@ def _controls(meta: dict, code_facts: dict) -> list[dict]:
     ]
 
 
-NON_BACKEND_DOMAINS = ("llvm.org", "tensorflow.org", "apple.com", "goo.gl")   # muncul di string bawaan toolchain
+def _backend_hosts(summary: ScanSummary) -> list[str]:
+    dart = [h for h in summary.code_facts.get("hosts", []) if not native_ios.is_tool_domain(h)]
+    hosts = dict.fromkeys(dart + summary.native_facts.get("hosts", []))
+    return list(hosts)[:native_ios.MAX_HOSTS]
 
 
-def _backend_hosts(code_facts: dict) -> list:
-    return [h for h in code_facts.get("hosts", [])
-            if not any(h == d or h.endswith("." + d) for d in NON_BACKEND_DOMAINS)]
-
-
-def _code_context(code_facts: dict) -> dict:
-    if not code_facts:
-        return {"level": "unknown", "signals": []}
+def _code_context(summary: ScanSummary) -> dict:
+    facts = summary.native_facts
+    context = {"level": facts.get("level", "unknown"), "signals": facts.get("signals", [])}
+    if not summary.code_facts:
+        return context
     from mobilescan import _sensitivity
-    return _sensitivity({}, code_facts)
+    dart = _sensitivity({}, summary.code_facts)
+    if not context["signals"]:
+        return dart
+    level = "high" if "high" in (context["level"], dart["level"]) else "medium"
+    return {"level": level, "signals": dart["signals"] + context["signals"]}
 
 
 def _target(summary: ScanSummary) -> dict:
@@ -309,6 +322,7 @@ def _target(summary: ScanSummary) -> dict:
         "package": summary.package_name or None,
         "version_name": summary.version or None,
         "flutter": summary.is_flutter,
+        "technologies": summary.technologies,
         "platform": "ios",
         "platform_label": IOS_PLATFORM_LABEL,
         "sdk_label": f"MinimumOSVersion {min_os}" if min_os else "iOS",
@@ -332,9 +346,9 @@ def _report(summary: ScanSummary, *, use_gitleaks: bool = True) -> dict:
         "summary": {"score": score, "in_scope": in_scope, "counts": counts,
                     "good": 0, "rasp": False, "rasp_signals": []},
         # host backend saja; jalur sengaja tak ditulis (searah laporan APK: jangan jadi peta serangan)
-        "endpoints": {"hosts": _backend_hosts(summary.code_facts), "path_count": 0},
-        "context": _code_context(summary.code_facts),
-        "controls": _controls(summary.metadata, summary.code_facts),
+        "endpoints": {"hosts": _backend_hosts(summary), "path_count": 0},
+        "context": _code_context(summary),
+        "controls": _controls(summary),
         "findings": F.items,
         "must_check": [{"id": f["id"], "title": f["title"], "steps": f["must_check"],
                         "cvss_if_open": f["cvss"]["score"]} for f in F.items if f.get("must_check")],

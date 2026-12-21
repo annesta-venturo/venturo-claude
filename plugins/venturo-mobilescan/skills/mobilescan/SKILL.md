@@ -158,9 +158,13 @@ exit `0` meskipun cakupan terbatas. Periksa `scan_meta.code_limited` dan alasan 
 
 Hasilnya laporan **format yang sama** (findings, severity, skor, HTML) dengan scan APK, jadi
 baca dan laporkan dengan cara yang sama (Langkah 3). Yang perlu kamu sampaikan jujur:
-- Gunakan label **iOS (IPA)** dan skor dari `summary`. Jangan menebak bahasa atau
-  framework. Jika `scan_meta.dart.applicable=false`, lewati pembahasan Dart.
-  Jelaskan pemeriksaan khusus framework hanya jika relevan dengan paket.
+- Gunakan label **iOS (IPA)** dan skor dari `summary`. Baca `target.technologies`
+  bila tersedia. Laporkan komponen beserta buktinya tanpa menebak bahasa utama.
+  Satu IPA bisa memuat beberapa teknologi. Sebutkan batas pemeriksaan untuk
+  komponen di `scan_meta.detection_only`. Jika `scan_meta.dart.applicable=false`,
+  lewati pembahasan Dart.
+- Perlakukan host sebagai kandidat, sensitivitas sebagai perkiraan, dan referensi
+  Keychain sebagai indikasi. Akses data dan perlindungan aktual perlu diverifikasi.
 - Bila `scan_meta.code_limited=true`, sebutkan alasannya dari `macho` atau `dart`
   bersama skor. Temuan kosong tidak membuktikan kode yang dilewati aman.
   Bedakan enkripsi framework pihak ketiga dari enkripsi kode utama.

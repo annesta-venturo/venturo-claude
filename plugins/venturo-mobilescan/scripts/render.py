@@ -488,7 +488,7 @@ def _posture_html(data, v, counts):
         execsum = _exec_summary(v, counts, context, controls)
     elif v["code_limited"]:
         execsum = f'<div class="notice strong">{_priority_summary(counts, True)}</div>'
-    show_sensitivity = posture and (not v["ios"] or data["target"].get("flutter"))
+    show_sensitivity = posture and (not v["ios"] or context.get("level") != "unknown")
     ctx = _context_section(_sensitivity_block(context) if show_sensitivity else "",
                            _controls_block(controls, v["artifact"]) if posture else "")
     return execsum, ctx, _endpoints_block(data) if v["in_scope"] else ""
@@ -537,8 +537,21 @@ def _good_html(goods):
             + "".join(_card(f) for f in goods) + "</section>") if goods else ""
 
 
+def _ios_scope(target, meta):
+    items = IOS_SCOPE + _ios_coverage_items(meta)
+    markers = target.get("technologies")
+    if markers is None:
+        return items  # Laporan lama belum mencatat deteksi teknologi.
+    labels = [esc(marker["label"]) for marker in markers.values()]
+    items += "<li>Indikasi komponen: " + (", ".join(labels) or "belum teridentifikasi") + ".</li>"
+    limited = [esc(markers[key]["label"]) for key in meta.get("detection_only", []) if key in markers]
+    if limited:
+        items += "<li>Belum ada analisis khusus untuk " + ", ".join(limited) + ".</li>"
+    return items
+
+
 def _scope_html(data, t, ios):
-    scope_items = IOS_SCOPE + _ios_coverage_items(data.get("scan_meta") or {}) if ios else ANDROID_SCOPE
+    scope_items = _ios_scope(t, data.get("scan_meta") or {}) if ios else ANDROID_SCOPE
     return f"""<section class="scope" aria-labelledby="h-scope"><h2 id="h-scope">Cakupan dan batasan</h2>
   <ul>
     <li><b>Statis saja</b>: aplikasi tidak dijalankan; perilaku runtime &amp; sisi server tidak diuji.</li>

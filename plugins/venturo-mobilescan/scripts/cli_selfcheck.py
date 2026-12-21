@@ -418,6 +418,8 @@ def _check_ios_bad_input(ipa: Path, tmp: str) -> None:
     for plist, message in (
         (None, "Info.plist tidak ditemukan"),
         (plistlib.dumps(["fixture"]), "Info.plist harus berisi dictionary"),
+        (plistlib.dumps({**IOS_INFO, "CFBundleURLTypes": 1}), "CFBundleURLTypes"),
+        (plistlib.dumps({**IOS_INFO, "CFBundleURLTypes": [{"CFBundleURLSchemes": "demo"}]}), "CFBundleURLSchemes"),
         (b'<?xml version="1.0"?><plist>', "Info.plist tidak bisa dibaca"),
     ):
         _write_ios_fixture(ipa, plist)
@@ -587,9 +589,57 @@ def _check_ios_app_framework(ipa: Path) -> None:
         assert ("Analisis kode terbatas karena enkripsi FairPlay" in cli.rnd.render(report)) == flutter
 
 
+def _check_ios_mixed_bundle(ipa: Path) -> None:
+    """Kode utama dan Dart dapat hidup bersama. Jangan bocorkan isi URL ke laporan."""
+    bins = _ios_binaries()
+    main = bins["clear_main"] + b"\0HTTPS://User:FixturePass@APP.fixture.dev/login?x=PrivateQuery"
+    main += b"\0https://api.fixture.dev\0https://developer.apple.com\0https://[invalid"
+    main += b"\0https://your-server.dev/login\0https://xxxx.fixture.dev/login\0https://bad.fixture.dev:bad/login"
+    _write_ios_fixture(ipa, plistlib.dumps(IOS_INFO), main_bytes=main, dart_bytes=bins["clear_dart"])
+    with zipfile.ZipFile(ipa, "a") as archive:
+        for name in ("main.jsbundle", "Frameworks/React.framework/React", "capacitor.config.json",
+                     "public/index.html", "www/cordova.js", "www/index.html"):
+            archive.writestr("Payload/Fixture.app/" + name, b"")
+    with patch("ios.macho_analyzer._analyze_with_lief", return_value=None):
+        code, out, err = _ios_invoke(ipa, "--no-gitleaks")
+    assert code == 0, err
+    report = json.loads(out)
+    detected = report["target"]["technologies"]
+    assert set(detected) == {"flutter", "react_native", "capacitor", "cordova"}, detected
+    assert set(report["scan_meta"]["detection_only"]) == set(detected) - {"flutter"}
+    assert report["scan_meta"]["dart"]["ran"] and report["scan_meta"]["macho"]["ran"]
+    assert report["endpoints"]["hosts"] == ["api.fixture.dev", "app.fixture.dev"]
+    assert report["context"]["level"] == "high"
+    html = cli.rnd.render(report)
+    assert "Belum ada analisis khusus untuk React Native" in html
+    assert all(token not in out + html for token in ("FixturePass", "PrivateQuery", "/login?"))
+
+
+def _check_ios_component_evidence(ipa: Path) -> None:
+    from ios.macho_analyzer import MachOInfo
+
+    _write_ios_fixture(ipa, plistlib.dumps(IOS_INFO), flutter=False)
+    with zipfile.ZipFile(ipa, "a") as archive:
+        archive.writestr("Payload/Fixture.app/main.jsbundle", b"")
+        archive.writestr("Payload/Fixture.app/public/index.html", b"")
+    main = MachOInfo(engine="fixture", has_swift_metadata=True, objc_methods=["viewDidLoad"],
+                     imported_symbols=["_SecItemCopyMatching", "_OBJC_CLASS_$_PKPaymentRequest", "_OBJC_CLASS_$_RCTeam"])
+    with patch("ios.ios_scanner.audit_macho_binary", return_value=main):
+        code, out, err = _ios_invoke(ipa, "--no-gitleaks")
+    assert code == 0, err
+    report = json.loads(out)
+    assert set(report["target"]["technologies"]) == {"swift", "objc_runtime"}
+    assert not report["scan_meta"]["detection_only"]
+    keychain = next(c for c in report["controls"] if c["id"] == "keychain")
+    assert keychain["state"] == "unknown" and "Referensi API Keychain" in keychain["note"]
+    assert "Apple Pay" in cli.rnd.render(report)
+
+
 def check_ios_cli() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         ipa = Path(tmp) / "fixture.ipa"
+        _check_ios_mixed_bundle(ipa)
+        _check_ios_component_evidence(ipa)
         _check_ios_without_flutter(ipa)
         _check_ios_invalid_commands(ipa)
         _check_ios_empty_limited(ipa)

@@ -64,15 +64,22 @@ Laporan JSON dan HTML memakai rumus skor serta tingkat keparahan yang sama denga
 Skor hanya mencakup pemeriksaan yang dijalankan. Analisis ini tidak menilai source
 Swift/Objective-C, logika khusus setiap framework, perilaku runtime, atau sisi server.
 
-- `summary.in_scope=true` untuk IPA yang berhasil dipindai. `target.flutter` menandai
-  keberadaan engine Flutter atau biner `App.framework/App` dengan folder `flutter_assets`.
-  Tanpa penanda tersebut, bahasa dan framework aplikasi belum diketahui.
-- Pada Flutter, string Dart dan host backend dibaca dari `App.framework/App`.
-  Pada IPA lain, `scan_meta.dart.applicable=false` berarti pemeriksaan Dart tidak berlaku.
-  Pemindai tetap memeriksa pola pada string biner utama yang tidak terenkripsi,
-  tetapi belum memakai string tersebut untuk menyusun daftar host backend,
-  memperkirakan sensitivitas data, atau mengenali penggunaan Keychain.
-  Daftar host kosong dan status `unknown` tidak membuktikan fitur tersebut tidak digunakan.
+- `summary.in_scope=true` untuk IPA yang berhasil dipindai. Pemeriksaan umum iOS
+  berjalan juga saat `target.technologies` kosong. Setiap komponen yang terdeteksi
+  memiliki label, bukti, dan tingkat keyakinan. Satu IPA bisa memuat beberapa komponen.
+  Metadata runtime Objective-C juga dapat muncul pada aplikasi Swift.
+- `target.flutter` tetap tersedia untuk kompatibilitas. Engine Flutter atau pasangan
+  `App.framework/App` dan `flutter_assets` mengaktifkan pemeriksaan Dart.
+  Pada IPA lain, `scan_meta.dart.applicable=false`.
+- `scan_meta.detection_only` mencantumkan teknologi yang baru dikenali dari artefak
+  paket, seperti React Native, Capacitor, dan Cordova. Logika JavaScript, bytecode
+  Hermes, dan alur WebView belum dianalisis secara khusus.
+- Bila Mach-O utama terbaca dan tidak terenkripsi, laporan menggabungkan kandidat
+  host dari biner utama dan Dart bila tersedia. Daftar host tidak memuat kredensial,
+  jalur, atau parameter URL. Referensi autentikasi, pembayaran, serta deklarasi akses
+  lokasi, kontak, dan kesehatan menjadi dasar perkiraan sensitivitas. Referensi
+  Keychain dicatat sebagai indikasi. Atribut penyimpanan aktual tetap perlu diperiksa.
+  Informasi ini tidak menambah atau mengurangi skor.
 - Untuk berkas `.env` di IPA, `rule_id` tetap `FLUTTER-ENV-FILE` pada Flutter dan
   menjadi `IOS-ENV-FILE` pada paket lain. Gunakan `id` untuk mencocokkan riwayat.
   Kedua nama aturan memakai penilaian yang sama.
@@ -176,11 +183,22 @@ Secret dan file kredensial di luar folder itu tetap dilaporkan, tapi di bagian t
   (gabung APK + source jadi satu laporan, deterministik), `history.py` (ID temuan tetap,
   riwayat scan lokal, perbandingan, status; hanya stdlib), `source_scan.py` (scan repo),
   `ios_bridge.py` (jembatan: petakan temuan iOS ke skema `Findings` + skor di sini),
-  `ios/` (mesin statik iOS: `ios_scanner.py` baca IPA, `macho_analyzer.py` parser Mach-O
-  LIEF/bawaan, `binary_text.py` pengolahan string bersama, `flutter.py` khusus Flutter,
-  `common.py` tipe & pola, `_tools.py` helper, `patterns.json` aturan).
+  `ios/` (alur pemeriksaan IPA dan modul analisis di bawah).
   `firebase_guidance.py` menyimpan panduan verifikasi Firebase untuk kedua platform. Cek mandiri:
   `"$MOBILESCAN_PY" scripts/cli.py --selfcheck`.
+
+### Menambah dukungan teknologi iOS
+
+1. Tambahkan penanda di `ios/technologies.py` berdasarkan artefak paket atau metadata
+   yang sudah dibaca `ios/macho_analyzer.py`. Deteksi beberapa komponen secara independen.
+2. Jika perlu membaca format khusus, tambahkan modul di `ios/analyzers/` mengikuti
+   `flutter.py`. Daftarkan di `_SPECIALISTS` dalam `analyzers/__init__.py`. Isi
+   `FRAMEWORKS` hanya dengan framework yang ditangani modul itu sendiri.
+3. Gunakan kembali string dari `ios/binary_text.py`. Pemeriksaan biner utama
+   di `analyzers/native.py` dan konfigurasi di `ios/info_plist.py` berlaku untuk semua IPA.
+   Biarkan `ios/ios_scanner.py` mengatur urutan kerja.
+4. Catat cakupan aktual di `ios/report_coverage.py` dan gabungkan hasil melalui
+   `ios_bridge.py`. Periksa paket campuran, artefak hilang, dan biner terenkripsi.
 
 Kode di sini milik plugin sendiri. Scan APK/source berasal dari riset flutterscan (commit
 `0837025`, 2026-12-09); scan statik iOS diadaptasi dari plugin venturo-flutter-security dan

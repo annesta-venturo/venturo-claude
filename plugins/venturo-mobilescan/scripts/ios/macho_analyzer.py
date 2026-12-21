@@ -53,6 +53,7 @@ class MachOInfo:
     objc_methods: List[str] = field(default_factory=list)
     objc_classes: List[str] = field(default_factory=list)
     cstrings: List[str] = field(default_factory=list)
+    has_swift_metadata: bool = False
 
 
 def _split_null_strings(raw: bytes, min_len: int = 3) -> List[str]:
@@ -167,7 +168,10 @@ def _read_lief_code(chosen, info: MachOInfo) -> None:
     info.has_stack_canary = not (_CANARY_SYMBOLS.isdisjoint(imports) and _CANARY_SYMBOLS.isdisjoint(symbols))
     targets = _section_targets(info)
     for section in getattr(chosen, "sections", []):
-        target = targets.get(getattr(section, "name", ""))
+        name = getattr(section, "name", "") or ""
+        if name.startswith("__swift5_") and getattr(section, "size", 0):
+            info.has_swift_metadata = True
+        target = targets.get(name)
         if target:
             strings, min_len = target
             strings.extend(_split_null_strings(bytes(section.content), min_len=min_len))
@@ -244,7 +248,8 @@ def _commands(raw: bytes, pos: int, count: int, total_size: int) -> list[tuple[i
     return commands if pos == end else None
 
 
-def _section_ranges(raw: bytes, offset: int, pos: int, size: int, targets: dict):
+def _section_ranges(raw: bytes, offset: int, pos: int, size: int, info: MachOInfo):
+    targets = _section_targets(info)
     count = _SEGMENT.unpack_from(raw, pos)[-2]
     end = pos + size
     pos += _SEGMENT.size
@@ -252,10 +257,14 @@ def _section_ranges(raw: bytes, offset: int, pos: int, size: int, targets: dict)
         if pos + _SECTION.size > end:
             break
         name, _, _, length, start, *_ = _SECTION.unpack_from(raw, pos)
-        target = targets.get(name.split(b"\x00", 1)[0].decode("ascii", errors="ignore"))
-        if target and length and offset + start + length <= len(raw):
-            yield target, offset + start, length
         pos += _SECTION.size
+        if not length or offset + start + length > len(raw):
+            continue
+        if name.startswith(b"__swift5_"):
+            info.has_swift_metadata = True
+        target = targets.get(name.split(b"\x00", 1)[0].decode("ascii", errors="ignore"))
+        if target:
+            yield target, offset + start, length
 
 
 def _read_symbols(raw: bytes, offset: int, symtab: tuple, info: MachOInfo) -> None:
@@ -278,12 +287,11 @@ def _read_symbols(raw: bytes, offset: int, symtab: tuple, info: MachOInfo) -> No
 
 
 def _read_commands(raw: bytes, offset: int, commands: list[tuple[int, int, int]], info: MachOInfo) -> tuple:
-    targets = _section_targets(info)
     sections = []
     symtab = None
     for cmd, pos, size in commands:
         if cmd == LC_SEGMENT_64:
-            sections.extend(_section_ranges(raw, offset, pos, size, targets))
+            sections.extend(_section_ranges(raw, offset, pos, size, info))
         elif cmd == LC_CODE_SIGNATURE:
             _, _, start, length = _SIGNATURE.unpack_from(raw, pos)
             if offset + start + length <= len(raw):
